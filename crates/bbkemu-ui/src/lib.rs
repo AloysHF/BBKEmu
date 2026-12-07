@@ -1,0 +1,254 @@
+//! Code-drawn A4980 device shell with a live LCD overlay.
+//!
+//! The skin is rendered entirely from raster primitives and embedded glyph
+//! data — no image assets are loaded at runtime. A frontend copies its static
+//! shell pixels, overlays the current 159x96 LCD framebuffer into the screen
+//! rectangle, and optionally dims the key that is currently pressed.
+
+use anyhow::{Context, Result};
+use bbkemu_core::input::BbkKey;
+use bbkemu_core::lcd::{LCD_HEIGHT, LCD_WIDTH};
+
+mod code_skin;
+
+/// Source-space dimensions, matched to the A4980 reference photograph so all
+/// hand-measured key/screen coordinates can be used directly.
+const SOURCE_WIDTH: usize = 1297;
+const SOURCE_HEIGHT: usize = 1212;
+const HEIGHT_PER_SCALE: usize = 150;
+
+pub const DEFAULT_DEVICE_SCALE: u32 = 4;
+pub const DEFAULT_DEVICE_SIZE: (usize, usize) = (
+    SOURCE_WIDTH * DEFAULT_DEVICE_SCALE as usize * HEIGHT_PER_SCALE / SOURCE_HEIGHT,
+    DEFAULT_DEVICE_SCALE as usize * HEIGHT_PER_SCALE,
+);
+
+#[derive(Clone, Copy, Debug)]
+struct Rect {
+    x: usize,
+    y: usize,
+    width: usize,
+    height: usize,
+}
+
+impl Rect {
+    fn centered(x: usize, y: usize, width: usize, height: usize) -> Self {
+        Self {
+            x: x.saturating_sub(width / 2),
+            y: y.saturating_sub(height / 2),
+            width,
+            height,
+        }
+    }
+
+    fn contains(self, x: usize, y: usize) -> bool {
+        x >= self.x && x < self.x + self.width && y >= self.y && y < self.y + self.height
+    }
+}
+
+#[derive(Clone, Copy)]
+struct SkinSpec {
+    /// Source-space rectangle of the monochrome LCD glass.
+    screen: Rect,
+    lcd_background: u32,
+    lcd_foreground: u32,
+}
+
+fn spec() -> SkinSpec {
+    // Measured from the reference photograph: x=175..872, y=189..506.
+    SkinSpec {
+        screen: Rect {
+            x: 175,
+            y: 189,
+            width: 697,
+            height: 317,
+        },
+        lcd_background: 0x00A8_B8A0,
+        lcd_foreground: 0x0014_1814,
+    }
+}
+
+/// Pixel-space button definition used for hit testing and press feedback.
+#[derive(Clone, Copy, Debug)]
+struct KeyRegion {
+    key: BbkKey,
+    rect: Rect,
+}
+
+/// A static A4980 shell plus live LCD/key highlighting.
+pub struct DeviceSkin {
+    width: usize,
+    height: usize,
+    pixels: Vec<u32>,
+    spec: SkinSpec,
+    keys: Vec<KeyRegion>,
+}
+
+impl DeviceSkin {
+    /// Render the shell at `display_scale` (same scale meaning as the LCD
+    /// window: 4 produces a 600px-tall device image by default).
+    pub fn code(display_scale: u32) -> Result<Self> {
+        anyhow::ensure!(
+            display_scale > 0,
+            "device skin scale must be greater than zero"
+        );
+        let height = (display_scale as usize)
+            .checked_mul(HEIGHT_PER_SCALE)
+            .context("device skin height overflow")?;
+        let width = SOURCE_WIDTH
+            .checked_mul(height)
+            .context("device skin width overflow")?
+            / SOURCE_HEIGHT;
+        let spec = spec();
+        let mut canvas = code_skin::Canvas::new();
+        let keys = code_skin::draw_a4980(&mut canvas, spec.screen);
+        let pixels = canvas.resize(width, height);
+
+        Ok(Self {
+            width,
+            height,
+            pixels,
+            spec,
+            keys,
+        })
+    }
+
+    pub fn width(&self) -> usize {
+        self.width
+    }
+
+    pub fn height(&self) -> usize {
+        self.height
+    }
+
+    /// Draw the shell, live LCD and pressed-key feedback into `output`.
+    pub fn render_into(
+        &self,
+        lcd: &[bool; LCD_WIDTH * LCD_HEIGHT],
+        pressed: Option<BbkKey>,
+        output: &mut Vec<u32>,
+    ) {
+        output.clear();
+        output.extend_from_slice(&self.pixels);
+        self.render_lcd(output, lcd);
+        if let Some(key) = pressed {
+            if let Some(region) = self.keys.iter().find(|region| region.key == key) {
+                self.darken(output, region.rect);
+            }
+        }
+    }
+
+    /// Translate a window-buffer coordinate into a BBK key press.
+    pub fn hit_test(&self, x: usize, y: usize) -> Option<BbkKey> {
+        if x >= self.width || y >= self.height {
+            return None;
+        }
+        let source_x = x * SOURCE_WIDTH / self.width;
+        let source_y = y * SOURCE_HEIGHT / self.height;
+        self.keys
+            .iter()
+            .find(|region| region.rect.contains(source_x, source_y))
+            .map(|region| region.key)
+    }
+
+    fn render_lcd(&self, output: &mut [u32], lcd: &[bool; LCD_WIDTH * LCD_HEIGHT]) {
+        let screen = self.spec.screen;
+        let x0 = self.scale_x(screen.x);
+        let y0 = self.scale_y(screen.y);
+        let x1 = self.scale_x(screen.x + screen.width);
+        let y1 = self.scale_y(screen.y + screen.height);
+
+        for y in y0..y1 {
+            let source_y = (y - y0) * LCD_HEIGHT / (y1 - y0);
+            for x in x0..x1 {
+                let source_x = (x - x0) * LCD_WIDTH / (x1 - x0);
+                let pixel = lcd[source_y * LCD_WIDTH + source_x];
+                output[y * self.width + x] = if pixel {
+                    self.spec.lcd_foreground
+                } else {
+                    self.spec.lcd_background
+                };
+            }
+        }
+    }
+
+    fn darken(&self, output: &mut [u32], region: Rect) {
+        let x0 = self.scale_x(region.x);
+        let y0 = self.scale_y(region.y);
+        let x1 = self.scale_x(region.x + region.width).min(self.width);
+        let y1 = self.scale_y(region.y + region.height).min(self.height);
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let pixel = output[y * self.width + x];
+                let r = ((pixel >> 16) & 0xFF) * 3 / 4;
+                let g = ((pixel >> 8) & 0xFF) * 3 / 4;
+                let b = (pixel & 0xFF) * 3 / 4;
+                output[y * self.width + x] = (r << 16) | (g << 8) | b;
+            }
+        }
+    }
+
+    fn scale_x(&self, x: usize) -> usize {
+        x * self.width / SOURCE_WIDTH
+    }
+
+    fn scale_y(&self, y: usize) -> usize {
+        y * self.height / SOURCE_HEIGHT
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_device_size_matches_reference_aspect() {
+        let (width, height) = DEFAULT_DEVICE_SIZE;
+        assert_eq!(height, 600);
+        assert_eq!(width, 642);
+    }
+
+    #[test]
+    fn skin_renders_and_lcd_overlay_is_visible() {
+        let skin = DeviceSkin::code(1).expect("skin must render");
+        assert_eq!(skin.width(), 160);
+        assert_eq!(skin.height(), 150);
+
+        let probe_x = skin.spec.screen.x * skin.width / SOURCE_WIDTH;
+        let probe_y = skin.spec.screen.y * skin.height / SOURCE_HEIGHT;
+        let probe = probe_y * skin.width + probe_x;
+
+        let mut output = Vec::new();
+        let blank = [false; LCD_WIDTH * LCD_HEIGHT];
+        skin.render_into(&blank, None, &mut output);
+        let blank_pixel = output[probe];
+
+        let mut filled = [false; LCD_WIDTH * LCD_HEIGHT];
+        filled[0] = true;
+        skin.render_into(&filled, None, &mut output);
+        let filled_pixel = output[probe];
+        assert_ne!(
+            blank_pixel, filled_pixel,
+            "LCD overlay must change the screen rectangle"
+        );
+    }
+
+    #[test]
+    fn hit_test_maps_the_screen_center_to_no_key() {
+        let skin = DeviceSkin::code(2).expect("skin must render");
+        let x = skin.spec.screen.x * skin.width() / SOURCE_WIDTH + 2;
+        let y = skin.spec.screen.y * skin.height() / SOURCE_HEIGHT + 2;
+        assert_eq!(skin.hit_test(x, y), None);
+    }
+}
+
+/// Render the shell into an RGB buffer for frontend/screenshot use.
+pub fn render_rgb(output: &[u32]) -> Vec<u8> {
+    let mut rgb = Vec::with_capacity(output.len() * 3);
+    for &pixel in output {
+        rgb.push(((pixel >> 16) & 0xFF) as u8);
+        rgb.push(((pixel >> 8) & 0xFF) as u8);
+        rgb.push((pixel & 0xFF) as u8);
+    }
+    rgb
+}

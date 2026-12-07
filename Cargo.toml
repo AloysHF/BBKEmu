@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/bbkemu-core",
+    "crates/bbkemu-ui",
     "crates/bbkemu",
     "crates/bbkemu-libretro",
     "crates/bbkemu-rom-analyzer",
