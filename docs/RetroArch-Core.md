@@ -60,6 +60,7 @@ platform-specific installation requirements:
 | D-Pad Down | Down | Navigate down |
 | A | Enter | Confirm |
 | B | Exit | Back / Cancel |
+| L3 | — | Toggle device / LCD display mode |
 
 ## Core Options
 
@@ -68,6 +69,7 @@ without reloading the game.
 
 | Option | Values | Default | Effect |
 |---|---|---|---|
+| Display Mode | device, lcd | device | Show the whole A4980 device or only the 159×96 LCD (L3 toggles live) |
 | Swap LCD Width/Height | portrait, landscape | portrait | Swap display dimensions for landscape orientation |
 | CPU Clock Rate | 0.25, 0.50, 0.75, 1.00, 1.50, 2.00, 3.00, 4.00, 8.00 | 1.00 | CPU speed multiplier |
 | Timer Clock Rate | 0.25, 0.50, 0.75, 1.00, 1.50, 2.00, 3.00, 4.00, 8.00 | 1.00 | Timer speed multiplier |

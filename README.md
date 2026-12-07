@@ -23,6 +23,7 @@ BBK (步步高) A-series electronic dictionary game emulator written in Rust. Pl
 - **Complete 6502 CPU emulation** — using the mos6502 crate for accurate instruction execution
 - **Bank-switched memory** — full memory map with flash, RAM, and ROM support
 - **LCD display** — 159×96 monochrome framebuffer with ghosting effects
+- **Device display** — code-drawn A4980 shell with live LCD and clickable keys (`--lcd-only` shows the LCD alone)
 - **Keyboard input** — complete BBK key matrix emulation
 - **Audio system** — tone generation with configurable frequency and duration
 - **GAM file support** — loads BBK game files with automatic header parsing
@@ -127,14 +128,16 @@ setup and build instructions.
 - ✅ Game loading (.gam files)
 - ✅ Save states
 - ✅ LCD orientation option (portrait/landscape)
+- ✅ Device/LCD display mode option and L3 toggle
 - ✅ CPU/Timer clock rate adjustment
 - ✅ SRAM support (flash memory)
 - ✅ Cheat codes support
 
 #### Core Options
 
-Configurable from RetroArch's *Quick Menu → Core Options* (LCD orientation,
-CPU/Timer clock rate, key repeat interval). See [RetroArch Core](docs/RetroArch-Core.md) for the full list.
+Configurable from RetroArch's *Quick Menu → Core Options* (display mode, LCD
+orientation, CPU/Timer clock rate, key repeat interval). Press **L3** to toggle
+between the whole device and the LCD-only view. See [RetroArch Core](docs/RetroArch-Core.md) for the full list.
 
 #### RetroPad Button Mapping
 

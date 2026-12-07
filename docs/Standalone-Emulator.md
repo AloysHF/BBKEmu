@@ -67,6 +67,7 @@ bbk-emu [OPTIONS] <GAME_PATH>
 | `-o, --output <PATH>` | path | `output.png` | Output file path for headless mode screenshots. |
 | `--frames <N>` | integer | — | Run headless for N frames, save screenshot, then exit. |
 | `--swap-lcd` | flag | off | Swap LCD width and height for landscape display. |
+| `--lcd-only` | flag | off | Show only the 159×96 LCD instead of the whole A4980 device. |
 | `--cpu-rate <N>` | `0.25`–`8.0` | `1.0` | CPU clock rate multiplier. |
 | `--timer-rate <N>` | `0.25`–`8.0` | `1.0` | Timer clock rate multiplier. |
 | `--key-repeat-interval <N>` | integer (ms) | `0` | Minimum key repeat interval in milliseconds (0 = no limit). |
@@ -131,6 +132,22 @@ bbk-emu game.gam --screenshot screenshot.png
 # Take screenshot after 60 frames
 bbk-emu game.gam --screenshot screenshot.png --screenshot-frames 60
 ```
+
+## Device Display
+
+By default the standalone frontend shows the whole A4980 device: a shell drawn
+from raster primitives and embedded glyph data (no image assets), with the live
+LCD composited into the screen. Clicking the on-screen keys sends the same BBK
+key events as the keyboard, and the pressed key is highlighted.
+
+Use `--lcd-only` to keep the original display-only window:
+
+```bash
+bbk-emu game.gam --lcd-only
+```
+
+Headless (`--frames`) and screenshot (`--screenshot`) modes always save a plain
+LCD image, regardless of `--lcd-only`.
 
 ## LCD Orientation
 
