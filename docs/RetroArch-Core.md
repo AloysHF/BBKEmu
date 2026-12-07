@@ -62,6 +62,10 @@ platform-specific installation requirements:
 | B | Exit | Back / Cancel |
 | L3 | — | Toggle device / LCD display mode |
 
+The `F1` key on a RetroArch keyboard (if keyboard input is enabled) is the
+device's 开关 key: it powers the machine off, and pressing it again powers it
+back on where it left off.
+
 ## Core Options
 
 Options are available from **Quick Menu > Core Options**. Changes apply live

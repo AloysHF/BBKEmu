@@ -67,6 +67,8 @@ const RETROK_BACKSPACE: u32 = 8;
 const RETROK_DELETE: u32 = 127;
 const RETROK_PAGEUP: u32 = 0x254;
 const RETROK_PAGEDOWN: u32 = 0x255;
+/// SDL 1.2 `SDLK_F1`, i.e. the RetroArch `RETROK_F1` value.
+const RETROK_F1: u32 = 282;
 
 // libretro input constants
 const RETRO_DEVICE_JOYPAD: u32 = 1;
@@ -738,6 +740,7 @@ fn map_keyboard_to_bbk_key(keycode: u32) -> Option<BbkKey> {
         RETROK_BACKSPACE | RETROK_DELETE => Some(BbkKey::Del),
         RETROK_PAGEUP => Some(BbkKey::PgUp),
         RETROK_PAGEDOWN => Some(BbkKey::PgDn),
+        RETROK_F1 => Some(BbkKey::OnOff),
         _ => None,
     }
 }
@@ -749,9 +752,17 @@ unsafe extern "C" fn keyboard_callback(
     _character: u32,
     _key_modifiers: u16,
 ) {
+    // Auto-repeat must not flip the power switch back and forth while the key
+    // is held down, so only the first press of a held key is delivered.
+    static mut HELD_KEYCODE: u32 = 0;
     if !down {
+        HELD_KEYCODE = 0;
         return;
     }
+    if keycode == HELD_KEYCODE {
+        return;
+    }
+    HELD_KEYCODE = keycode;
 
     if let Some(ref mut emu) = EMULATOR {
         if let Some(bbk_key) = map_keyboard_to_bbk_key(keycode) {

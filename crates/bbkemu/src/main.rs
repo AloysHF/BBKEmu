@@ -466,6 +466,11 @@ impl ApplicationHandler for App {
                     return;
                 }
                 if let Some(key) = map_key(code) {
+                    // Auto-repeat must not flip the power switch back and forth
+                    // while the key is held down.
+                    if event.repeat && key == BbkKey::OnOff {
+                        return;
+                    }
                     match event.state {
                         ElementState::Pressed => {
                             self.emu.key_down(key);
@@ -494,6 +499,7 @@ impl ApplicationHandler for App {
 
 fn map_key(code: KeyCode) -> Option<BbkKey> {
     Some(match code {
+        KeyCode::F1 => BbkKey::OnOff,
         KeyCode::ArrowUp => BbkKey::Up,
         KeyCode::ArrowDown => BbkKey::Down,
         KeyCode::ArrowLeft => BbkKey::Left,
@@ -608,8 +614,13 @@ mod tests {
 
     #[test]
     fn leaves_unmapped_host_keys_available_to_frontend() {
-        assert_eq!(map_key(KeyCode::F1), None);
+        assert_eq!(map_key(KeyCode::Tab), None);
         assert_eq!(map_key(KeyCode::Escape), None);
+    }
+
+    #[test]
+    fn f1_is_the_power_switch() {
+        assert_eq!(map_key(KeyCode::F1), Some(BbkKey::OnOff));
     }
 
     #[test]

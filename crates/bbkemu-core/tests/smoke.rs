@@ -284,3 +284,70 @@ fn run_and_screenshot(game_path: &Path, screenshot_path: &Path) -> Result<bool, 
 
     Ok(frame_has_content(&fb))
 }
+
+/// The ON/OFF key is the power switch: it must blank the screen and freeze the
+/// CPU, and pressing it again must bring the running game back untouched.
+#[test]
+#[ignore = "requires local BBK game assets and ROM files (set BBK_GAME_DIR, BBK_ROM_DIR)"]
+fn power_cycle_keeps_the_running_game() {
+    use bbkemu_core::input::BbkKey;
+
+    let dir = match game_dir() {
+        Some(d) => d,
+        None => {
+            eprintln!("skipping: no game directory found");
+            return;
+        }
+    };
+
+    let mut games = Vec::new();
+    collect_games(&dir, &mut games);
+    games.sort();
+    let game = match games.first() {
+        Some(path) => path.clone(),
+        None => {
+            eprintln!("skipping: no .gam games found under {}", dir.display());
+            return;
+        }
+    };
+
+    let mut emu = create_emulator_with_roms().expect("ROM directory not found");
+    let data = std::fs::read(&game).expect("game file must be readable");
+    emu.load_gam(&data).expect("game must load");
+    for _ in 0..300 {
+        emu.run_frame();
+    }
+
+    let before = emu.render_lcd_buffer();
+    assert!(
+        frame_has_content(&before),
+        "the game must be drawing before we power off"
+    );
+    assert!(emu.is_powered_on());
+
+    emu.key_down(BbkKey::OnOff);
+    emu.key_up();
+    assert!(
+        !emu.is_powered_on(),
+        "the ON/OFF key must switch the machine off"
+    );
+    assert!(
+        emu.render_lcd_buffer().iter().all(|pixel| !pixel),
+        "the glass must be blank while the power is off"
+    );
+
+    let pc = emu.cpu.pc();
+    for _ in 0..60 {
+        emu.run_frame();
+    }
+    assert_eq!(emu.cpu.pc(), pc, "the CPU must stay frozen while off");
+
+    emu.key_down(BbkKey::OnOff);
+    emu.key_up();
+    assert!(emu.is_powered_on());
+    assert_eq!(
+        emu.render_lcd_buffer(),
+        before,
+        "the running game must come back exactly as it was"
+    );
+}

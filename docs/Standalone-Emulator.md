@@ -81,6 +81,7 @@ bbk-emu [OPTIONS] <GAME_PATH>
 
 | BBK Key | Physical Key | Action |
 |---|---|---|
+| 开关 (ON/OFF) | F1 | Power the device off and on |
 | Up | ↑ Arrow | Navigate up |
 | Down | ↓ Arrow | Navigate down |
 | Left | ← Arrow | Navigate left |
@@ -98,6 +99,7 @@ bbk-emu [OPTIONS] <GAME_PATH>
 
 | Key | Action |
 |---|---|
+| F1 | Power the device off / on (same as the 开关 key on the skin) |
 | F5 | Save state (to `<game>.sav`) |
 | F8 | Load state (from `<game>.sav`) |
 | F12 | Take screenshot (saves as `bbkemu-screenshot.png`) |

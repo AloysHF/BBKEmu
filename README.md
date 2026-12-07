@@ -80,7 +80,7 @@ bbk-emu game.gam --scale 4 --fullscreen --model a4980
 bbk-emu game.gam --frames 100 --output screenshot.png
 ```
 
-**Keyboard shortcuts:** `F5` Save state | `F8` Load state | `F12` Screenshot | `Escape` Exit
+**Keyboard shortcuts:** `F1` Power off/on | `F5` Save state | `F8` Load state | `F12` Screenshot | `Escape` Exit
 
 ### RetroArch Mode (Desktop: Windows / Linux / macOS)
 
