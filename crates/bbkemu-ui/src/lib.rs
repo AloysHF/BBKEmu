@@ -157,8 +157,11 @@ impl DeviceSkin {
         if x >= self.width || y >= self.height {
             return None;
         }
-        let source_x = x * DEVICE_WIDTH / self.width + DEVICE_X;
-        let source_y = y * DEVICE_HEIGHT / self.height + DEVICE_Y;
+        // Round instead of truncating: at the default scale a buffer pixel is
+        // almost two source pixels wide, and truncation pushed clicks along
+        // the right and bottom edges of a cap onto the neighbouring key.
+        let source_x = (x * DEVICE_WIDTH + self.width / 2) / self.width + DEVICE_X;
+        let source_y = (y * DEVICE_HEIGHT + self.height / 2) / self.height + DEVICE_Y;
         self.keys
             .iter()
             .find(|region| region.rect.contains(source_x, source_y))
@@ -248,6 +251,48 @@ mod tests {
         assert!(bottom_row.iter().any(|&pixel| pixel != corner));
         let right_column = (0..height).map(|y| skin.pixels[y * width + width - 1]);
         assert!(right_column.into_iter().any(|pixel| pixel != corner));
+    }
+
+    /// Every drawn key must be clickable: the centre of its region has to
+    /// hit-test back to that same key, at every scale the frontend uses.
+    #[test]
+    fn every_key_region_is_clickable() {
+        for scale in [1, 2, 4] {
+            let skin = DeviceSkin::code(scale).expect("skin must render");
+            for region in &skin.keys {
+                let centre_x = region.rect.x + region.rect.width / 2;
+                let centre_y = region.rect.y + region.rect.height / 2;
+                let buffer_x = skin.scale_x(centre_x);
+                let buffer_y = skin.scale_y(centre_y);
+                assert_eq!(
+                    skin.hit_test(buffer_x, buffer_y),
+                    Some(region.key),
+                    "{} must be clickable at scale {scale}",
+                    region.key.name()
+                );
+            }
+        }
+    }
+
+    /// The keyboard deck has no dead spots inside a cap: clicks at the centre
+    /// and at 1/4 and 3/4 across every key all land on that key.
+    #[test]
+    fn the_keyboard_deck_covers_every_cap() {
+        let skin = DeviceSkin::code(4).expect("skin must render");
+        let mut misses = Vec::new();
+        for region in &skin.keys {
+            for dx in [1, 2, 3] {
+                for dy in [1, 2, 3] {
+                    let x = region.rect.x + region.rect.width * dx / 4;
+                    let y = region.rect.y + region.rect.height * dy / 4;
+                    let hit = skin.hit_test(skin.scale_x(x), skin.scale_y(y));
+                    if hit != Some(region.key) {
+                        misses.push((region.key.name(), x, y, hit.map(|key| key.name())));
+                    }
+                }
+            }
+        }
+        assert!(misses.is_empty(), "dead clicks on key caps: {misses:?}");
     }
 
     #[test]

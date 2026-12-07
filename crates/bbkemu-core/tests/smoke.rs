@@ -351,3 +351,57 @@ fn power_cycle_keeps_the_running_game() {
         "the running game must come back exactly as it was"
     );
 }
+
+/// Every key the emulator pushes must be picked up by the real OS keyboard
+/// routine, including a burst typed faster than the game can react.
+#[test]
+#[ignore = "requires local BBK game assets and ROM files (set BBK_GAME_DIR, BBK_ROM_DIR)"]
+fn the_os_drains_every_key_we_push() {
+    use bbkemu_core::input::BbkKey;
+
+    let dir = match game_dir() {
+        Some(d) => d,
+        None => {
+            eprintln!("skipping: no game directory found");
+            return;
+        }
+    };
+    let mut games = Vec::new();
+    collect_games(&dir, &mut games);
+    games.sort();
+    let game = match games.first() {
+        Some(path) => path.clone(),
+        None => {
+            eprintln!("skipping: no .gam games found under {}", dir.display());
+            return;
+        }
+    };
+
+    let mut emu = create_emulator_with_roms().expect("ROM directory not found");
+    let data = std::fs::read(&game).expect("game file must be readable");
+    emu.load_gam(&data).expect("game must load");
+    for _ in 0..300 {
+        emu.run_frame();
+    }
+
+    // A burst, one key per frame: fast enough that the old slot-15 hack
+    // overwrote keys the firmware had not read yet.
+    for key in [BbkKey::Key1, BbkKey::Key2, BbkKey::Key3, BbkKey::Key4] {
+        emu.key_down(key);
+        emu.run_frame();
+    }
+    assert_ne!(
+        emu.cpu.memory().ram[0x2003] & 0x0F,
+        emu.cpu.memory().ram[0x2004] & 0x0F,
+        "keys must be queued, not dropped"
+    );
+
+    for _ in 0..120 {
+        emu.run_frame();
+    }
+    assert_eq!(
+        emu.cpu.memory().ram[0x2003] & 0x0F,
+        emu.cpu.memory().ram[0x2004] & 0x0F,
+        "the OS must consume every queued key"
+    );
+}
