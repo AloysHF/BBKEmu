@@ -55,16 +55,17 @@ struct SkinSpec {
 }
 
 fn spec() -> SkinSpec {
-    // Measured from the reference photograph: x=175..872, y=189..506.
+    // Measured from the reference photograph: x=175..872, y=189..505.
     SkinSpec {
         screen: Rect {
             x: 175,
             y: 189,
             width: 697,
-            height: 317,
+            height: 316,
         },
-        lcd_background: 0x00A8_B8A0,
-        lcd_foreground: 0x0014_1814,
+        // Sampled from the unpowered glass in the photograph: ~#718677.
+        lcd_background: 0x0076_897A,
+        lcd_foreground: 0x0010_1410,
     }
 }
 
@@ -197,6 +198,17 @@ impl DeviceSkin {
     }
 }
 
+/// Render the shell into an RGB buffer for frontend/screenshot use.
+pub fn render_rgb(output: &[u32]) -> Vec<u8> {
+    let mut rgb = Vec::with_capacity(output.len() * 3);
+    for &pixel in output {
+        rgb.push(((pixel >> 16) & 0xFF) as u8);
+        rgb.push(((pixel >> 8) & 0xFF) as u8);
+        rgb.push((pixel & 0xFF) as u8);
+    }
+    rgb
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -240,15 +252,4 @@ mod tests {
         let y = skin.spec.screen.y * skin.height() / SOURCE_HEIGHT + 2;
         assert_eq!(skin.hit_test(x, y), None);
     }
-}
-
-/// Render the shell into an RGB buffer for frontend/screenshot use.
-pub fn render_rgb(output: &[u32]) -> Vec<u8> {
-    let mut rgb = Vec::with_capacity(output.len() * 3);
-    for &pixel in output {
-        rgb.push(((pixel >> 16) & 0xFF) as u8);
-        rgb.push(((pixel >> 8) & 0xFF) as u8);
-        rgb.push((pixel & 0xFF) as u8);
-    }
-    rgb
 }

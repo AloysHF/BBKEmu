@@ -18,14 +18,13 @@ def find_font(*candidates):
 
 
 LATIN_FONT = find_font(
+    r"C:\Windows\Fonts\arial.ttf",
     "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-    r"C:\Windows\Fonts\msyh.ttc",
     "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
 )
 CJK_FONT = find_font(
     r"C:\Windows\Fonts\msyh.ttc",
     "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-    "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
     "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
 )
 BRAND_FONT = find_font(
@@ -34,37 +33,38 @@ BRAND_FONT = find_font(
     "/usr/share/fonts/truetype/arphic/ukai.ttc",
 )
 
-# Labels actually printed on the BBK 4980 (a4980.png).
-STRINGS = [
-    "步步高", "朗文", "释义", "例句", "例证", "反义", "片语", "用法", "句型",
-    "开关", "目录", "双解", "听力", "汉语", "英语", "下查", "上查", "复位",
-    "中英切", "输入法", "辅助", "查找", "插入", "修改", "删除", "输入", "码字",
-    "欧", "词组", "词性", "同音", "搭配", "缩略", "符号", "词义",
-]
-BRAND = "步步高朗文"
-
-LABEL_SIZES = [10, 12, 14, 16, 18, 20, 22, 24, 28, 32, 36, 40, 48, 52]
-BRAND_SIZES = [20, 24, 28, 32, 36, 40, 48, 52]
-LATIN_SIZES = [10, 12, 14, 16, 18, 20, 24, 28, 32, 36, 40, 46, 50]
-
-latin = (
-    "".join(chr(c) for c in range(0x20, 0x7F))
-    + "·®°±×÷π√−•‾²”'°"
-    + "⁰¹³⁴⁺⁻"
-    + "ˣʸ"
+# Every character printed on the A4980 shell (see res/a4980.png).
+CJK_CHARS = (
+    "步步高朗文释义例句证反片语用法型"
+    "开关目录双解听力汉语英下查上复位近"
+    "号词组性同音搭配缩略符欧中切换输入法辅助找插修改删除码字"
 )
-cjk = "".join(sorted(set("".join(STRINGS)) - set(latin)))
-brand_chars = "".join(sorted(set(BRAND)))
+BRAND_CHARS = "步步高朗文4980"
 
-jobs = []
+# Sizes are calibrated against the ink heights measured on the photograph.
+CJK_SIZES = [20, 22, 24, 26, 28, 30, 36, 52]
+BRAND_SIZES = [34, 38, 52]
+LATIN_SIZES = [14, 18, 20, 22, 24, 26, 30, 32, 34, 36, 38, 42, 44, 54]
+
+LATIN_CHARS = (
+    "".join(chr(c) for c in range(0x20, 0x7F))
+    + "·®°±×÷√−"
+    + "‘’“”"
+)
+
+# (char, size) -> (face, file); brand face wins for brand-sized CJK glyphs.
+jobs = {}
 for size in LATIN_SIZES:
-    jobs += [(ch, size, LATIN_FONT) for ch in latin]
-for size in LABEL_SIZES:
-    jobs += [(ch, size, CJK_FONT) for ch in cjk]
+    for ch in LATIN_CHARS:
+        jobs[(ch, size)] = LATIN_FONT
+for size in CJK_SIZES:
+    for ch in CJK_CHARS:
+        jobs.setdefault((ch, size), CJK_FONT)
 for size in BRAND_SIZES:
-    jobs += [(ch, size, BRAND_FONT) for ch in brand_chars]
+    for ch in BRAND_CHARS:
+        jobs[(ch, size)] = BRAND_FONT
 
-jobs.sort(key=lambda job: (ord(job[0]), job[1]))
+ordered = sorted(jobs.items(), key=lambda item: (ord(item[0][0]), item[0][1]))
 
 
 def rasterize(ch, size, font_file):
@@ -90,12 +90,12 @@ rows = [
     "// labels without any image asset. Each entry: (char, size, metrics, alpha).",
     "",
     "pub(super) struct Glyph {",
-    "    pub(super) width: usize,",
-    "    pub(super) height: usize,",
-    "    pub(super) x_offset: i32,",
-    "    pub(super) y_offset: i32,",
-    "    pub(super) advance: i32,",
-    "    pub(super) alpha: &'static [u8],",
+    "pub(super) width: usize,",
+    "pub(super) height: usize,",
+    "pub(super) x_offset: i32,",
+    "pub(super) y_offset: i32,",
+    "pub(super) advance: i32,",
+    "pub(super) alpha: &'static [u8],",
     "}",
     "",
     "#[rustfmt::skip]",
@@ -104,7 +104,7 @@ rows = [
 
 total = 0
 kept = 0
-for ch, size, font_file in jobs:
+for (ch, size), font_file in ordered:
     made = rasterize(ch, size, font_file)
     if made is None:
         continue
