@@ -15,11 +15,20 @@ mod code_skin;
 /// hand-measured key/screen coordinates can be used directly.
 const SOURCE_WIDTH: usize = 1297;
 const SOURCE_HEIGHT: usize = 1212;
+
+/// The device silhouette inside the source canvas. Everything outside this box
+/// is the empty backdrop of the photograph and is cropped away, so the shell
+/// fills the window edge to edge like a real device photo.
+const DEVICE_X: usize = 58;
+const DEVICE_Y: usize = 42;
+const DEVICE_WIDTH: usize = 1182;
+const DEVICE_HEIGHT: usize = 1144;
+
 const HEIGHT_PER_SCALE: usize = 150;
 
 pub const DEFAULT_DEVICE_SCALE: u32 = 4;
 pub const DEFAULT_DEVICE_SIZE: (usize, usize) = (
-    SOURCE_WIDTH * DEFAULT_DEVICE_SCALE as usize * HEIGHT_PER_SCALE / SOURCE_HEIGHT,
+    DEVICE_WIDTH * DEFAULT_DEVICE_SCALE as usize * HEIGHT_PER_SCALE / DEVICE_HEIGHT,
     DEFAULT_DEVICE_SCALE as usize * HEIGHT_PER_SCALE,
 );
 
@@ -96,14 +105,18 @@ impl DeviceSkin {
         let height = (display_scale as usize)
             .checked_mul(HEIGHT_PER_SCALE)
             .context("device skin height overflow")?;
-        let width = SOURCE_WIDTH
+        let width = DEVICE_WIDTH
             .checked_mul(height)
             .context("device skin width overflow")?
-            / SOURCE_HEIGHT;
+            / DEVICE_HEIGHT;
         let spec = spec();
         let mut canvas = code_skin::Canvas::new();
         let keys = code_skin::draw_a4980(&mut canvas, spec.screen);
-        let pixels = canvas.resize(width, height);
+        let pixels = canvas.resize(
+            (DEVICE_X, DEVICE_Y, DEVICE_WIDTH, DEVICE_HEIGHT),
+            width,
+            height,
+        );
 
         Ok(Self {
             width,
@@ -144,8 +157,8 @@ impl DeviceSkin {
         if x >= self.width || y >= self.height {
             return None;
         }
-        let source_x = x * SOURCE_WIDTH / self.width;
-        let source_y = y * SOURCE_HEIGHT / self.height;
+        let source_x = x * DEVICE_WIDTH / self.width + DEVICE_X;
+        let source_y = y * DEVICE_HEIGHT / self.height + DEVICE_Y;
         self.keys
             .iter()
             .find(|region| region.rect.contains(source_x, source_y))
@@ -189,12 +202,14 @@ impl DeviceSkin {
         }
     }
 
+    /// Source-space x to buffer x, relative to the cropped device box.
     fn scale_x(&self, x: usize) -> usize {
-        x * self.width / SOURCE_WIDTH
+        x.saturating_sub(DEVICE_X) * self.width / DEVICE_WIDTH
     }
 
+    /// Source-space y to buffer y, relative to the cropped device box.
     fn scale_y(&self, y: usize) -> usize {
-        y * self.height / SOURCE_HEIGHT
+        y.saturating_sub(DEVICE_Y) * self.height / DEVICE_HEIGHT
     }
 }
 
@@ -214,42 +229,69 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_device_size_matches_reference_aspect() {
+    fn default_device_size_matches_the_device_aspect() {
         let (width, height) = DEFAULT_DEVICE_SIZE;
         assert_eq!(height, 600);
-        assert_eq!(width, 642);
+        // 1182x1144 device box, i.e. the shell fills the window with no margin.
+        assert_eq!(width, 619);
+    }
+
+    #[test]
+    fn the_rendered_shell_reaches_every_edge() {
+        let skin = DeviceSkin::code(2).expect("skin must render");
+        let width = skin.width();
+        let height = skin.height();
+        let corner = skin.pixels[0];
+        // The crop is tight, so the shell must cover the outermost rows and
+        // columns instead of leaving a backdrop frame around the device.
+        let bottom_row = &skin.pixels[(height - 1) * width..height * width];
+        assert!(bottom_row.iter().any(|&pixel| pixel != corner));
+        let right_column = (0..height).map(|y| skin.pixels[y * width + width - 1]);
+        assert!(right_column.into_iter().any(|pixel| pixel != corner));
     }
 
     #[test]
     fn skin_renders_and_lcd_overlay_is_visible() {
         let skin = DeviceSkin::code(1).expect("skin must render");
-        assert_eq!(skin.width(), 160);
+        assert_eq!(skin.width(), 154);
         assert_eq!(skin.height(), 150);
-
-        let probe_x = skin.spec.screen.x * skin.width / SOURCE_WIDTH;
-        let probe_y = skin.spec.screen.y * skin.height / SOURCE_HEIGHT;
-        let probe = probe_y * skin.width + probe_x;
 
         let mut output = Vec::new();
         let blank = [false; LCD_WIDTH * LCD_HEIGHT];
         skin.render_into(&blank, None, &mut output);
-        let blank_pixel = output[probe];
+        let blank_buffer = output.clone();
 
-        let mut filled = [false; LCD_WIDTH * LCD_HEIGHT];
-        filled[0] = true;
+        // At small scales the LCD is downsampled, so compare whole buffers
+        // instead of probing a single pixel.
+        let filled = [true; LCD_WIDTH * LCD_HEIGHT];
         skin.render_into(&filled, None, &mut output);
-        let filled_pixel = output[probe];
         assert_ne!(
-            blank_pixel, filled_pixel,
+            blank_buffer, output,
             "LCD overlay must change the screen rectangle"
         );
+
+        // Everything that changed must sit inside the screen rectangle.
+        let screen_x0 = skin.scale_x(skin.spec.screen.x);
+        let screen_y0 = skin.scale_y(skin.spec.screen.y);
+        let screen_x1 = skin.scale_x(skin.spec.screen.x + skin.spec.screen.width);
+        let screen_y1 = skin.scale_y(skin.spec.screen.y + skin.spec.screen.height);
+        for y in 0..skin.height() {
+            for x in 0..skin.width() {
+                if blank_buffer[y * skin.width + x] != output[y * skin.width + x] {
+                    assert!(
+                        (screen_x0..screen_x1).contains(&x) && (screen_y0..screen_y1).contains(&y),
+                        "pixel ({x}, {y}) changed outside the screen rectangle"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
     fn hit_test_maps_the_screen_center_to_no_key() {
         let skin = DeviceSkin::code(2).expect("skin must render");
-        let x = skin.spec.screen.x * skin.width() / SOURCE_WIDTH + 2;
-        let y = skin.spec.screen.y * skin.height() / SOURCE_HEIGHT + 2;
+        let x = skin.scale_x(skin.spec.screen.x) + 2;
+        let y = skin.scale_y(skin.spec.screen.y) + 2;
         assert_eq!(skin.hit_test(x, y), None);
     }
 }

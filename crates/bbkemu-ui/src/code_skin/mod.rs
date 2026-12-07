@@ -502,16 +502,28 @@ impl Canvas {
         }
     }
 
-    pub(super) fn resize(self, width: usize, height: usize) -> Vec<u32> {
-        let mut raw = Vec::with_capacity(self.pixels.len() * 3);
-        for color in self.pixels {
-            raw.push(((color >> 16) & 0xFF) as u8);
-            raw.push(((color >> 8) & 0xFF) as u8);
-            raw.push((color & 0xFF) as u8);
+    /// Crop the canvas to `crop` (source-space `x, y, width, height`) and scale
+    /// the result to `width`x`height`. Cropping drops the empty backdrop of the
+    /// reference photograph so the shell can fill the whole window.
+    pub(super) fn resize(
+        self,
+        crop: (usize, usize, usize, usize),
+        width: usize,
+        height: usize,
+    ) -> Vec<u32> {
+        let (crop_x, crop_y, crop_width, crop_height) = crop;
+        let mut raw = Vec::with_capacity(crop_width * crop_height * 3);
+        for row in crop_y..crop_y + crop_height {
+            let start = row * SOURCE_WIDTH + crop_x;
+            for &color in &self.pixels[start..start + crop_width] {
+                raw.push(((color >> 16) & 0xFF) as u8);
+                raw.push(((color >> 8) & 0xFF) as u8);
+                raw.push((color & 0xFF) as u8);
+            }
         }
         let source: ImageBuffer<Rgb<u8>, Vec<u8>> =
-            ImageBuffer::from_raw(SOURCE_WIDTH as u32, SOURCE_HEIGHT as u32, raw)
-                .expect("code skin buffer dimensions must match");
+            ImageBuffer::from_raw(crop_width as u32, crop_height as u32, raw)
+                .expect("cropped skin buffer dimensions must match");
         let resized =
             image::imageops::resize(&source, width as u32, height as u32, FilterType::Lanczos3);
         resized
@@ -631,21 +643,8 @@ pub(super) fn draw_a4980(canvas: &mut Canvas, screen: Rect) -> Vec<KeyRegion> {
 }
 
 fn draw_shell(canvas: &mut Canvas) {
-    // Soft drop shadow under the body.
-    for (spread, alpha) in [(18, 10), (12, 16), (6, 22)] {
-        canvas.rounded(
-            Rect {
-                x: 60 - spread as usize,
-                y: 44 - spread as usize + 8,
-                width: 1178 + spread as usize * 2,
-                height: 1142 + spread as usize * 2,
-            },
-            48,
-            mix(BACKDROP, 0x8A909C, 255 - alpha, alpha),
-        );
-    }
-
-    // Body slab.
+    // Body slab. No drop shadow: the shell is cropped to its own silhouette and
+    // fills the window, so there is no backdrop left for a shadow to fall on.
     canvas.rounded_vgrad(
         Rect {
             x: 60,
@@ -701,6 +700,48 @@ fn draw_shell(canvas: &mut Canvas) {
         34,
         2,
         tint(SHELL_TOP, 90),
+    );
+
+    // Moulded latch on the top edge, centred over the screen.
+    canvas.rounded(
+        Rect {
+            x: 613,
+            y: 49,
+            width: 82,
+            height: 22,
+        },
+        6,
+        0xC3C7D0,
+    );
+    canvas.rounded(
+        Rect {
+            x: 613,
+            y: 46,
+            width: 82,
+            height: 22,
+        },
+        5,
+        0x7A8090,
+    );
+    canvas.rounded_vgrad(
+        Rect {
+            x: 615,
+            y: 48,
+            width: 78,
+            height: 18,
+        },
+        4,
+        0xFCFDFF,
+        0xE4E7EE,
+    );
+    canvas.fill(
+        Rect {
+            x: 616,
+            y: 64,
+            width: 76,
+            height: 2,
+        },
+        0xAFB4BF,
     );
 
     // Shadow gap in front of the hinge.
