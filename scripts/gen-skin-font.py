@@ -33,7 +33,7 @@ BRAND_FONT = find_font(
     "/usr/share/fonts/truetype/arphic/ukai.ttc",
 )
 
-# Every character printed on the A4980 shell (see res/a4980.png).
+# Every character printed on the A4980 shell (see res/4980.png).
 CJK_CHARS = (
     "步步高朗文释义例句证反片语用法型"
     "开关目录双解听力汉语英下查上复位近"

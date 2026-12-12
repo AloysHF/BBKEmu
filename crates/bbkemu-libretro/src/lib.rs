@@ -225,7 +225,7 @@ struct RetroVariable {
 
 /// Core options in the libretro `Label; choice1|choice2` format.
 static CORE_OPTIONS: &[(&str, &str)] = &[
-    ("bbkemu_model", "BBK Model; a4980|a4988"),
+    ("bbkemu_model", "BBK Model; 4980|4988"),
     #[cfg(not(target_os = "emscripten"))]
     ("bbkemu_display", "Display Mode; device|lcd"),
     (
@@ -1491,15 +1491,15 @@ mod model_scan_tests {
     #[test]
     fn selects_the_only_model_folder() {
         let root = temp_root("single");
-        std::fs::create_dir_all(root.join("bbkemu").join("a4988")).unwrap();
+        std::fs::create_dir_all(root.join("bbkemu").join("4988")).unwrap();
         let model = model_in_root(&root).unwrap().expect("model folder");
-        assert_eq!(model.id, "a4988");
+        assert_eq!(model.id, "4988");
     }
 
     #[test]
     fn ignores_unknown_folders_and_requires_the_exact_core_dir() {
         let root = temp_root("unknown");
-        std::fs::create_dir_all(root.join("BBKEmu").join("a4980")).unwrap();
+        std::fs::create_dir_all(root.join("BBKEmu").join("4980")).unwrap();
         assert!(model_in_root(&root).unwrap().is_none());
 
         std::fs::create_dir_all(root.join("bbkemu").join("other")).unwrap();
@@ -1509,14 +1509,11 @@ mod model_scan_tests {
     #[test]
     fn rejects_several_model_folders() {
         let root = temp_root("several");
-        std::fs::create_dir_all(root.join("bbkemu").join("a4980")).unwrap();
-        std::fs::create_dir_all(root.join("bbkemu").join("a4988")).unwrap();
+        std::fs::create_dir_all(root.join("bbkemu").join("4980")).unwrap();
+        std::fs::create_dir_all(root.join("bbkemu").join("4988")).unwrap();
         let Err(error) = model_in_root(&root) else {
             panic!("several model folders must be rejected");
         };
-        assert!(
-            error.contains("a4980") && error.contains("a4988"),
-            "{error}"
-        );
+        assert!(error.contains("4980") && error.contains("4988"), "{error}");
     }
 }

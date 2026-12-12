@@ -9,7 +9,7 @@
 //! ```
 //!
 //! By default it looks for games in `<repo>/tmp/bbk_game` and ROMs in
-//! `<repo>/tmp/roms/bbkemu/a4980`. Override the locations with the `BBK_GAME_DIR`
+//! `<repo>/tmp/roms/bbkemu/4980`. Override the locations with the `BBK_GAME_DIR`
 //! and `BBK_ROM_DIR` environment variables.
 
 use std::path::{Path, PathBuf};
@@ -36,7 +36,7 @@ fn game_dir() -> Option<PathBuf> {
 }
 
 /// Resolve the directory that holds the ROM files (8.BIN, E.BIN).
-/// Defaults to tmp/roms/bbkemu/a4980; override with BBK_ROM_DIR.
+/// Defaults to tmp/roms/bbkemu/4980; override with BBK_ROM_DIR.
 fn rom_dir() -> Option<PathBuf> {
     if let Ok(dir) = std::env::var("BBK_ROM_DIR") {
         let p = PathBuf::from(dir);
@@ -44,7 +44,7 @@ fn rom_dir() -> Option<PathBuf> {
     }
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let root = manifest.parent().and_then(|p| p.parent())?;
-    let candidate = root.join("tmp").join("roms").join("bbkemu").join("a4980");
+    let candidate = root.join("tmp").join("roms").join("bbkemu").join("4980");
     candidate.is_dir().then_some(candidate)
 }
 

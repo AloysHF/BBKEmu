@@ -111,7 +111,7 @@ impl DeviceSkin {
             / DEVICE_HEIGHT;
         let spec = spec();
         let mut canvas = code_skin::Canvas::new();
-        let keys = code_skin::draw_a4980(&mut canvas, spec.screen);
+        let keys = code_skin::draw_4980(&mut canvas, spec.screen);
         let pixels = canvas.resize(
             (DEVICE_X, DEVICE_Y, DEVICE_WIDTH, DEVICE_HEIGHT),
             width,

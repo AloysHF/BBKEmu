@@ -2,7 +2,7 @@
 
 /// BBK electronic dictionary model configuration
 pub struct BbkModel {
-    /// Stable lowercase id (e.g., "a4980") used for firmware directories,
+    /// Stable lowercase id (e.g., "4980") used for firmware directories,
     /// core options and command-line arguments.
     pub id: &'static str,
     /// Model name (e.g., "A4980", "A4988")
@@ -20,7 +20,7 @@ pub struct BbkModel {
 
 /// BBK A4980 model
 pub const MODEL_4980: BbkModel = BbkModel {
-    id: "a4980",
+    id: "4980",
     name: "A4980",
     lcd_width: 159,
     lcd_height: 96,
@@ -30,7 +30,7 @@ pub const MODEL_4980: BbkModel = BbkModel {
 
 /// BBK A4988 model
 pub const MODEL_4988: BbkModel = BbkModel {
-    id: "a4988",
+    id: "4988",
     name: "A4988",
     lcd_width: 159,
     lcd_height: 96,
@@ -42,8 +42,8 @@ pub const MODEL_4988: BbkModel = BbkModel {
 /// same lowercase ids name the model folders below the system directory.
 pub fn from_id(id: &str) -> Option<&'static BbkModel> {
     match id {
-        "a4980" => Some(&MODEL_4980),
-        "a4988" => Some(&MODEL_4988),
+        "4980" => Some(&MODEL_4980),
+        "4988" => Some(&MODEL_4988),
         _ => None,
     }
 }

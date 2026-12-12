@@ -632,7 +632,7 @@ fn inside_rounded(x: usize, y: usize, rect: Rect, radius: i32) -> bool {
 // ---------------------------------------------------------------------------
 
 /// Draw the whole A4980 device. Returns the clickable key regions.
-pub(super) fn draw_a4980(canvas: &mut Canvas, screen: Rect) -> Vec<KeyRegion> {
+pub(super) fn draw_4980(canvas: &mut Canvas, screen: Rect) -> Vec<KeyRegion> {
     draw_shell(canvas);
     draw_display(canvas, screen);
     draw_brand(canvas);
