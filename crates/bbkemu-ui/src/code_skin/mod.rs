@@ -625,14 +625,22 @@ pub(super) struct CapStyle {
     pub(super) top: u32,
     pub(super) bottom: u32,
     pub(super) edge: u32,
-    /// Colour of the gloss band across the top of the cap; derived from `top`
-    /// when left unset.
-    pub(super) band: Option<u32>,
-    pub(super) rim: u32,
 }
 
-/// Draw a capsule key: contact shadow, rim, printed outline, gradient face and
-/// a gloss band across the top.
+/// Draw an oval key: printed outline and a gradient face, nothing more. Both
+/// reference photos show a flat cap whose only relief is the face gradient; a
+/// rim, a drop shadow or a gloss band across the top all read as plastic that
+/// is not there in the photos.
+///
+/// The cap is an ellipse rather than a rounded rectangle. With radius
+/// `height / 2` a rounded rectangle is a stadium, and a stadium keeps a flat
+/// run between its two end arcs along the top and bottom edges; painted with a
+/// 1 px outline that run comes out as a bar under every key, which is what the
+/// keys used to have. An ellipse tapers to a point at both ends and the outline
+/// follows it.
+///
+/// The only thing drawn outside the requested oval is the 1 px `edge` outline,
+/// which is what keeps neighbouring caps from fusing.
 pub(super) fn cap(
     canvas: &mut Canvas,
     center_x: i32,
@@ -641,54 +649,9 @@ pub(super) fn cap(
     height: i32,
     style: CapStyle,
 ) {
-    let rx = width / 2;
-    let ry = height / 2;
-    canvas.ellipse_alpha(center_x + 1, center_y + 5, rx + 2, ry + 2, 0x000000, 55);
-    canvas.rounded(
-        Rect::centered(
-            center_x as usize,
-            center_y as usize,
-            (width + 5) as usize,
-            (height + 5) as usize,
-        ),
-        (ry + 3) as usize,
-        style.rim,
-    );
-    canvas.rounded(
-        Rect::centered(
-            center_x as usize,
-            center_y as usize,
-            (width + 2) as usize,
-            (height + 2) as usize,
-        ),
-        (ry + 1) as usize,
-        style.edge,
-    );
-    let face = Rect::centered(
-        center_x as usize,
-        center_y as usize,
-        width as usize,
-        height as usize,
-    );
-    canvas.rounded_vgrad(face, ry as usize, style.top, style.bottom);
-    let band = Rect {
-        x: face.x + 6,
-        y: face.y + 4,
-        width: face.width.saturating_sub(12),
-        height: (height as usize / 4).max(3),
-    };
-    canvas.rounded(
-        band,
-        band.height / 2,
-        style.band.unwrap_or_else(|| tint(style.top, 90)),
-    );
-    let shade = Rect {
-        x: face.x + 7,
-        y: face.y + face.height.saturating_sub(5),
-        width: face.width.saturating_sub(14),
-        height: 3,
-    };
-    canvas.rounded(shade, 2, shade_color(style.bottom, 25));
+    let (rx, ry) = (width / 2, height / 2);
+    canvas.ellipse(center_x, center_y, rx + 1, ry + 1, style.edge);
+    canvas.ellipse_vgrad(center_x, center_y, rx, ry, style.top, style.bottom);
 }
 
 pub(super) fn add_key(
@@ -816,5 +779,66 @@ mod tests {
         assert_eq!(canvas.pixels[120 * 1297 + 130], 0xFF0000);
         assert_eq!(canvas.pixels[105 * 1297 + 130], 0xFF0000);
         assert_ne!(canvas.pixels[155 * 1297 + 105], 0xFF0000);
+    }
+
+    /// A cap may paint its 1 px outline but nothing beyond it. It used to carry
+    /// a pale rim (5 px wider than the face) and a drop shadow, which together
+    /// ate the deck the printed legends sit on between neighbouring keys.
+    #[test]
+    fn a_cap_paints_nothing_beyond_its_outline() {
+        let backdrop = 0x00FF_FFFF;
+        let mut canvas = Canvas::new(200, 120, backdrop);
+        let style = CapStyle {
+            top: 0x0040_4040,
+            bottom: 0x0000_0000,
+            edge: 0x0010_1010,
+        };
+        let (cx, cy, w, h) = (100usize, 60usize, 60usize, 40usize);
+        cap(&mut canvas, cx as i32, cy as i32, w as i32, h as i32, style);
+
+        // Nothing may be painted outside the oval itself. The cap used to be a
+        // rounded rectangle with radius `height / 2`, which leaves a flat run
+        // along the bottom edge, and anything drawn on that run stuck out past
+        // the end arcs as a bar under the key.
+        let (cx, cy) = (cx as i32, cy as i32);
+        let (rx, ry) = (w as i32 / 2 + 1, h as i32 / 2 + 1);
+        for y in 0..120usize {
+            for x in 0..200usize {
+                if !in_ellipse(x as i32, y as i32, cx, cy, rx, ry) {
+                    assert_eq!(
+                        canvas.pixels[y * 200 + x],
+                        backdrop,
+                        "({x}, {y}) was painted outside the cap outline"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The cap face is one smooth vertical gradient. It used to carry a gloss
+    /// band — a brighter stripe along the top quarter — which no reference
+    /// photo has; any stripe breaks the monotonic fall from `top` to `bottom`.
+    #[test]
+    fn a_cap_face_is_one_smooth_gradient() {
+        let mut canvas = Canvas::new(200, 120, 0x00FF_FFFF);
+        let style = CapStyle {
+            top: 0x00C0_BCB4,
+            bottom: 0x0068_645C,
+            edge: 0x0010_1010,
+        };
+        let (cx, cy, w, h) = (100usize, 60usize, 60usize, 40usize);
+        cap(&mut canvas, cx as i32, cy as i32, w as i32, h as i32, style);
+
+        let brightness = |x: usize, y: usize| {
+            let p = canvas.pixels[y * 200 + x];
+            ((p >> 16) & 0xFF) + ((p >> 8) & 0xFF) + (p & 0xFF)
+        };
+        let (first, last) = (cy - h / 2 + 3, cy + h / 2 - 5);
+        for y in first..=last {
+            assert!(
+                brightness(cx, y + 1) <= brightness(cx, y),
+                "the cap face brightens at y={y}: a glossy stripe came back"
+            );
+        }
     }
 }

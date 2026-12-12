@@ -30,7 +30,6 @@ const LCD_GREEN_BOTTOM: u32 = 0x63786A;
 const KEY_FACE_TOP: u32 = 0xF8F7ED;
 const KEY_FACE_BOTTOM: u32 = 0xC7C5AF;
 const KEY_EDGE: u32 = 0x1E1E19;
-const KEY_RIM: u32 = 0xCBCCC3;
 
 const PURPLE_TOP: u32 = 0x63618A;
 const PURPLE_BOTTOM: u32 = 0x3B3958;
@@ -64,16 +63,12 @@ const BEIGE: CapStyle = CapStyle {
     top: KEY_FACE_TOP,
     bottom: KEY_FACE_BOTTOM,
     edge: KEY_EDGE,
-    band: None,
-    rim: KEY_RIM,
 };
 
 const PURPLE: CapStyle = CapStyle {
     top: PURPLE_TOP,
     bottom: PURPLE_BOTTOM,
     edge: PURPLE_EDGE,
-    band: None,
-    rim: KEY_RIM,
 };
 
 // ---------------------------------------------------------------------------
@@ -714,8 +709,6 @@ fn draw_keyboard(canvas: &mut Canvas) -> Vec<KeyRegion> {
             top: tint(*color, 90),
             bottom: shade_color(*color, 30),
             edge: shade_color(*color, 165),
-            band: None,
-            rim: KEY_RIM,
         };
         cap(canvas, x, 708, 76, 50, style);
         canvas.text_centered(label, x, 708, SZ_FKEY, WHITE);

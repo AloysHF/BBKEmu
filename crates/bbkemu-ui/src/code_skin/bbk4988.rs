@@ -37,7 +37,6 @@ const GLASS_BOTTOM: u32 = 0x006D_7F73;
 const KEY_TOP: u32 = 0x003C_3C40;
 const KEY_BOTTOM: u32 = 0x000C_0C0E;
 const KEY_EDGE: u32 = 0x0000_0000;
-const KEY_RIM: u32 = 0x008E_8E94;
 
 const SILVER_TOP: u32 = 0x00F4_F4F6;
 const SILVER_BOTTOM: u32 = 0x00C2_C2C6;
@@ -64,16 +63,12 @@ const BLACK: CapStyle = CapStyle {
     top: KEY_TOP,
     bottom: KEY_BOTTOM,
     edge: KEY_EDGE,
-    band: Some(0x0055_555E),
-    rim: KEY_RIM,
 };
 
 const SILVER_KEY: CapStyle = CapStyle {
     top: SILVER_TOP,
     bottom: SILVER_BOTTOM,
     edge: SILVER_EDGE,
-    band: Some(0x00FA_FAFB),
-    rim: 0x0090_9096,
 };
 
 // ---------------------------------------------------------------------------
