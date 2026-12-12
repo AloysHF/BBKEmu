@@ -454,6 +454,11 @@ impl Emulator {
 
         // Each vector slot contains an executable ROM jump stub.
         self.cpu.set_pc(0x0300 + (vector_idx as u16) * 4);
+        // Take the interrupt the way the hardware does: with interrupts
+        // disabled until the handler returns. Without this the handler is
+        // pre-empted at its first instruction and the pending flag it clears
+        // is injected again forever.
+        self.cpu.disable_interrupts();
     }
 
     /// Handle key down event
@@ -855,6 +860,36 @@ mod power_tests {
         assert!(
             !emu.is_powered_on(),
             "a matrix key must not wake the machine"
+        );
+    }
+}
+
+#[cfg(test)]
+mod interrupt_tests {
+    use super::*;
+
+    /// The vector table holds a `JMP` stub per interrupt, and the vector is
+    /// entered through `trigger_interrupt` rather than by the CPU, so the
+    /// dispatch has to mask interrupts itself. Without the mask a pending flag
+    /// re-enters the stub after every single instruction and the handler never
+    /// runs — the firmware's own boot sat in that livelock.
+    #[test]
+    fn dispatching_an_interrupt_masks_further_ones() {
+        let mut emu = Emulator::new_default();
+        let sp = emu.cpu.sp();
+
+        emu.trigger_interrupt(0x13);
+
+        assert_eq!(emu.cpu.pc(), 0x0300 + 0x13 * 4, "entry is a vector stub");
+        assert_eq!(
+            emu.cpu.sp(),
+            sp.wrapping_sub(3),
+            "pc and status are stacked"
+        );
+        assert_ne!(
+            emu.cpu.status() & 0x04,
+            0,
+            "the interrupt mask must be set until the handler returns"
         );
     }
 }

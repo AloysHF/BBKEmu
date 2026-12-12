@@ -63,6 +63,15 @@ impl CpuWrapper {
         self.inner.registers.status.bits()
     }
 
+    /// Disable maskable interrupts, as the hardware does while it dispatches
+    /// one. `RTI` restores the flag from the stacked status byte.
+    pub fn disable_interrupts(&mut self) {
+        self.inner
+            .registers
+            .status
+            .insert(mos6502::registers::Status::PS_DISABLE_INTERRUPTS);
+    }
+
     /// Get total cycles
     pub fn cycles(&self) -> u64 {
         self.inner.cycles
