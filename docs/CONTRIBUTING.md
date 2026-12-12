@@ -31,8 +31,13 @@ cargo build --release
 cargo test --workspace
 
 # Run with debug logging
-RUST_LOG=bbkemu=debug cargo run --release -p bbkemu -- game.gam --debug
+RUST_LOG=warn,bbk_emu=debug,bbkemu_core=debug cargo run --release -p bbkemu -- game.gam --debug
 ```
+
+Log targets are module paths, and the binary is called `bbk-emu`, so the
+frontend's own target is `bbk_emu` — not `bbkemu`, which is only the package
+name. `RUST_LOG` replaces the built-in default (`warn`, with the frontend and
+the core at info) wholesale; `--debug` sets what that default would be.
 
 ### Project Structure
 
@@ -124,7 +129,7 @@ Smoke tests verify that all games load and run without panicking. These tests re
 
 **Prerequisites:**
 - Game files (`.gam`) in `tmp/bbk_game/`
-- ROM files (`8.BIN`, `E.BIN`) in `tmp/roms/bbkemu/a4980/`
+- ROM files (`8.BIN`, `E.BIN`) in `tmp/roms/bbkemu/4980/`
 
 **Run smoke tests:**
 
@@ -138,7 +143,7 @@ cargo test -p bbkemu-core --test smoke smoke_screenshot_all_games -- --ignored -
 
 **Environment variables:**
 - `BBK_GAME_DIR` — override game directory (default: `tmp/bbk_game`)
-- `BBK_ROM_DIR` — override ROM directory (default: `tmp/roms/bbkemu/a4980`)
+- `BBK_ROM_DIR` — override ROM directory (default: `tmp/roms/bbkemu/4980`)
 
 **Output:**
 - Screenshots are saved to `tmp/smoke_screenshots/` (or `tmp/smoke_screenshots_extended/` for extended test)

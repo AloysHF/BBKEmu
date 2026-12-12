@@ -198,7 +198,7 @@ folder survives extraction:
 ```
 bbk-firmware.zip
   bbkemu/
-    a4980/        # or a4988
+    4980/         # or 4988
       8.BIN
       E.BIN
 ```

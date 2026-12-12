@@ -20,6 +20,11 @@ use bbkemu_core::input::BbkKey;
 use bbkemu_core::lcd::LcdOrientation;
 use bbkemu_core::{firmware, model, BbkModel, Emulator};
 
+#[cfg(not(target_os = "emscripten"))]
+mod presentation;
+#[cfg(not(target_os = "emscripten"))]
+use bbkemu_ui::MAX_DEVICE_SIZE;
+
 // libretro constants
 const RETRO_API_VERSION: u32 = 1;
 const RETRO_REGION_NTSC: u32 = 0;
@@ -35,6 +40,8 @@ const RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE: u32 = 18;
 #[cfg(not(target_os = "emscripten"))]
 const RETRO_ENVIRONMENT_GET_LOG_INTERFACE: u32 = 27;
 const RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY: u32 = 31;
+#[cfg(not(target_os = "emscripten"))]
+const RETRO_ENVIRONMENT_SET_GEOMETRY: u32 = 37;
 
 // libretro log levels
 const RETRO_LOG_INFO: u32 = 1;
@@ -69,6 +76,8 @@ const RETROK_BACKSPACE: u32 = 8;
 const RETROK_DELETE: u32 = 127;
 const RETROK_PAGEUP: u32 = 0x254;
 const RETROK_PAGEDOWN: u32 = 0x255;
+/// SDL 1.2 `SDLK_F1`, i.e. the RetroArch `RETROK_F1` value.
+const RETROK_F1: u32 = 282;
 
 // libretro input constants
 const RETRO_DEVICE_JOYPAD: u32 = 1;
@@ -148,8 +157,17 @@ pub struct RetroGameInfo {
 /// Global emulator instance
 static mut EMULATOR: Option<Emulator> = None;
 
-/// Framebuffer for rendering (RGB565 format, max size for either orientation)
-static mut FRAMEBUFFER: [u16; 159 * 96] = [0; 159 * 96];
+/// Framebuffer for rendering (RGB565 format). Native builds allocate enough
+/// for the full device shell; wasm stays LCD-only.
+#[cfg(not(target_os = "emscripten"))]
+const MAX_FRAME_PIXELS: usize = MAX_DEVICE_SIZE.0 * MAX_DEVICE_SIZE.1;
+#[cfg(target_os = "emscripten")]
+const MAX_FRAME_PIXELS: usize = 159 * 96;
+static mut FRAMEBUFFER: [u16; MAX_FRAME_PIXELS] = [0; MAX_FRAME_PIXELS];
+
+/// Display presentation (device shell / LCD) for native builds.
+#[cfg(not(target_os = "emscripten"))]
+static mut PRESENTATION: Option<presentation::Presentation> = None;
 
 /// Environment callback for querying system directory
 static mut ENVIRONMENT_CB: RetroEnvironmentT = None;
@@ -216,7 +234,9 @@ struct RetroVariable {
 
 /// Core options in the libretro `Label; choice1|choice2` format.
 static CORE_OPTIONS: &[(&str, &str)] = &[
-    ("bbkemu_model", "BBK Model; a4980|a4988"),
+    ("bbkemu_model", "BBK Model; 4980|4988"),
+    #[cfg(not(target_os = "emscripten"))]
+    ("bbkemu_display", "Display Mode; device|lcd"),
     (
         "bbkemu_lcd_color",
         "LCD Color Theme; grey|green|blue|yellow|random",
@@ -519,6 +539,15 @@ unsafe fn get_variable_value(cb: RetroEnvironmentT, key: &str) -> Option<String>
     None
 }
 
+/// Convert a 0x00RRGGBB skin pixel to RGB565 for the libretro video callback.
+#[cfg(not(target_os = "emscripten"))]
+fn rgb565(color: u32) -> u16 {
+    let r = ((color >> 16) & 0xFF) as u16 >> 3;
+    let g = ((color >> 8) & 0xFF) as u16 >> 2;
+    let b = (color & 0xFF) as u16 >> 3;
+    (r << 11) | (g << 5) | b
+}
+
 /// Apply core options from RetroArch to the emulator
 fn apply_core_options(emu: &mut Emulator) {
     unsafe {
@@ -586,6 +615,14 @@ pub extern "C" fn retro_init() {
         let mut emu = Emulator::new(&model::MODEL_4980);
         apply_core_options(&mut emu);
         EMULATOR = Some(emu);
+
+        #[cfg(not(target_os = "emscripten"))]
+        {
+            match presentation::Presentation::new(&model::MODEL_4980) {
+                Ok(presentation) => PRESENTATION = Some(presentation),
+                Err(error) => log::error!("BBKEmu: cannot create device skin: {error}"),
+            }
+        }
     });
 }
 
@@ -596,6 +633,10 @@ pub extern "C" fn retro_deinit() {
         unsafe {
             EMULATOR = None;
             BATTERY_SAVE_PATH = None;
+            #[cfg(not(target_os = "emscripten"))]
+            {
+                PRESENTATION = None;
+            }
         }
     });
 }
@@ -708,6 +749,7 @@ fn map_keyboard_to_bbk_key(keycode: u32) -> Option<BbkKey> {
         RETROK_BACKSPACE | RETROK_DELETE => Some(BbkKey::Del),
         RETROK_PAGEUP => Some(BbkKey::PgUp),
         RETROK_PAGEDOWN => Some(BbkKey::PgDn),
+        RETROK_F1 => Some(BbkKey::OnOff),
         _ => None,
     }
 }
@@ -719,9 +761,17 @@ unsafe extern "C" fn keyboard_callback(
     _character: u32,
     _key_modifiers: u16,
 ) {
+    // Auto-repeat must not flip the power switch back and forth while the key
+    // is held down, so only the first press of a held key is delivered.
+    static mut HELD_KEYCODE: u32 = 0;
     if !down {
+        HELD_KEYCODE = 0;
         return;
     }
+    if keycode == HELD_KEYCODE {
+        return;
+    }
+    HELD_KEYCODE = keycode;
 
     if let Some(ref mut emu) = EMULATOR {
         if let Some(bbk_key) = map_keyboard_to_bbk_key(keycode) {
@@ -748,21 +798,24 @@ pub unsafe extern "C" fn retro_get_system_info(info: *mut RetroSystemInfo) {
 /// # Safety
 ///
 /// `info` must be a valid pointer to a `RetroSystemAvInfo` struct.
+#[allow(static_mut_refs)]
 #[no_mangle]
 pub unsafe extern "C" fn retro_get_system_av_info(info: *mut RetroSystemAvInfo) {
     guard((), || {
-        if let Some(ref emu) = EMULATOR {
-            (*info).geometry.base_width = emu.display_width() as u32;
-            (*info).geometry.base_height = emu.display_height() as u32;
-            (*info).geometry.max_width = emu.display_width() as u32;
-            (*info).geometry.max_height = emu.display_height() as u32;
-        } else {
-            (*info).geometry.base_width = 159;
-            (*info).geometry.base_height = 96;
-            (*info).geometry.max_width = 159;
-            (*info).geometry.max_height = 96;
-        }
-        (*info).geometry.aspect_ratio = 0.0;
+        #[cfg(not(target_os = "emscripten"))]
+        let geometry = PRESENTATION
+            .as_ref()
+            .map(|presentation| presentation.geometry())
+            .unwrap_or_else(presentation::fallback_geometry);
+        #[cfg(target_os = "emscripten")]
+        let geometry = RetroGameGeometry {
+            base_width: 159,
+            base_height: 96,
+            max_width: 159,
+            max_height: 96,
+            aspect_ratio: 0.0,
+        };
+        (*info).geometry = geometry;
         (*info).timing.fps = 60.0;
         (*info).timing.sample_rate = AUDIO_SAMPLE_RATE as f64;
     });
@@ -833,6 +886,14 @@ pub unsafe extern "C" fn retro_load_game(info: *const RetroGameInfo) -> bool {
             let mut emu = Emulator::new(bbk_model);
             apply_core_options(&mut emu);
             EMULATOR = Some(emu);
+        }
+
+        // The shell is drawn per model, so it has to follow the selection made
+        // above. Frontends read the geometry after loading, which is why the
+        // swap happens here instead of in `retro_init`.
+        #[cfg(not(target_os = "emscripten"))]
+        if let Some(presentation) = PRESENTATION.as_mut() {
+            presentation.sync_model(bbk_model);
         }
 
         let Some(ref mut emu) = EMULATOR else {
@@ -1015,6 +1076,7 @@ unsafe fn apply_joypad_remapping_for_model(model: &BbkModel) {
 static mut JOYPAD_PRESSED: i32 = -1;
 static mut JOYPAD_REPEAT: i32 = 0;
 
+#[allow(static_mut_refs)]
 #[no_mangle]
 pub extern "C" fn retro_run() {
     guard((), || {
@@ -1037,6 +1099,12 @@ pub extern "C" fn retro_run() {
                     poll_cb();
                 }
 
+                #[cfg(not(target_os = "emscripten"))]
+                let l3_down = PRESENTATION
+                    .as_mut()
+                    .map(|presentation| presentation.poll(INPUT_STATE_CB))
+                    .unwrap_or(false);
+
                 // 2. Handle joypad input
                 if let Some(input_cb) = INPUT_STATE_CB {
                     // Check if previously pressed button is still held
@@ -1058,6 +1126,12 @@ pub extern "C" fn retro_run() {
                     // Check for new button press
                     if JOYPAD_PRESSED == -1 {
                         for i in 0..16 {
+                            #[cfg(not(target_os = "emscripten"))]
+                            if i == 14 && l3_down {
+                                // L3 toggles the display mode instead of
+                                // acting as a regular joypad button.
+                                continue;
+                            }
                             if input_cb(0, RETRO_DEVICE_JOYPAD, 0, i) != 0 {
                                 // New button pressed
                                 JOYPAD_PRESSED = i as i32;
@@ -1072,21 +1146,58 @@ pub extern "C" fn retro_run() {
                 // 3. Run emulation frame
                 emu.run_frame();
 
-                // 4. Render LCD with orientation support
-                #[allow(static_mut_refs)]
-                emu.render_lcd_with_orientation(&mut FRAMEBUFFER, false);
+                // 4 & 5. Render and send video frame to frontend.
+                #[cfg(not(target_os = "emscripten"))]
+                {
+                    let lcd = emu.render_lcd_buffer();
+                    let pressed = if JOYPAD_PRESSED >= 0 {
+                        Some(JOYK[JOYPAD_PRESSED as usize])
+                    } else {
+                        None
+                    };
+                    let (frame, width, height) = PRESENTATION
+                        .as_mut()
+                        .map(|presentation| presentation.render(&lcd, pressed))
+                        .unwrap_or((&[][..], 0, 0));
+                    if width > 0 {
+                        let pixels = (width * height).min(MAX_FRAME_PIXELS);
+                        #[allow(static_mut_refs)]
+                        for (slot, color) in FRAMEBUFFER.iter_mut().zip(&frame[..pixels]) {
+                            *slot = rgb565(*color);
+                        }
+                    } else {
+                        #[allow(static_mut_refs)]
+                        emu.render_lcd_with_orientation(&mut FRAMEBUFFER, false);
+                    }
+                    let (w, h) = if width > 0 {
+                        (width, height)
+                    } else {
+                        (emu.display_width(), emu.display_height())
+                    };
+                    if let Some(video_cb) = VIDEO_CB {
+                        video_cb(
+                            FRAMEBUFFER.as_ptr() as *const c_void,
+                            w as u32,
+                            h as u32,
+                            w * 2,
+                        );
+                    }
+                }
 
-                // 5. Send video frame to frontend
-                if let Some(video_cb) = VIDEO_CB {
-                    let display_width = emu.display_width() as u32;
-                    let display_height = emu.display_height() as u32;
+                #[cfg(target_os = "emscripten")]
+                {
                     #[allow(static_mut_refs)]
-                    video_cb(
-                        FRAMEBUFFER.as_ptr() as *const c_void,
-                        display_width,
-                        display_height,
-                        (display_width * 2) as usize, // pitch = width * bytes_per_pixel (RGB565 = 2 bytes)
-                    );
+                    emu.render_lcd_with_orientation(&mut FRAMEBUFFER, false);
+                    if let Some(video_cb) = VIDEO_CB {
+                        let display_width = emu.display_width() as u32;
+                        let display_height = emu.display_height() as u32;
+                        video_cb(
+                            FRAMEBUFFER.as_ptr() as *const c_void,
+                            display_width,
+                            display_height,
+                            (display_width * 2) as usize,
+                        );
+                    }
                 }
 
                 // 6. Send one frame of signed 16-bit stereo audio
@@ -1397,15 +1508,15 @@ mod model_scan_tests {
     #[test]
     fn selects_the_only_model_folder() {
         let root = temp_root("single");
-        std::fs::create_dir_all(root.join("bbkemu").join("a4988")).unwrap();
+        std::fs::create_dir_all(root.join("bbkemu").join("4988")).unwrap();
         let model = model_in_root(&root).unwrap().expect("model folder");
-        assert_eq!(model.id, "a4988");
+        assert_eq!(model.id, "4988");
     }
 
     #[test]
     fn ignores_unknown_folders_and_requires_the_exact_core_dir() {
         let root = temp_root("unknown");
-        std::fs::create_dir_all(root.join("BBKEmu").join("a4980")).unwrap();
+        std::fs::create_dir_all(root.join("BBKEmu").join("4980")).unwrap();
         assert!(model_in_root(&root).unwrap().is_none());
 
         std::fs::create_dir_all(root.join("bbkemu").join("other")).unwrap();
@@ -1415,14 +1526,11 @@ mod model_scan_tests {
     #[test]
     fn rejects_several_model_folders() {
         let root = temp_root("several");
-        std::fs::create_dir_all(root.join("bbkemu").join("a4980")).unwrap();
-        std::fs::create_dir_all(root.join("bbkemu").join("a4988")).unwrap();
+        std::fs::create_dir_all(root.join("bbkemu").join("4980")).unwrap();
+        std::fs::create_dir_all(root.join("bbkemu").join("4988")).unwrap();
         let Err(error) = model_in_root(&root) else {
             panic!("several model folders must be rejected");
         };
-        assert!(
-            error.contains("a4980") && error.contains("a4988"),
-            "{error}"
-        );
+        assert!(error.contains("4980") && error.contains("4988"), "{error}");
     }
 }

@@ -1,0 +1,11 @@
+[package]
+name = "bbkemu-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Code-drawn A4980 device skin shared by BBKEmu frontends"
+
+[dependencies]
+bbkemu-core = { path = "../bbkemu-core" }
+anyhow = { workspace = true }
+image = { workspace = true }

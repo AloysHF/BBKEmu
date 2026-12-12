@@ -5,10 +5,10 @@
 //! ```text
 //! <system>/
 //! └── bbkemu/
-//!     ├── a4980/
+//!     ├── 4980/
 //!     │   ├── 8.BIN
 //!     │   └── E.BIN
-//!     └── a4988/
+//!     └── 4988/
 //!         ├── 8.BIN
 //!         └── E.BIN
 //! ```
@@ -112,7 +112,7 @@ mod tests {
     #[test]
     fn finds_the_fixed_model_directory() {
         let root = temp_dir("fixed");
-        let dir = root.join("bbkemu").join("a4980");
+        let dir = root.join("bbkemu").join("4980");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("8.BIN"), b"font").unwrap();
         std::fs::write(dir.join("E.BIN"), b"os").unwrap();
@@ -127,7 +127,7 @@ mod tests {
     #[test]
     fn rejects_case_mismatched_names() {
         let root = temp_dir("case");
-        let dir = root.join("bbkemu").join("a4980");
+        let dir = root.join("bbkemu").join("4980");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("8.bin"), b"font").unwrap();
         std::fs::write(dir.join("e.bin"), b"os").unwrap();

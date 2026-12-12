@@ -1,8 +1,9 @@
 //! BBKEmu standalone frontend
 
 use std::fs;
+use std::io::ErrorKind;
 use std::num::NonZeroU32;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -13,20 +14,27 @@ use bbkemu_core::input::BbkKey;
 use bbkemu_core::lcd::LcdOrientation;
 use bbkemu_core::save::SaveState;
 use bbkemu_core::{model, BbkModel, Emulator};
+use bbkemu_ui::DeviceSkin;
 use softbuffer::{Context, Surface};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::{ElementState, WindowEvent};
+use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Fullscreen, Window, WindowId};
+
+/// Flash image kept next to the firmware: the dictionary's own memory.
+const FLASH_IMAGE: &str = "flash.bin";
+/// Emulator save state for dictionary mode.
+const STATE_FILE: &str = "state.sav";
 
 #[derive(Parser)]
 #[command(name = "bbkemu")]
 #[command(about = "BBK electronic dictionary game emulator")]
 struct Cli {
-    /// GAM file to load
-    game: PathBuf,
+    /// GAM file to load; omit it to boot the stock firmware as a dictionary
+    #[arg(value_name = "GAME")]
+    game: Option<PathBuf>,
 
     /// System directory that holds bbkemu/<model>/
     #[arg(long, value_name = "DIR", default_value = "system")]
@@ -40,8 +48,8 @@ struct Cli {
     #[arg(short, long)]
     fullscreen: bool,
 
-    /// BBK model: a4980 or a4988
-    #[arg(short, long, default_value = "a4980")]
+    /// BBK model: 4980 or 4988
+    #[arg(short, long, default_value = "4980")]
     model: String,
 
     /// Enable debug logging
@@ -59,6 +67,10 @@ struct Cli {
     /// Swap LCD width and height for landscape display
     #[arg(long)]
     swap_lcd: bool,
+
+    /// Show only the 159x96 LCD instead of the whole device
+    #[arg(long = "lcd-only")]
+    lcd_only: bool,
 
     /// CPU clock rate multiplier (0.25 - 8.0)
     #[arg(long, default_value = "1.0")]
@@ -85,6 +97,33 @@ struct Cli {
     screenshot_frames: u32,
 }
 
+/// Logger for the frontend.
+///
+/// Records are filtered by log *target*, which is the module path: this crate's
+/// root is `bbk_emu` (the binary target is `bbk-emu`, hyphen folded to an
+/// underscore), not the package name `bbkemu`. A `bbkemu` directive matched
+/// nothing at all, so every message here — the boot banner, the flash image
+/// path, the chosen save file — was dropped unless it was a warning.
+///
+/// `RUST_LOG`, when set, replaces this default wholesale, which is the usual
+/// `env_logger` contract: `RUST_LOG=off` really is silent, and detail is
+/// raised with `RUST_LOG=warn,bbkemu_core=debug`.
+fn log_builder(level: log::LevelFilter, rust_log: Option<&str>) -> env_logger::Builder {
+    let mut builder = env_logger::Builder::new();
+    match rust_log {
+        Some(directives) => {
+            builder.parse_filters(directives);
+        }
+        None => {
+            builder
+                .filter_level(log::LevelFilter::Warn)
+                .filter_module(module_path!(), level)
+                .filter_module("bbkemu_core", level);
+        }
+    }
+    builder
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
 
@@ -94,17 +133,14 @@ fn main() -> Result<()> {
     } else {
         log::LevelFilter::Info
     };
-    env_logger::Builder::new()
-        .filter_level(log::LevelFilter::Warn)
-        .filter_module("bbkemu", log_level)
-        .filter_module("bbkemu_core", log_level)
-        .init();
+    let rust_log = std::env::var("RUST_LOG").ok();
+    log_builder(log_level, rust_log.as_deref()).init();
 
     log::info!("BBKEmu starting...");
 
     // Select model
     let bbk_model: &'static BbkModel = model::from_id(&cli.model)
-        .ok_or_else(|| anyhow::anyhow!("unknown model '{}': expected a4980 or a4988", cli.model))?;
+        .ok_or_else(|| anyhow::anyhow!("unknown model '{}': expected 4980 or 4988", cli.model))?;
 
     log::info!("Creating emulator...");
     let mut emu = Emulator::new(bbk_model);
@@ -139,16 +175,44 @@ fn main() -> Result<()> {
     emu.load_rom_8(&firmware.font);
     emu.load_rom_e(&firmware.os);
 
-    // Load game
-    let game_data = fs::read(&cli.game)?;
-    emu.load_gam(&game_data)?;
+    // Load the game, or boot the firmware on its own when no game is given:
+    // without a card the OS comes up as the dictionary it is.
+    let (save_path, flash_path) = match &cli.game {
+        Some(game) => {
+            let game_data = fs::read(game)?;
+            emu.load_gam(&game_data)?;
+            log::info!("Game: {}", game.display());
+            (game.with_extension("sav"), None)
+        }
+        None => {
+            let model_dir = bbkemu_core::firmware::firmware_dir(&cli.system_dir, bbk_model)
+                .ok_or_else(|| {
+                    anyhow::anyhow!("{}: firmware directory not found", bbk_model.name)
+                })?;
+            let flash_path = model_dir.join(FLASH_IMAGE);
+            // The chip keeps whatever the last session left in it; a machine
+            // that has never run boots from a blank, erased chip and formats
+            // it itself.
+            let image = match fs::read(&flash_path) {
+                Ok(image) => {
+                    log::info!("Flash image: {}", flash_path.display());
+                    Some(image)
+                }
+                Err(error) if error.kind() == ErrorKind::NotFound => None,
+                Err(error) => return Err(error.into()),
+            };
+            emu.boot(image.as_deref());
+            log::info!("Dictionary mode: no game card");
+            (model_dir.join(STATE_FILE), Some(flash_path))
+        }
+    };
 
     log::info!("Starting BBKEmu with model {}", bbk_model.name);
-    log::info!("Game: {}", cli.game.display());
     log::info!("Scale: {}x", cli.scale);
 
     if let Some(frames) = cli.frames {
         run_headless(&mut emu, frames, &cli.output, cli.scale)?;
+        write_flash_image(&emu, flash_path.as_deref());
         return Ok(());
     }
 
@@ -169,18 +233,37 @@ fn main() -> Result<()> {
             emu.lcd_orientation(),
         )?;
         log::info!("Screenshot saved to {}", screenshot_path.display());
+        write_flash_image(&emu, flash_path.as_deref());
         return Ok(());
     }
 
-    // Save file path: same as game file with .sav extension
-    let save_path = cli.game.with_extension("sav");
     log::info!("Save file: {}", save_path.display());
+
+    // Build the code-drawn device skin unless --lcd-only was requested.
+    let skin = if cli.lcd_only {
+        log::info!("LCD-only mode: showing the 159x96 display");
+        None
+    } else {
+        Some(DeviceSkin::code(bbk_model, cli.scale)?)
+    };
 
     let event_loop = EventLoop::new()?;
     event_loop.set_control_flow(ControlFlow::Wait);
-    let mut app = App::new(emu, cli.scale, cli.fullscreen, save_path);
+    let mut app = App::new(emu, skin, cli.scale, cli.fullscreen, save_path, flash_path);
     event_loop.run_app(&mut app)?;
     Ok(())
+}
+
+/// Write the flash chip back to disk, so the next session resumes the
+/// dictionary instead of formatting a blank one.
+fn write_flash_image(emu: &Emulator, path: Option<&Path>) {
+    let Some(path) = path else {
+        return;
+    };
+    match fs::write(path, emu.flash()) {
+        Ok(()) => log::info!("Flash image saved to {}", path.display()),
+        Err(error) => log::error!("Failed to save flash image: {error}"),
+    }
 }
 
 fn run_headless(emu: &mut Emulator, frames: u64, output: &PathBuf, scale: u32) -> Result<()> {
@@ -201,6 +284,10 @@ fn run_headless(emu: &mut Emulator, frames: u64, output: &PathBuf, scale: u32) -
 
 struct App {
     emu: Emulator,
+    skin: Option<DeviceSkin>,
+    skin_buffer: Vec<u32>,
+    pressed_key: Option<BbkKey>,
+    cursor_position: Option<(f64, f64)>,
     scale: u32,
     fullscreen: bool,
     window: Option<Rc<Window>>,
@@ -208,12 +295,25 @@ struct App {
     surface: Option<Surface<Rc<Window>, Rc<Window>>>,
     next_frame: Instant,
     save_path: PathBuf,
+    /// Flash image to write back on exit; only set in dictionary mode.
+    flash_path: Option<PathBuf>,
 }
 
 impl App {
-    fn new(emu: Emulator, scale: u32, fullscreen: bool, save_path: PathBuf) -> Self {
+    fn new(
+        emu: Emulator,
+        skin: Option<DeviceSkin>,
+        scale: u32,
+        fullscreen: bool,
+        save_path: PathBuf,
+        flash_path: Option<PathBuf>,
+    ) -> Self {
         Self {
             emu,
+            skin,
+            skin_buffer: Vec::new(),
+            pressed_key: None,
+            cursor_position: None,
             scale,
             fullscreen,
             window: None,
@@ -221,6 +321,7 @@ impl App {
             surface: None,
             next_frame: Instant::now(),
             save_path,
+            flash_path,
         }
     }
 
@@ -237,34 +338,68 @@ impl App {
             )
             .map_err(|error| error.to_string())?;
 
-        let pixels = self.emu.render_lcd_buffer();
-        let display_width = self.emu.display_width();
-        let display_height = self.emu.display_height();
-        let orientation = self.emu.lcd_orientation();
         let mut buffer = surface.buffer_mut().map_err(|error| error.to_string())?;
 
-        for y in 0..height as usize {
-            for x in 0..width as usize {
-                let (source_x, source_y) = match orientation {
-                    LcdOrientation::Portrait => {
-                        (x * 159 / width as usize, y * 96 / height as usize)
-                    }
-                    LcdOrientation::Landscape => {
-                        // Map rotated coordinates back to original
-                        let orig_x = display_width - 1 - x * display_width / width as usize;
-                        let orig_y = y * display_height / height as usize;
-                        (orig_y.min(158), orig_x.min(95))
-                    }
-                };
-                buffer[y * width as usize + x] = if pixels[source_y * 159 + source_x] {
-                    0x0014_1814
-                } else {
-                    0x00a8_b8a0
-                };
+        if let Some(skin) = &self.skin {
+            // Whole-device mode: composite the live LCD into the code-drawn
+            // shell, then map the skin buffer onto the surface.
+            let pixels = self.emu.render_lcd_buffer();
+            skin.render_into(&pixels, self.pressed_key, &mut self.skin_buffer);
+            let skin_width = skin.width();
+            let skin_height = skin.height();
+            for y in 0..height as usize {
+                let source_y = y * skin_height / height as usize;
+                for x in 0..width as usize {
+                    let source_x = x * skin_width / width as usize;
+                    buffer[y * width as usize + x] =
+                        self.skin_buffer[source_y * skin_width + source_x];
+                }
+            }
+        } else {
+            // LCD-only mode: preserve the existing direct LCD rendering.
+            let pixels = self.emu.render_lcd_buffer();
+            let display_width = self.emu.display_width();
+            let display_height = self.emu.display_height();
+            let orientation = self.emu.lcd_orientation();
+            for y in 0..height as usize {
+                for x in 0..width as usize {
+                    let (source_x, source_y) = match orientation {
+                        LcdOrientation::Portrait => {
+                            (x * 159 / width as usize, y * 96 / height as usize)
+                        }
+                        LcdOrientation::Landscape => {
+                            let orig_x = display_width - 1 - x * display_width / width as usize;
+                            let orig_y = y * display_height / height as usize;
+                            (orig_y.min(158), orig_x.min(95))
+                        }
+                    };
+                    buffer[y * width as usize + x] = if pixels[source_y * 159 + source_x] {
+                        0x0014_1814
+                    } else {
+                        0x00a8_b8a0
+                    };
+                }
             }
         }
         buffer.present().map_err(|error| error.to_string())?;
         Ok(())
+    }
+
+    /// Translate a physical window coordinate into a virtual key press.
+    fn press_at(&mut self, x: f64, y: f64) {
+        let Some(skin) = &self.skin else {
+            return;
+        };
+        if let Some(key) = skin.hit_test(x as usize, y as usize) {
+            log::debug!("virtual key press: {}", key.name());
+            self.emu.key_down(key);
+            self.pressed_key = Some(key);
+        }
+    }
+
+    fn release_key(&mut self) {
+        self.emu.key_up();
+        self.pressed_key = None;
     }
 }
 
@@ -273,18 +408,25 @@ impl ApplicationHandler for App {
         if self.window.is_some() {
             return;
         }
-        let display_width = self.emu.display_width() as u32;
-        let display_height = self.emu.display_height() as u32;
+        let (window_width, min_width, min_height) = match &self.skin {
+            Some(skin) => (
+                skin.width() as u32,
+                skin.width() as u32,
+                skin.height() as u32,
+            ),
+            None => {
+                let width = self.emu.display_width() as u32;
+                (width * self.scale, width, self.emu.display_height() as u32)
+            }
+        };
+        let window_height = match &self.skin {
+            Some(skin) => skin.height() as u32,
+            None => self.emu.display_height() as u32 * self.scale,
+        };
         let mut attributes = Window::default_attributes()
             .with_title("BBKEmu")
-            .with_inner_size(LogicalSize::new(
-                (display_width * self.scale) as f64,
-                (display_height * self.scale) as f64,
-            ))
-            .with_min_inner_size(LogicalSize::new(
-                display_width as f64,
-                display_height as f64,
-            ));
+            .with_inner_size(LogicalSize::new(window_width as f64, window_height as f64))
+            .with_min_inner_size(LogicalSize::new(min_width as f64, min_height as f64));
         if self.fullscreen {
             attributes = attributes.with_fullscreen(Some(Fullscreen::Borderless(None)));
         }
@@ -326,6 +468,29 @@ impl ApplicationHandler for App {
                 if let Err(error) = self.draw() {
                     log::error!("Failed to render frame: {error}");
                     event_loop.exit();
+                }
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                // Mouse coordinates are physical pixels, matching the skin buffer.
+                if self.skin.is_some() {
+                    self.cursor_position = Some((position.x, position.y));
+                }
+            }
+            WindowEvent::MouseInput {
+                state,
+                button: MouseButton::Left,
+                ..
+            } => {
+                if self.skin.is_none() {
+                    return;
+                }
+                match state {
+                    ElementState::Pressed => {
+                        if let Some((x, y)) = self.cursor_position {
+                            self.press_at(x, y);
+                        }
+                    }
+                    ElementState::Released => self.release_key(),
                 }
             }
             WindowEvent::KeyboardInput { event, .. } => {
@@ -375,9 +540,17 @@ impl ApplicationHandler for App {
                     return;
                 }
                 if let Some(key) = map_key(code) {
+                    // Auto-repeat must not flip the power switch back and forth
+                    // while the key is held down.
+                    if event.repeat && key == BbkKey::OnOff {
+                        return;
+                    }
                     match event.state {
-                        ElementState::Pressed => self.emu.key_down(key),
-                        ElementState::Released => self.emu.key_up(),
+                        ElementState::Pressed => {
+                            self.emu.key_down(key);
+                            self.pressed_key = Some(key);
+                        }
+                        ElementState::Released => self.release_key(),
                     }
                 }
             }
@@ -396,10 +569,17 @@ impl ApplicationHandler for App {
         }
         event_loop.set_control_flow(ControlFlow::WaitUntil(self.next_frame));
     }
+
+    /// The dictionary keeps its memory in the flash chip, so the image has to
+    /// go back to disk when the window closes.
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        write_flash_image(&self.emu, self.flash_path.as_deref());
+    }
 }
 
 fn map_key(code: KeyCode) -> Option<BbkKey> {
     Some(match code {
+        KeyCode::F1 => BbkKey::OnOff,
         KeyCode::ArrowUp => BbkKey::Up,
         KeyCode::ArrowDown => BbkKey::Down,
         KeyCode::ArrowLeft => BbkKey::Left,
@@ -505,6 +685,52 @@ fn save_png(
 mod tests {
     use super::*;
 
+    /// The frontend's own records have to pass its own filter: the observable
+    /// bug was a `bbkemu` directive against a `bbk_emu` target, which silently
+    /// dropped every info message this crate logged.
+    #[test]
+    fn the_frontend_can_see_its_own_logs() {
+        let logger = log_builder(log::LevelFilter::Info, None).build();
+        let here = module_path!();
+        for level in [log::Level::Info, log::Level::Warn] {
+            let record = record(level, here);
+            assert!(
+                logger.matches(&record),
+                "{level} from {here} must reach the console"
+            );
+        }
+
+        // Everything else stays quiet unless it warns, so the dictionary's own
+        // chatter does not drown out the frontend.
+        assert!(!logger.matches(&record(log::Level::Info, "winit")));
+    }
+
+    fn record(level: log::Level, target: &str) -> log::Record<'_> {
+        log::Record::builder()
+            .level(level)
+            .target(target)
+            .args(format_args!("message"))
+            .build()
+    }
+
+    /// `RUST_LOG` is the standard way to turn detail up for one investigation,
+    /// so it has to be able to override the default level — and to silence the
+    /// emulator entirely, which module directives in the builder would not
+    /// allow.
+    #[test]
+    fn rust_log_replaces_the_default_filter() {
+        let here = module_path!();
+
+        let quieter = log_builder(log::LevelFilter::Info, Some("warn")).build();
+        assert!(!quieter.matches(&record(log::Level::Info, here)));
+
+        let off = log_builder(log::LevelFilter::Info, Some("off")).build();
+        assert!(!off.matches(&record(log::Level::Error, here)));
+
+        let louder = log_builder(log::LevelFilter::Info, Some("bbk_emu=debug")).build();
+        assert!(louder.matches(&record(log::Level::Debug, here)));
+    }
+
     #[test]
     fn maps_navigation_and_action_keys() {
         assert_eq!(map_key(KeyCode::ArrowUp), Some(BbkKey::Up));
@@ -514,7 +740,25 @@ mod tests {
 
     #[test]
     fn leaves_unmapped_host_keys_available_to_frontend() {
-        assert_eq!(map_key(KeyCode::F1), None);
+        assert_eq!(map_key(KeyCode::Tab), None);
         assert_eq!(map_key(KeyCode::Escape), None);
+    }
+
+    #[test]
+    fn f1_is_the_power_switch() {
+        assert_eq!(map_key(KeyCode::F1), Some(BbkKey::OnOff));
+    }
+
+    #[test]
+    fn lcd_only_flag_is_off_by_default() {
+        let cli = Cli::try_parse_from(["bbk-emu", "game.gam"]).expect("default CLI must parse");
+        assert!(!cli.lcd_only);
+    }
+
+    #[test]
+    fn lcd_only_flag_can_be_requested() {
+        let cli = Cli::try_parse_from(["bbk-emu", "game.gam", "--lcd-only"])
+            .expect("lcd-only CLI must parse");
+        assert!(cli.lcd_only);
     }
 }

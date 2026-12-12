@@ -9,7 +9,7 @@
 //! ```
 //!
 //! By default it looks for games in `<repo>/tmp/bbk_game` and ROMs in
-//! `<repo>/tmp/roms/bbkemu/a4980`. Override the locations with the `BBK_GAME_DIR`
+//! `<repo>/tmp/roms/bbkemu/4980`. Override the locations with the `BBK_GAME_DIR`
 //! and `BBK_ROM_DIR` environment variables.
 
 use std::path::{Path, PathBuf};
@@ -36,7 +36,7 @@ fn game_dir() -> Option<PathBuf> {
 }
 
 /// Resolve the directory that holds the ROM files (8.BIN, E.BIN).
-/// Defaults to tmp/roms/bbkemu/a4980; override with BBK_ROM_DIR.
+/// Defaults to tmp/roms/bbkemu/4980; override with BBK_ROM_DIR.
 fn rom_dir() -> Option<PathBuf> {
     if let Ok(dir) = std::env::var("BBK_ROM_DIR") {
         let p = PathBuf::from(dir);
@@ -44,7 +44,7 @@ fn rom_dir() -> Option<PathBuf> {
     }
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let root = manifest.parent().and_then(|p| p.parent())?;
-    let candidate = root.join("tmp").join("roms").join("bbkemu").join("a4980");
+    let candidate = root.join("tmp").join("roms").join("bbkemu").join("4980");
     candidate.is_dir().then_some(candidate)
 }
 
@@ -283,4 +283,125 @@ fn run_and_screenshot(game_path: &Path, screenshot_path: &Path) -> Result<bool, 
     save_frame_as_png(screenshot_path, &fb).map_err(|e| format!("screenshot save failed: {e}"))?;
 
     Ok(frame_has_content(&fb))
+}
+
+/// The ON/OFF key is the power switch: it must blank the screen and freeze the
+/// CPU, and pressing it again must bring the running game back untouched.
+#[test]
+#[ignore = "requires local BBK game assets and ROM files (set BBK_GAME_DIR, BBK_ROM_DIR)"]
+fn power_cycle_keeps_the_running_game() {
+    use bbkemu_core::input::BbkKey;
+
+    let dir = match game_dir() {
+        Some(d) => d,
+        None => {
+            eprintln!("skipping: no game directory found");
+            return;
+        }
+    };
+
+    let mut games = Vec::new();
+    collect_games(&dir, &mut games);
+    games.sort();
+    let game = match games.first() {
+        Some(path) => path.clone(),
+        None => {
+            eprintln!("skipping: no .gam games found under {}", dir.display());
+            return;
+        }
+    };
+
+    let mut emu = create_emulator_with_roms().expect("ROM directory not found");
+    let data = std::fs::read(&game).expect("game file must be readable");
+    emu.load_gam(&data).expect("game must load");
+    for _ in 0..300 {
+        emu.run_frame();
+    }
+
+    let before = emu.render_lcd_buffer();
+    assert!(
+        frame_has_content(&before),
+        "the game must be drawing before we power off"
+    );
+    assert!(emu.is_powered_on());
+
+    emu.key_down(BbkKey::OnOff);
+    emu.key_up();
+    assert!(
+        !emu.is_powered_on(),
+        "the ON/OFF key must switch the machine off"
+    );
+    assert!(
+        emu.render_lcd_buffer().iter().all(|pixel| !pixel),
+        "the glass must be blank while the power is off"
+    );
+
+    let pc = emu.cpu.pc();
+    for _ in 0..60 {
+        emu.run_frame();
+    }
+    assert_eq!(emu.cpu.pc(), pc, "the CPU must stay frozen while off");
+
+    emu.key_down(BbkKey::OnOff);
+    emu.key_up();
+    assert!(emu.is_powered_on());
+    assert_eq!(
+        emu.render_lcd_buffer(),
+        before,
+        "the running game must come back exactly as it was"
+    );
+}
+
+/// Every key the emulator pushes must be picked up by the real OS keyboard
+/// routine, including a burst typed faster than the game can react.
+#[test]
+#[ignore = "requires local BBK game assets and ROM files (set BBK_GAME_DIR, BBK_ROM_DIR)"]
+fn the_os_drains_every_key_we_push() {
+    use bbkemu_core::input::BbkKey;
+
+    let dir = match game_dir() {
+        Some(d) => d,
+        None => {
+            eprintln!("skipping: no game directory found");
+            return;
+        }
+    };
+    let mut games = Vec::new();
+    collect_games(&dir, &mut games);
+    games.sort();
+    let game = match games.first() {
+        Some(path) => path.clone(),
+        None => {
+            eprintln!("skipping: no .gam games found under {}", dir.display());
+            return;
+        }
+    };
+
+    let mut emu = create_emulator_with_roms().expect("ROM directory not found");
+    let data = std::fs::read(&game).expect("game file must be readable");
+    emu.load_gam(&data).expect("game must load");
+    for _ in 0..300 {
+        emu.run_frame();
+    }
+
+    // A burst, one key per frame: fast enough that the old slot-15 hack
+    // overwrote keys the firmware had not read yet.
+    for key in [BbkKey::Key1, BbkKey::Key2, BbkKey::Key3, BbkKey::Key4] {
+        emu.key_down(key);
+        emu.run_frame();
+    }
+    assert_ne!(
+        emu.cpu.memory().ram[0x2003] & 0x0F,
+        emu.cpu.memory().ram[0x2004] & 0x0F,
+        "keys must be queued, not dropped"
+    );
+
+    for _ in 0..120 {
+        emu.run_frame();
+    }
+    assert_eq!(
+        emu.cpu.memory().ram[0x2003] & 0x0F,
+        emu.cpu.memory().ram[0x2004] & 0x0F,
+        "the OS must consume every queued key"
+    );
 }

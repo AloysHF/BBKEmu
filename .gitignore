@@ -1,5 +1,6 @@
 tmp/
 target/
+skin-preview.png
 .claude/
 .codegraph/
 Cargo.lock
