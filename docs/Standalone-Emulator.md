@@ -26,7 +26,7 @@ directory:
 ```
 <system-dir>/
 └── bbkemu/
-    └── <model>/          # a4980 or a4988
+    └── <model>/          # 4980 or 4988
         ├── 8.BIN
         └── E.BIN
 ```
@@ -35,11 +35,11 @@ directory:
 current directory is enough:
 
 ```bash
-# Firmware in ./system/bbkemu/a4980/
+# Firmware in ./system/bbkemu/4980/
 bbk-emu path/to/game.gam
 
 # Another firmware root and model
-bbk-emu path/to/game.gam --system-dir /path/to/system --model a4988
+bbk-emu path/to/game.gam --system-dir /path/to/system --model 4988
 ```
 
 You can always print the built-in help with:
@@ -62,11 +62,12 @@ bbk-emu [OPTIONS] <GAME_PATH>
 | `--system-dir <DIR>` | path | `system` | Root directory of the firmware tree (`<DIR>/bbkemu/<model>/`). |
 | `-s, --scale <N>` | `1`–`16` | `4` | Integer scaling factor for the window. |
 | `-f, --fullscreen` | flag | off | Run in borderless fullscreen at the desktop resolution. |
-| `-m, --model <MODEL>` | `a4980`, `a4988` | `a4980` | BBK model to emulate; also selects the firmware folder. |
+| `-m, --model <MODEL>` | `4980`, `4988` | `4980` | BBK model to emulate; also selects the firmware folder. |
 | `-d, --debug` | flag | off | Enable debug logging output. |
 | `-o, --output <PATH>` | path | `output.png` | Output file path for headless mode screenshots. |
 | `--frames <N>` | integer | — | Run headless for N frames, save screenshot, then exit. |
 | `--swap-lcd` | flag | off | Swap LCD width and height for landscape display. |
+| `--lcd-only` | flag | off | Show only the 159×96 LCD instead of the whole A4980 device. |
 | `--cpu-rate <N>` | `0.25`–`8.0` | `1.0` | CPU clock rate multiplier. |
 | `--timer-rate <N>` | `0.25`–`8.0` | `1.0` | Timer clock rate multiplier. |
 | `--key-repeat-interval <N>` | integer (ms) | `0` | Minimum key repeat interval in milliseconds (0 = no limit). |
@@ -80,6 +81,7 @@ bbk-emu [OPTIONS] <GAME_PATH>
 
 | BBK Key | Physical Key | Action |
 |---|---|---|
+| 开关 (ON/OFF) | F1 | Power the device off and on |
 | Up | ↑ Arrow | Navigate up |
 | Down | ↓ Arrow | Navigate down |
 | Left | ← Arrow | Navigate left |
@@ -97,6 +99,7 @@ bbk-emu [OPTIONS] <GAME_PATH>
 
 | Key | Action |
 |---|---|
+| F1 | Power the device off / on (same as the 开关 key on the skin) |
 | F5 | Save state (to `<game>.sav`) |
 | F8 | Load state (from `<game>.sav`) |
 | F12 | Take screenshot (saves as `bbkemu-screenshot.png`) |
@@ -131,6 +134,22 @@ bbk-emu game.gam --screenshot screenshot.png
 # Take screenshot after 60 frames
 bbk-emu game.gam --screenshot screenshot.png --screenshot-frames 60
 ```
+
+## Device Display
+
+By default the standalone frontend shows the whole A4980 device: a shell drawn
+from raster primitives and embedded glyph data (no image assets), with the live
+LCD composited into the screen. Clicking the on-screen keys sends the same BBK
+key events as the keyboard, and the pressed key is highlighted.
+
+Use `--lcd-only` to keep the original display-only window:
+
+```bash
+bbk-emu game.gam --lcd-only
+```
+
+Headless (`--frames`) and screenshot (`--screenshot`) modes always save a plain
+LCD image, regardless of `--lcd-only`.
 
 ## LCD Orientation
 
@@ -174,7 +193,7 @@ bbk-emu game.gam --cheat "001234FF" --cheat "005678AB"
 bbk-emu path/to/game.gam
 
 # 2x scaling with specific model
-bbk-emu --scale 2 --model a4988 --system-dir /path/to/system path/to/game.gam
+bbk-emu --scale 2 --model 4988 --system-dir /path/to/system path/to/game.gam
 
 # Fullscreen with landscape LCD
 bbk-emu --fullscreen --swap-lcd game.gam

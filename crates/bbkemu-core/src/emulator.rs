@@ -39,6 +39,10 @@ pub struct Emulator {
     timer_rate: f32,
     /// Whether the emulator is running
     running: bool,
+    /// Whether the machine is powered on. The ON/OFF key is the power switch
+    /// rather than a key-matrix contact, so the firmware never sees it and the
+    /// emulator owns the state.
+    powered: bool,
     /// Frame counter
     frame_count: u64,
     /// CPU cycles accumulated toward the next 400-cycle timer tick.
@@ -74,6 +78,7 @@ impl Emulator {
             cpu_rate: 1.0,
             timer_rate: 1.0,
             running: false,
+            powered: true,
             frame_count: 0,
             timer_cycle_remainder: 0,
             hle_far_calls: Vec::new(),
@@ -253,6 +258,16 @@ impl Emulator {
 
     /// Run one frame (~16.67ms at 60fps)
     pub fn run_frame(&mut self) {
+        // A powered-off machine executes nothing. The RTC keeps its own
+        // crystal, so the clock still advances while the rest is frozen.
+        if !self.powered {
+            self.frame_count += 1;
+            if self.frame_count.is_multiple_of(60) {
+                self.cpu.memory_mut().update_rtc();
+            }
+            return;
+        }
+
         // Apply cheats at the start of each frame
         if self.cheat.has_active_cheats() {
             let (ram, flash) = self.cpu.memory_mut().get_ram_and_flash();
@@ -443,17 +458,55 @@ impl Emulator {
 
     /// Handle key down event
     pub fn key_down(&mut self, key: BbkKey) {
+        // The ON/OFF key is wired to the power switch, not to the key matrix:
+        // the firmware never receives it, so it must not reach the registers.
+        if key == BbkKey::OnOff {
+            self.toggle_power();
+            return;
+        }
+
+        // A powered-off machine does not scan the key matrix.
+        if !self.powered {
+            return;
+        }
+
         let code = key as u8;
         let ram = &mut self.cpu.memory_mut().ram;
-        ram[0x200] &= 0xF7;
+
+        // The keyboard is a hardware controller with its own interrupt
+        // handler. The OS handler (E.BIN 0x9E687) does exactly this:
+        //
+        //   LDA $24E / AND #$80      ; wait for the "key latched" bit
+        //   AND #$3F / STA $24E      ; take the code, clear the latch
+        //   LDY $2003                ; write cursor
+        //   STA ($2F),Y              ; buffer[$2003] = code
+        //   INC $2003 / AND #$0F     ; advance, 16 entries
+        //   ORA $2021 #$01           ; raise "a key is waiting"
+        //
+        // Interrupts are not dispatched by the CPU core, so the handler never
+        // runs and the emulator performs its effect directly. Doing it the
+        // cheap way — reset both cursors and drop the code in the last slot —
+        // overwrote keys the firmware had not read yet (a six-key burst lost
+        // two of them) and dropped every key outright whenever the OS had
+        // interrupts masked in IER.
+
+        // Latch the code for code paths that poll the register instead of the
+        // buffer. Bit 7 marks "a key is present".
         ram[0x24E] = code | 0x80;
-        ram[0x04] |= 0x80;
-        if ram[0x23A] & 0x80 != 0 {
-            ram[0x2003] = 0;
-            ram[0x2004] = 0x0F;
-            ram[0x2017] = code & 0x3F;
-            ram[0x24E] = 0;
+
+        // Push onto the 16-entry ring buffer at 0x2008.
+        let write = ram[0x2003] & 0x0F;
+        let next = (write + 1) & 0x0F;
+        if next != ram[0x2004] & 0x0F {
+            ram[0x2008 + write as usize] = code & 0x3F;
+            ram[0x2003] = next;
+            ram[0x2021] |= 0x01;
         }
+
+        // Raise the keyboard interrupt and wake a halted CPU.
+        ram[0x04] |= 0x80;
+        ram[0x200] &= 0xF7;
+
         self.input.key_down(key, self.frame_count * 16);
     }
 
@@ -532,6 +585,11 @@ impl Emulator {
 
     /// Render LCD to boolean buffer (true = foreground, false = background)
     pub fn render_lcd_buffer(&mut self) -> [bool; 159 * 96] {
+        // With the power off the glass holds no charge, so it shows nothing.
+        if !self.powered {
+            return [false; 159 * 96];
+        }
+
         let mut pixels = [false; 159 * 96];
 
         self.cpu.memory_mut().ram[0x400] = self.cpu.memory().ram[0x1000];
@@ -617,6 +675,39 @@ impl Emulator {
         self.running
     }
 
+    /// Check whether the machine is powered on
+    pub fn is_powered_on(&self) -> bool {
+        self.powered
+    }
+
+    /// Power the machine on or off
+    ///
+    /// Powering off freezes the CPU, mutes the speaker and blanks the LCD, but
+    /// keeps RAM and flash intact, so powering back on resumes the running game
+    /// instead of rebooting it.
+    pub fn set_powered(&mut self, powered: bool) {
+        if self.powered == powered {
+            return;
+        }
+        self.powered = powered;
+
+        // Either way the key matrix is not being scanned, so drop anything the
+        // firmware has not read yet and cancel a pending key interrupt.
+        self.input.clear_buffer();
+        self.cpu.memory_mut().ram[0x24E] = 0;
+        self.cpu.memory_mut().ram[0x04] &= 0x7F;
+
+        if !powered {
+            self.audio.stop();
+        }
+    }
+
+    /// Toggle the power state, returning the new one
+    pub fn toggle_power(&mut self) -> bool {
+        self.set_powered(!self.powered);
+        self.powered
+    }
+
     /// Stop the emulator
     pub fn stop(&mut self) {
         self.running = false;
@@ -696,5 +787,189 @@ mod lcd_render_tests {
         let mut pixels = [false; 159 * 96];
         decode_lcd_byte(&mut pixels, 0, 152, 0xff);
         assert_eq!(pixels[..159].iter().filter(|pixel| **pixel).count(), 7);
+    }
+}
+
+#[cfg(test)]
+mod power_tests {
+    use super::*;
+
+    #[test]
+    fn the_on_off_key_toggles_the_power_state() {
+        let mut emu = Emulator::new_default();
+        assert!(emu.is_powered_on());
+
+        emu.key_down(BbkKey::OnOff);
+        assert!(
+            !emu.is_powered_on(),
+            "the power key must switch the machine off"
+        );
+
+        emu.key_up();
+        emu.key_down(BbkKey::OnOff);
+        assert!(
+            emu.is_powered_on(),
+            "pressing it again must switch it back on"
+        );
+    }
+
+    #[test]
+    fn the_power_key_never_reaches_the_key_registers() {
+        let mut emu = Emulator::new_default();
+        emu.key_down(BbkKey::OnOff);
+        assert_eq!(emu.cpu.memory().ram[0x24E], 0);
+        assert_eq!(emu.cpu.memory().ram[0x04] & 0x80, 0);
+    }
+
+    #[test]
+    fn powering_off_freezes_the_cpu_and_blanks_the_screen() {
+        let mut emu = Emulator::new_default();
+        // Give the LCD RAM a lit byte so the frame is not blank to begin with.
+        emu.cpu.memory_mut().ram[0x1000] = 0xFF;
+        assert!(emu.render_lcd_buffer().iter().any(|pixel| *pixel));
+
+        emu.set_powered(false);
+        assert!(
+            emu.render_lcd_buffer().iter().all(|pixel| !pixel),
+            "the glass must be blank while the power is off"
+        );
+
+        let pc = emu.cpu.pc();
+        emu.run_frame();
+        assert_eq!(emu.cpu.pc(), pc, "the CPU must not execute while off");
+
+        emu.set_powered(true);
+        assert!(
+            emu.render_lcd_buffer().iter().any(|pixel| *pixel),
+            "the picture must come back when the power returns"
+        );
+    }
+
+    #[test]
+    fn matrix_keys_do_nothing_while_powered_off() {
+        let mut emu = Emulator::new_default();
+        emu.set_powered(false);
+
+        emu.key_down(BbkKey::Enter);
+        assert_eq!(emu.cpu.memory().ram[0x24E], 0);
+        assert!(
+            !emu.is_powered_on(),
+            "a matrix key must not wake the machine"
+        );
+    }
+}
+
+/// The keyboard model, checked against the OS handler in E.BIN (0x9E687):
+/// a key is latched in KEYCODE with bit 7 set and pushed onto the 16-entry
+/// ring buffer at 0x2008, and 0x2021 bit 0 announces that a key is waiting.
+#[cfg(test)]
+mod key_model_tests {
+    use super::*;
+
+    /// Pop one key the way the OS routine at 0x9E6CC does.
+    fn pop(emu: &mut Emulator) -> Option<u8> {
+        let ram = &mut emu.cpu.memory_mut().ram;
+        let read = ram[0x2004] & 0x0F;
+        if read == ram[0x2003] & 0x0F {
+            return None;
+        }
+        let code = ram[0x2008 + read as usize];
+        ram[0x2004] = (read + 1) & 0x0F;
+        Some(code)
+    }
+
+    #[test]
+    fn a_press_lands_in_the_ring_buffer() {
+        let mut emu = Emulator::new_default();
+        assert_eq!(emu.cpu.memory().ram[0x2003], 0, "buffer starts empty");
+
+        emu.key_down(BbkKey::Key1);
+
+        assert_eq!(
+            emu.cpu.memory().ram[0x2003],
+            1,
+            "the write cursor must advance"
+        );
+        assert_eq!(
+            emu.cpu.memory().ram[0x2008],
+            BbkKey::Key1 as u8,
+            "the code must be stored at the cursor"
+        );
+        assert_ne!(
+            emu.cpu.memory().ram[0x2021] & 0x01,
+            0,
+            "the OS gates its key wait on this flag"
+        );
+        assert_eq!(
+            emu.cpu.memory().ram[0x24E],
+            (BbkKey::Key1 as u8) | 0x80,
+            "KEYCODE must be latched with the present bit"
+        );
+    }
+
+    #[test]
+    fn keys_keep_their_order_when_pressed_faster_than_they_are_read() {
+        let mut emu = Emulator::new_default();
+        let typed = [BbkKey::Key1, BbkKey::Key2, BbkKey::Key3, BbkKey::Key4];
+        for key in typed {
+            emu.key_down(key);
+        }
+
+        for key in typed {
+            assert_eq!(pop(&mut emu), Some(key as u8), "keys must not be lost");
+        }
+        assert_eq!(pop(&mut emu), None, "the buffer must be empty again");
+    }
+
+    #[test]
+    fn the_ring_buffer_wraps_at_sixteen_entries() {
+        let mut emu = Emulator::new_default();
+        // Fill the buffer completely; a full buffer keeps 15 keys, because a
+        // cursor that reached the read cursor would look empty.
+        for _ in 0..15 {
+            emu.key_down(BbkKey::A);
+        }
+        assert_eq!(emu.cpu.memory().ram[0x2003], 15);
+
+        // The sixteenth press has nowhere to go and must be dropped rather
+        // than overwrite a key that is still waiting.
+        emu.key_down(BbkKey::Enter);
+        assert_eq!(emu.cpu.memory().ram[0x2003], 15);
+        assert_eq!(
+            emu.cpu.memory().ram[0x2017],
+            0,
+            "the slot before the write cursor must stay untouched"
+        );
+        for _ in 0..15 {
+            assert_eq!(pop(&mut emu), Some(BbkKey::A as u8));
+        }
+        assert_eq!(pop(&mut emu), None);
+    }
+
+    #[test]
+    fn a_key_is_delivered_even_when_the_os_interrupt_is_disabled() {
+        // The keyboard controller is independent of the interrupt enable
+        // register; gating the push on IER bit 7 silently dropped every key
+        // whenever the OS had interrupts masked.
+        let mut emu = Emulator::new_default();
+        emu.cpu.memory_mut().ram[0x23A] &= 0x7F;
+
+        emu.key_down(BbkKey::Up);
+
+        assert_eq!(pop(&mut emu), Some(BbkKey::Up as u8));
+    }
+
+    #[test]
+    fn releasing_a_key_clears_the_latch_but_not_the_queue() {
+        let mut emu = Emulator::new_default();
+        emu.key_down(BbkKey::Q);
+        emu.key_up();
+
+        assert_eq!(emu.cpu.memory().ram[0x24E], 0, "the latch must clear");
+        assert_eq!(
+            pop(&mut emu),
+            Some(BbkKey::Q as u8),
+            "a key pressed and released before the next frame must survive"
+        );
     }
 }

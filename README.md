@@ -23,6 +23,7 @@ BBK (步步高) A-series electronic dictionary game emulator written in Rust. Pl
 - **Complete 6502 CPU emulation** — using the mos6502 crate for accurate instruction execution
 - **Bank-switched memory** — full memory map with flash, RAM, and ROM support
 - **LCD display** — 159×96 monochrome framebuffer with ghosting effects
+- **Device display** — code-drawn A4980 shell with live LCD and clickable keys (`--lcd-only` shows the LCD alone)
 - **Keyboard input** — complete BBK key matrix emulation
 - **Audio system** — tone generation with configurable frequency and duration
 - **GAM file support** — loads BBK game files with automatic header parsing
@@ -46,10 +47,10 @@ system directory, with strictly case-sensitive names:
 ```
 system/
 └── bbkemu/
-    ├── a4980/
+    ├── 4980/
     │   ├── 8.BIN
     │   └── E.BIN
-    └── a4988/
+    └── 4988/
         ├── 8.BIN
         └── E.BIN
 ```
@@ -66,20 +67,20 @@ Download the latest binary from the [Releases](https://github.com/AloysHF/BBKEmu
 The basic usage is listed below, but there are many more options for controlling the behavior of the emulator. See the [Standalone Emulator](docs/Standalone-Emulator.md) documentation for the full list of options.
 
 ```bash
-# Basic usage (firmware in ./system/bbkemu/a4980/)
+# Basic usage (firmware in ./system/bbkemu/4980/)
 bbk-emu game.gam
 
 # Another firmware root or model
-bbk-emu game.gam --system-dir /path/to/system --model a4988
+bbk-emu game.gam --system-dir /path/to/system --model 4988
 
 # With common options
-bbk-emu game.gam --scale 4 --fullscreen --model a4980
+bbk-emu game.gam --scale 4 --fullscreen --model 4980
 
 # Headless mode for testing
 bbk-emu game.gam --frames 100 --output screenshot.png
 ```
 
-**Keyboard shortcuts:** `F5` Save state | `F8` Load state | `F12` Screenshot | `Escape` Exit
+**Keyboard shortcuts:** `F1` Power off/on | `F5` Save state | `F8` Load state | `F12` Screenshot | `Escape` Exit
 
 ### RetroArch Mode (Desktop: Windows / Linux / macOS)
 
@@ -95,7 +96,7 @@ BBKEmu can be used as a libretro core with RetroArch, allowing you to play BBK g
 1. Open RetroArch
 2. Select "Load Core" → "BBKEmu"
 3. Select "Load Content" and choose a `.gam` game file
-4. ROM files should be placed in `system/bbkemu/<model>/` (e.g., `system/bbkemu/a4980/`), and the matching model selected in *Quick Menu → Core Options*
+4. ROM files should be placed in `system/bbkemu/<model>/` (e.g., `system/bbkemu/4980/`), and the matching model selected in *Quick Menu → Core Options*
 
 #### RetroArch on Android
 
@@ -127,14 +128,16 @@ setup and build instructions.
 - ✅ Game loading (.gam files)
 - ✅ Save states
 - ✅ LCD orientation option (portrait/landscape)
+- ✅ Device/LCD display mode option and L3 toggle
 - ✅ CPU/Timer clock rate adjustment
 - ✅ SRAM support (flash memory)
 - ✅ Cheat codes support
 
 #### Core Options
 
-Configurable from RetroArch's *Quick Menu → Core Options* (LCD orientation,
-CPU/Timer clock rate, key repeat interval). See [RetroArch Core](docs/RetroArch-Core.md) for the full list.
+Configurable from RetroArch's *Quick Menu → Core Options* (display mode, LCD
+orientation, CPU/Timer clock rate, key repeat interval). Press **L3** to toggle
+between the whole device and the LCD-only view. See [RetroArch Core](docs/RetroArch-Core.md) for the full list.
 
 #### RetroPad Button Mapping
 

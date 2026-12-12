@@ -27,8 +27,8 @@ RetroArch's `cores/` directory, and copy `bbkemu_libretro.info` to its
 3. Choose a `.gam` file.
 
 ROM files (`8.BIN` and `E.BIN`) should be placed in RetroArch's
-`system/bbkemu/<model>/` directory (`system/bbkemu/a4980/` or
-`system/bbkemu/a4988/`). Select the matching model in
+`system/bbkemu/<model>/` directory (`system/bbkemu/4980/` or
+`system/bbkemu/4988/`). Select the matching model in
 **Quick Menu > Core Options > BBK Model**. File names are case-sensitive.
 
 ## Mobile Platforms
@@ -64,6 +64,11 @@ platform-specific installation requirements:
 | D-Pad Down | Down | Navigate down |
 | A | Enter | Confirm |
 | B | Exit | Back / Cancel |
+| L3 | — | Toggle device / LCD display mode |
+
+The `F1` key on a RetroArch keyboard (if keyboard input is enabled) is the
+device's 开关 key: it powers the machine off, and pressing it again powers it
+back on where it left off.
 
 ## Core Options
 
@@ -72,6 +77,7 @@ without reloading the game.
 
 | Option | Values | Default | Effect |
 |---|---|---|---|
+| Display Mode | device, lcd | device | Show the whole A4980 device or only the 159×96 LCD (L3 toggles live) |
 | Swap LCD Width/Height | portrait, landscape | portrait | Swap display dimensions for landscape orientation |
 | CPU Clock Rate | 0.25, 0.50, 0.75, 1.00, 1.50, 2.00, 3.00, 4.00, 8.00 | 1.00 | CPU speed multiplier |
 | Timer Clock Rate | 0.25, 0.50, 0.75, 1.00, 1.50, 2.00, 3.00, 4.00, 8.00 | 1.00 | Timer speed multiplier |

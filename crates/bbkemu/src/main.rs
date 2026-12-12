@@ -13,10 +13,11 @@ use bbkemu_core::input::BbkKey;
 use bbkemu_core::lcd::LcdOrientation;
 use bbkemu_core::save::SaveState;
 use bbkemu_core::{model, BbkModel, Emulator};
+use bbkemu_ui::DeviceSkin;
 use softbuffer::{Context, Surface};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::{ElementState, WindowEvent};
+use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Fullscreen, Window, WindowId};
@@ -40,8 +41,8 @@ struct Cli {
     #[arg(short, long)]
     fullscreen: bool,
 
-    /// BBK model: a4980 or a4988
-    #[arg(short, long, default_value = "a4980")]
+    /// BBK model: 4980 or 4988
+    #[arg(short, long, default_value = "4980")]
     model: String,
 
     /// Enable debug logging
@@ -59,6 +60,10 @@ struct Cli {
     /// Swap LCD width and height for landscape display
     #[arg(long)]
     swap_lcd: bool,
+
+    /// Show only the 159x96 LCD instead of the whole device
+    #[arg(long = "lcd-only")]
+    lcd_only: bool,
 
     /// CPU clock rate multiplier (0.25 - 8.0)
     #[arg(long, default_value = "1.0")]
@@ -104,7 +109,7 @@ fn main() -> Result<()> {
 
     // Select model
     let bbk_model: &'static BbkModel = model::from_id(&cli.model)
-        .ok_or_else(|| anyhow::anyhow!("unknown model '{}': expected a4980 or a4988", cli.model))?;
+        .ok_or_else(|| anyhow::anyhow!("unknown model '{}': expected 4980 or 4988", cli.model))?;
 
     log::info!("Creating emulator...");
     let mut emu = Emulator::new(bbk_model);
@@ -176,9 +181,17 @@ fn main() -> Result<()> {
     let save_path = cli.game.with_extension("sav");
     log::info!("Save file: {}", save_path.display());
 
+    // Build the code-drawn device skin unless --lcd-only was requested.
+    let skin = if cli.lcd_only {
+        log::info!("LCD-only mode: showing the 159x96 display");
+        None
+    } else {
+        Some(DeviceSkin::code(bbk_model, cli.scale)?)
+    };
+
     let event_loop = EventLoop::new()?;
     event_loop.set_control_flow(ControlFlow::Wait);
-    let mut app = App::new(emu, cli.scale, cli.fullscreen, save_path);
+    let mut app = App::new(emu, skin, cli.scale, cli.fullscreen, save_path);
     event_loop.run_app(&mut app)?;
     Ok(())
 }
@@ -201,6 +214,10 @@ fn run_headless(emu: &mut Emulator, frames: u64, output: &PathBuf, scale: u32) -
 
 struct App {
     emu: Emulator,
+    skin: Option<DeviceSkin>,
+    skin_buffer: Vec<u32>,
+    pressed_key: Option<BbkKey>,
+    cursor_position: Option<(f64, f64)>,
     scale: u32,
     fullscreen: bool,
     window: Option<Rc<Window>>,
@@ -211,9 +228,19 @@ struct App {
 }
 
 impl App {
-    fn new(emu: Emulator, scale: u32, fullscreen: bool, save_path: PathBuf) -> Self {
+    fn new(
+        emu: Emulator,
+        skin: Option<DeviceSkin>,
+        scale: u32,
+        fullscreen: bool,
+        save_path: PathBuf,
+    ) -> Self {
         Self {
             emu,
+            skin,
+            skin_buffer: Vec::new(),
+            pressed_key: None,
+            cursor_position: None,
             scale,
             fullscreen,
             window: None,
@@ -237,34 +264,68 @@ impl App {
             )
             .map_err(|error| error.to_string())?;
 
-        let pixels = self.emu.render_lcd_buffer();
-        let display_width = self.emu.display_width();
-        let display_height = self.emu.display_height();
-        let orientation = self.emu.lcd_orientation();
         let mut buffer = surface.buffer_mut().map_err(|error| error.to_string())?;
 
-        for y in 0..height as usize {
-            for x in 0..width as usize {
-                let (source_x, source_y) = match orientation {
-                    LcdOrientation::Portrait => {
-                        (x * 159 / width as usize, y * 96 / height as usize)
-                    }
-                    LcdOrientation::Landscape => {
-                        // Map rotated coordinates back to original
-                        let orig_x = display_width - 1 - x * display_width / width as usize;
-                        let orig_y = y * display_height / height as usize;
-                        (orig_y.min(158), orig_x.min(95))
-                    }
-                };
-                buffer[y * width as usize + x] = if pixels[source_y * 159 + source_x] {
-                    0x0014_1814
-                } else {
-                    0x00a8_b8a0
-                };
+        if let Some(skin) = &self.skin {
+            // Whole-device mode: composite the live LCD into the code-drawn
+            // shell, then map the skin buffer onto the surface.
+            let pixels = self.emu.render_lcd_buffer();
+            skin.render_into(&pixels, self.pressed_key, &mut self.skin_buffer);
+            let skin_width = skin.width();
+            let skin_height = skin.height();
+            for y in 0..height as usize {
+                let source_y = y * skin_height / height as usize;
+                for x in 0..width as usize {
+                    let source_x = x * skin_width / width as usize;
+                    buffer[y * width as usize + x] =
+                        self.skin_buffer[source_y * skin_width + source_x];
+                }
+            }
+        } else {
+            // LCD-only mode: preserve the existing direct LCD rendering.
+            let pixels = self.emu.render_lcd_buffer();
+            let display_width = self.emu.display_width();
+            let display_height = self.emu.display_height();
+            let orientation = self.emu.lcd_orientation();
+            for y in 0..height as usize {
+                for x in 0..width as usize {
+                    let (source_x, source_y) = match orientation {
+                        LcdOrientation::Portrait => {
+                            (x * 159 / width as usize, y * 96 / height as usize)
+                        }
+                        LcdOrientation::Landscape => {
+                            let orig_x = display_width - 1 - x * display_width / width as usize;
+                            let orig_y = y * display_height / height as usize;
+                            (orig_y.min(158), orig_x.min(95))
+                        }
+                    };
+                    buffer[y * width as usize + x] = if pixels[source_y * 159 + source_x] {
+                        0x0014_1814
+                    } else {
+                        0x00a8_b8a0
+                    };
+                }
             }
         }
         buffer.present().map_err(|error| error.to_string())?;
         Ok(())
+    }
+
+    /// Translate a physical window coordinate into a virtual key press.
+    fn press_at(&mut self, x: f64, y: f64) {
+        let Some(skin) = &self.skin else {
+            return;
+        };
+        if let Some(key) = skin.hit_test(x as usize, y as usize) {
+            log::debug!("virtual key press: {}", key.name());
+            self.emu.key_down(key);
+            self.pressed_key = Some(key);
+        }
+    }
+
+    fn release_key(&mut self) {
+        self.emu.key_up();
+        self.pressed_key = None;
     }
 }
 
@@ -273,18 +334,25 @@ impl ApplicationHandler for App {
         if self.window.is_some() {
             return;
         }
-        let display_width = self.emu.display_width() as u32;
-        let display_height = self.emu.display_height() as u32;
+        let (window_width, min_width, min_height) = match &self.skin {
+            Some(skin) => (
+                skin.width() as u32,
+                skin.width() as u32,
+                skin.height() as u32,
+            ),
+            None => {
+                let width = self.emu.display_width() as u32;
+                (width * self.scale, width, self.emu.display_height() as u32)
+            }
+        };
+        let window_height = match &self.skin {
+            Some(skin) => skin.height() as u32,
+            None => self.emu.display_height() as u32 * self.scale,
+        };
         let mut attributes = Window::default_attributes()
             .with_title("BBKEmu")
-            .with_inner_size(LogicalSize::new(
-                (display_width * self.scale) as f64,
-                (display_height * self.scale) as f64,
-            ))
-            .with_min_inner_size(LogicalSize::new(
-                display_width as f64,
-                display_height as f64,
-            ));
+            .with_inner_size(LogicalSize::new(window_width as f64, window_height as f64))
+            .with_min_inner_size(LogicalSize::new(min_width as f64, min_height as f64));
         if self.fullscreen {
             attributes = attributes.with_fullscreen(Some(Fullscreen::Borderless(None)));
         }
@@ -326,6 +394,29 @@ impl ApplicationHandler for App {
                 if let Err(error) = self.draw() {
                     log::error!("Failed to render frame: {error}");
                     event_loop.exit();
+                }
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                // Mouse coordinates are physical pixels, matching the skin buffer.
+                if self.skin.is_some() {
+                    self.cursor_position = Some((position.x, position.y));
+                }
+            }
+            WindowEvent::MouseInput {
+                state,
+                button: MouseButton::Left,
+                ..
+            } => {
+                if self.skin.is_none() {
+                    return;
+                }
+                match state {
+                    ElementState::Pressed => {
+                        if let Some((x, y)) = self.cursor_position {
+                            self.press_at(x, y);
+                        }
+                    }
+                    ElementState::Released => self.release_key(),
                 }
             }
             WindowEvent::KeyboardInput { event, .. } => {
@@ -375,9 +466,17 @@ impl ApplicationHandler for App {
                     return;
                 }
                 if let Some(key) = map_key(code) {
+                    // Auto-repeat must not flip the power switch back and forth
+                    // while the key is held down.
+                    if event.repeat && key == BbkKey::OnOff {
+                        return;
+                    }
                     match event.state {
-                        ElementState::Pressed => self.emu.key_down(key),
-                        ElementState::Released => self.emu.key_up(),
+                        ElementState::Pressed => {
+                            self.emu.key_down(key);
+                            self.pressed_key = Some(key);
+                        }
+                        ElementState::Released => self.release_key(),
                     }
                 }
             }
@@ -400,6 +499,7 @@ impl ApplicationHandler for App {
 
 fn map_key(code: KeyCode) -> Option<BbkKey> {
     Some(match code {
+        KeyCode::F1 => BbkKey::OnOff,
         KeyCode::ArrowUp => BbkKey::Up,
         KeyCode::ArrowDown => BbkKey::Down,
         KeyCode::ArrowLeft => BbkKey::Left,
@@ -514,7 +614,25 @@ mod tests {
 
     #[test]
     fn leaves_unmapped_host_keys_available_to_frontend() {
-        assert_eq!(map_key(KeyCode::F1), None);
+        assert_eq!(map_key(KeyCode::Tab), None);
         assert_eq!(map_key(KeyCode::Escape), None);
+    }
+
+    #[test]
+    fn f1_is_the_power_switch() {
+        assert_eq!(map_key(KeyCode::F1), Some(BbkKey::OnOff));
+    }
+
+    #[test]
+    fn lcd_only_flag_is_off_by_default() {
+        let cli = Cli::try_parse_from(["bbk-emu", "game.gam"]).expect("default CLI must parse");
+        assert!(!cli.lcd_only);
+    }
+
+    #[test]
+    fn lcd_only_flag_can_be_requested() {
+        let cli = Cli::try_parse_from(["bbk-emu", "game.gam", "--lcd-only"])
+            .expect("lcd-only CLI must parse");
+        assert!(cli.lcd_only);
     }
 }
