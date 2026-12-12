@@ -141,7 +141,12 @@ const Q_ROW: [(BbkKey, &str, &str); 10] = [
     (BbkKey::P, "P", "="),
 ];
 const Q_X: [i32; 10] = [137, 251, 365, 478, 592, 706, 817, 931, 1046, 1159];
-const Q_Y: i32 = 751;
+const Q_Y: i32 = 757;
+/// Cap sizes read off res/4988.png. The QWERTY caps are the narrowest of the
+/// three letter rows, and that width is what leaves the gap the maths legends
+/// are printed in: 77 wide on a 113.5 pitch gives a 36 px gap, just enough for
+/// "sin⁻¹" (38 px including the superscript). Widening the caps swallows them.
+const Q_SIZE: (i32, i32) = (77, 54);
 
 /// Secondary functions printed between the QWERTY and home rows.
 const MATH: [(&str, &str); 9] = [
@@ -168,7 +173,8 @@ const A_ROW: [(BbkKey, &str, &str); 9] = [
     (BbkKey::L, "L", "π"),
 ];
 const A_X: [i32; 9] = [194, 311, 423, 538, 651, 764, 878, 993, 1107];
-const A_Y: i32 = 821;
+const A_Y: i32 = 820;
+const A_SIZE: (i32, i32) = (86, 56);
 
 const Z_ROW: [(BbkKey, &str, &str); 10] = [
     (BbkKey::Z, "Z", "("),
@@ -184,6 +190,7 @@ const Z_ROW: [(BbkKey, &str, &str); 10] = [
 ];
 const Z_X: [i32; 10] = [140, 254, 366, 479, 593, 706, 820, 937, 1049, 1160];
 const Z_Y: i32 = 886;
+const Z_SIZE: (i32, i32) = (88, 61);
 
 /// The flat row under the letters: 目录, 双解, 朗汉 and Shift.
 const FLAT: [(BbkKey, &str, i32); 4] = [
@@ -503,14 +510,15 @@ fn draw_power(canvas: &mut Canvas, keys: &mut Vec<KeyRegion>) {
 }
 
 fn draw_qwerty_row(canvas: &mut Canvas, keys: &mut Vec<KeyRegion>) {
+    let (width, height) = Q_SIZE;
     for (index, (key, letter, suffix)) in Q_ROW.iter().enumerate() {
         let x = Q_X[index];
         letter_cap(
             canvas,
             x,
             Q_Y,
-            88,
-            62,
+            width,
+            height,
             SZ_LETTER_4988,
             BLACK,
             WHITE,
@@ -520,13 +528,14 @@ fn draw_qwerty_row(canvas: &mut Canvas, keys: &mut Vec<KeyRegion>) {
                 superscript: "",
             },
         );
-        add_key(keys, *key, x, Q_Y, 88, 62);
+        add_key(keys, *key, x, Q_Y, width, height);
     }
 }
 
 fn draw_math_labels(canvas: &mut Canvas) {
-    // Each legend is printed in the gap between two letter keys, so it stays
-    // clear of the caps that overlap the deck above it.
+    // Each legend is printed on the deck in the gap between two caps, so it
+    // must clear the cap outline horizontally: the caps are only `Q_SIZE` wide
+    // for that reason, and the baseline sits just above their bottom edge.
     for (index, (base, sup)) in MATH.iter().enumerate() {
         let center = (Q_X[index] + Q_X[index + 1]) / 2;
         superscript_label(
@@ -537,20 +546,21 @@ fn draw_math_labels(canvas: &mut Canvas) {
             SZ_SUP,
             LABEL,
             center,
-            Q_Y + 33,
+            Q_Y + Q_SIZE.1 / 2 - 9,
         );
     }
 }
 
 fn draw_home_row(canvas: &mut Canvas, keys: &mut Vec<KeyRegion>) {
+    let (width, height) = A_SIZE;
     for (index, (key, letter, suffix)) in A_ROW.iter().enumerate() {
         let x = A_X[index];
         letter_cap(
             canvas,
             x,
             A_Y,
-            92,
-            56,
+            width,
+            height,
             SZ_LETTER_4988,
             BLACK,
             WHITE,
@@ -560,15 +570,14 @@ fn draw_home_row(canvas: &mut Canvas, keys: &mut Vec<KeyRegion>) {
                 superscript: "",
             },
         );
-        add_key(keys, *key, x, A_Y, 92, 56);
+        add_key(keys, *key, x, A_Y, width, height);
     }
 }
 
 fn draw_bottom_row(canvas: &mut Canvas, keys: &mut Vec<KeyRegion>) {
+    let (width, height) = Z_SIZE;
     for (index, (key, letter, suffix)) in Z_ROW.iter().enumerate() {
         let x = Z_X[index];
-        let width = 112;
-        let height = 66;
         if letter
             .chars()
             .next()
@@ -738,4 +747,62 @@ fn draw_bottom_latch(canvas: &mut Canvas) {
         4,
         0x00D0_D0D4,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The maths legends sit on the deck in the gaps between the QWERTY caps.
+    /// The caps were 88 px wide on this pitch at first, which left a 25 px gap
+    /// and cut the ends off every legend; the reference photo has them 77 px
+    /// wide with a 36 px gap, and this is what stops that from coming back.
+    ///
+    /// `cos⁻¹` is 41 px and so overhangs its gap by a few pixels, exactly as it
+    /// does in the photograph: the overhang lands on the rounded shoulder of the
+    /// caps, not on their face.
+    #[test]
+    fn maths_legends_fit_between_the_qwerty_caps() {
+        for (index, (base, sup)) in MATH.iter().enumerate() {
+            let gap = Q_X[index + 1] - Q_X[index] - Q_SIZE.0;
+            let width = Canvas::text_width(base, SZ_SECONDARY) + Canvas::text_width(sup, SZ_SUP);
+            assert!(
+                width <= gap + 6,
+                "{base}{sup} is {width} px wide but the gap between caps is only {gap} px"
+            );
+        }
+    }
+
+    /// No cap may reach its neighbour: every row has to keep a visible gap, as
+    /// the reference photo does, or the caps fuse into one black band.
+    #[test]
+    fn every_letter_row_keeps_a_gap_between_caps() {
+        let rows: [(&[i32], (i32, i32)); 3] = [(&Q_X, Q_SIZE), (&A_X, A_SIZE), (&Z_X, Z_SIZE)];
+        for (row, (width, _)) in rows {
+            for pair in row.windows(2) {
+                let gap = pair[1] - pair[0] - width;
+                assert!(
+                    gap >= 16,
+                    "caps of {width} px on a {} px pitch leave only {gap} px",
+                    pair[1] - pair[0]
+                );
+            }
+        }
+    }
+
+    /// The legends have to stay below the QWERTY caps and above the home row:
+    /// there is only 36 px of deck between the two runs of caps to print in.
+    #[test]
+    fn maths_legends_stay_clear_of_the_home_row() {
+        let baseline = Q_Y + Q_SIZE.1 / 2 - 9;
+        let home_top = A_Y - A_SIZE.1 / 2;
+        assert!(
+            baseline + 2 <= home_top,
+            "legend baseline {baseline} runs into the home row at {home_top}"
+        );
+        assert!(
+            baseline > Q_Y,
+            "legend baseline {baseline} is not below the cap centre"
+        );
+    }
 }
