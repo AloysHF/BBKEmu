@@ -12,9 +12,7 @@ use bbkemu_core::{firmware, model, BbkModel, Emulator};
 #[cfg(not(target_os = "emscripten"))]
 mod presentation;
 #[cfg(not(target_os = "emscripten"))]
-use bbkemu_ui::DEFAULT_DEVICE_SIZE;
-#[cfg(not(target_os = "emscripten"))]
-use presentation::DisplayMode;
+use bbkemu_ui::MAX_DEVICE_SIZE;
 
 // libretro constants
 const RETRO_API_VERSION: u32 = 1;
@@ -151,7 +149,7 @@ static mut EMULATOR: Option<Emulator> = None;
 /// Framebuffer for rendering (RGB565 format). Native builds allocate enough
 /// for the full device shell; wasm stays LCD-only.
 #[cfg(not(target_os = "emscripten"))]
-const MAX_FRAME_PIXELS: usize = DEFAULT_DEVICE_SIZE.0 * DEFAULT_DEVICE_SIZE.1;
+const MAX_FRAME_PIXELS: usize = MAX_DEVICE_SIZE.0 * MAX_DEVICE_SIZE.1;
 #[cfg(target_os = "emscripten")]
 const MAX_FRAME_PIXELS: usize = 159 * 96;
 static mut FRAMEBUFFER: [u16; MAX_FRAME_PIXELS] = [0; MAX_FRAME_PIXELS];
@@ -609,7 +607,7 @@ pub extern "C" fn retro_init() {
 
         #[cfg(not(target_os = "emscripten"))]
         {
-            match presentation::Presentation::new() {
+            match presentation::Presentation::new(&model::MODEL_4980) {
                 Ok(presentation) => PRESENTATION = Some(presentation),
                 Err(error) => log::error!("BBKEmu: cannot create device skin: {error}"),
             }
@@ -797,7 +795,7 @@ pub unsafe extern "C" fn retro_get_system_av_info(info: *mut RetroSystemAvInfo) 
         let geometry = PRESENTATION
             .as_ref()
             .map(|presentation| presentation.geometry())
-            .unwrap_or_else(|| DisplayMode::Device.geometry());
+            .unwrap_or_else(presentation::fallback_geometry);
         #[cfg(target_os = "emscripten")]
         let geometry = RetroGameGeometry {
             base_width: 159,
@@ -877,6 +875,14 @@ pub unsafe extern "C" fn retro_load_game(info: *const RetroGameInfo) -> bool {
             let mut emu = Emulator::new(bbk_model);
             apply_core_options(&mut emu);
             EMULATOR = Some(emu);
+        }
+
+        // The shell is drawn per model, so it has to follow the selection made
+        // above. Frontends read the geometry after loading, which is why the
+        // swap happens here instead of in `retro_init`.
+        #[cfg(not(target_os = "emscripten"))]
+        if let Some(presentation) = PRESENTATION.as_mut() {
+            presentation.sync_model(bbk_model);
         }
 
         let Some(ref mut emu) = EMULATOR else {

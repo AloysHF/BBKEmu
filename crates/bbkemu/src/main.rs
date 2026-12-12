@@ -186,7 +186,7 @@ fn main() -> Result<()> {
         log::info!("LCD-only mode: showing the 159x96 display");
         None
     } else {
-        Some(DeviceSkin::code(cli.scale)?)
+        Some(DeviceSkin::code(bbk_model, cli.scale)?)
     };
 
     let event_loop = EventLoop::new()?;

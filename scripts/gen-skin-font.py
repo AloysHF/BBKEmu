@@ -1,6 +1,6 @@
 # One-shot generator for crates/bbkemu-ui/src/code_skin/font.rs.
 #
-# Rasterizes the A4980 silk-screen character set from system CJK fonts into
+# Rasterizes the BBK silk-screen character set from system CJK fonts into
 # anti-aliased alpha bitmaps embedded as static Rust data, so the code-drawn
 # device skin can print the real device labels without any image asset.
 #
@@ -33,17 +33,19 @@ BRAND_FONT = find_font(
     "/usr/share/fonts/truetype/arphic/ukai.ttc",
 )
 
-# Every character printed on the A4980 shell (see res/4980.png).
+# Every character printed on either shell (see res/4980.png, res/4988.png).
 CJK_CHARS = (
     "步步高朗文释义例句证反片语用法型"
     "开关目录双解听力汉语英下查上复位近"
     "号词组性同音搭配缩略符欧中切换输入法辅助找插修改删除码字"
+    # A4988 legends: 习语, 复数, 发音, 退出, 插入, 查找, 空格, 朗汉, 语型.
+    "习数发退出空格雷"
 )
 BRAND_CHARS = "步步高朗文4980"
 
 # Sizes are calibrated against the ink heights measured on the photograph.
 CJK_SIZES = [20, 22, 24, 26, 28, 30, 36, 52]
-BRAND_SIZES = [34, 38, 52]
+BRAND_SIZES = [34, 38, 52, 96]
 LATIN_SIZES = [14, 18, 20, 22, 24, 26, 30, 32, 34, 36, 38, 42, 44, 54]
 
 LATIN_CHARS = (

@@ -1,14 +1,15 @@
 //! Device/LCD display mode management for the libretro core.
 //!
-//! Encapsulates the code-drawn A4980 shell, the core option that selects the
-//! display mode, the L3 toggle, and geometry updates sent to the frontend.
+//! Encapsulates the code-drawn A4980/A4988 shell, the core option that selects
+//! the display mode, the L3 toggle, and geometry updates sent to the frontend.
 
 use std::ffi::CStr;
 use std::ptr;
 
 use bbkemu_core::input::BbkKey;
 use bbkemu_core::lcd::{LCD_HEIGHT, LCD_WIDTH};
-use bbkemu_ui::{DeviceSkin, DEFAULT_DEVICE_SIZE};
+use bbkemu_core::model::BbkModel;
+use bbkemu_ui::{DeviceSkin, DEFAULT_DEVICE_SCALE, MAX_DEVICE_SIZE};
 
 use crate::{
     RetroGameGeometry, RetroInputStateT, RetroVariable, ENVIRONMENT_CB, RETRO_DEVICE_JOYPAD,
@@ -28,29 +29,22 @@ pub(super) enum DisplayMode {
 }
 
 impl DisplayMode {
-    fn size(self) -> (usize, usize) {
-        match self {
-            Self::Device => DEFAULT_DEVICE_SIZE,
-            Self::Lcd => (LCD_WIDTH, LCD_HEIGHT),
-        }
-    }
-
-    pub(super) fn geometry(self) -> RetroGameGeometry {
-        let (width, height) = self.size();
-        RetroGameGeometry {
-            base_width: width as u32,
-            base_height: height as u32,
-            max_width: DEFAULT_DEVICE_SIZE.0 as u32,
-            max_height: DEFAULT_DEVICE_SIZE.1 as u32,
-            aspect_ratio: 0.0,
-        }
-    }
-
     fn toggled(self) -> Self {
         match self {
             Self::Device => Self::Lcd,
             Self::Lcd => Self::Device,
         }
+    }
+}
+
+/// Geometry reported before a shell exists, sized for the widest model.
+pub(super) fn fallback_geometry() -> RetroGameGeometry {
+    RetroGameGeometry {
+        base_width: MAX_DEVICE_SIZE.0 as u32,
+        base_height: MAX_DEVICE_SIZE.1 as u32,
+        max_width: MAX_DEVICE_SIZE.0 as u32,
+        max_height: MAX_DEVICE_SIZE.1 as u32,
+        aspect_ratio: 0.0,
     }
 }
 
@@ -85,12 +79,48 @@ pub(super) struct Presentation {
 }
 
 impl Presentation {
-    pub(super) fn new() -> anyhow::Result<Self> {
+    pub(super) fn new(model: &'static BbkModel) -> anyhow::Result<Self> {
         let mode = unsafe { selected_mode() };
         Ok(Self::with_skin(
-            DeviceSkin::code(bbkemu_ui::DEFAULT_DEVICE_SCALE)?,
+            DeviceSkin::code(model, DEFAULT_DEVICE_SCALE)?,
             mode,
         ))
+    }
+
+    /// Rebuild the shell when the frontend switched to another model. Returns
+    /// true when the skin changed, so the caller can resend the geometry.
+    pub(super) fn sync_model(&mut self, model: &'static BbkModel) -> bool {
+        if self.skin.model_id() == model.id {
+            return false;
+        }
+        match DeviceSkin::code(model, DEFAULT_DEVICE_SCALE) {
+            Ok(skin) => {
+                self.skin = skin;
+                true
+            }
+            Err(error) => {
+                log::error!("BBKEmu: cannot draw the {} shell: {error}", model.id);
+                false
+            }
+        }
+    }
+
+    fn size_for(&self, mode: DisplayMode) -> (usize, usize) {
+        match mode {
+            DisplayMode::Device => (self.skin.width(), self.skin.height()),
+            DisplayMode::Lcd => (LCD_WIDTH, LCD_HEIGHT),
+        }
+    }
+
+    fn geometry_for(&self, mode: DisplayMode) -> RetroGameGeometry {
+        let (width, height) = self.size_for(mode);
+        RetroGameGeometry {
+            base_width: width as u32,
+            base_height: height as u32,
+            max_width: MAX_DEVICE_SIZE.0 as u32,
+            max_height: MAX_DEVICE_SIZE.1 as u32,
+            aspect_ratio: 0.0,
+        }
     }
 
     fn with_skin(skin: DeviceSkin, mode: DisplayMode) -> Self {
@@ -105,7 +135,7 @@ impl Presentation {
     }
 
     pub(super) fn geometry(&self) -> RetroGameGeometry {
-        self.mode.geometry()
+        self.geometry_for(self.mode)
     }
 
     /// Poll L3 and core-option updates. Returns true when L3 is currently
@@ -136,7 +166,7 @@ impl Presentation {
         }
 
         if next_mode != self.mode {
-            let mut geometry = next_mode.geometry();
+            let mut geometry = self.geometry_for(next_mode);
             if ENVIRONMENT_CB.is_some_and(|cb| {
                 cb(
                     RETRO_ENVIRONMENT_SET_GEOMETRY,
@@ -159,7 +189,7 @@ impl Presentation {
         lcd: &[bool; LCD_WIDTH * LCD_HEIGHT],
         pressed: Option<BbkKey>,
     ) -> (&[u32], usize, usize) {
-        let (width, height) = self.mode.size();
+        let (width, height) = self.size_for(self.mode);
         if self.mode == DisplayMode::Device {
             self.skin.render_into(lcd, pressed, &mut self.frame);
         } else {
@@ -187,7 +217,8 @@ mod tests {
 
     #[test]
     fn mode_geometry_matches_rendered_frame() {
-        let skin = DeviceSkin::code(bbkemu_ui::DEFAULT_DEVICE_SCALE).expect("skin must render");
+        let skin = DeviceSkin::code(&bbkemu_core::model::MODEL_4980, DEFAULT_DEVICE_SCALE)
+            .expect("skin must render");
         let mut presentation = Presentation::with_skin(skin, DisplayMode::Device);
         let lcd = [false; LCD_WIDTH * LCD_HEIGHT];
         for mode in [DisplayMode::Device, DisplayMode::Lcd] {
@@ -203,9 +234,34 @@ mod tests {
     }
 
     #[test]
-    fn geometry_max_can_hold_the_device_shell() {
-        let geometry = DisplayMode::Lcd.geometry();
-        assert_eq!(geometry.max_width as usize, DEFAULT_DEVICE_SIZE.0);
-        assert_eq!(geometry.max_height as usize, DEFAULT_DEVICE_SIZE.1);
+    fn geometry_max_holds_every_shell() {
+        let geometry = fallback_geometry();
+        assert_eq!(geometry.max_width as usize, MAX_DEVICE_SIZE.0);
+        assert_eq!(geometry.max_height as usize, MAX_DEVICE_SIZE.1);
+        for model in [
+            &bbkemu_core::model::MODEL_4980,
+            &bbkemu_core::model::MODEL_4988,
+        ] {
+            let skin = DeviceSkin::code(model, DEFAULT_DEVICE_SCALE).expect("skin must render");
+            let mut presentation = Presentation::with_skin(skin, DisplayMode::Device);
+            let device = presentation.geometry();
+            assert!(device.base_width as usize <= geometry.max_width as usize);
+            assert!(device.base_height as usize <= geometry.max_height as usize);
+            // Switching models re-cuts the shell, so the geometry follows it.
+            let other = if model.id == "4980" {
+                &bbkemu_core::model::MODEL_4988
+            } else {
+                &bbkemu_core::model::MODEL_4980
+            };
+            assert!(presentation.sync_model(other));
+            assert!(!presentation.sync_model(other));
+            let (width, height) = presentation.size_for(DisplayMode::Device);
+            let swapped = presentation.geometry();
+            assert_eq!(
+                (swapped.base_width, swapped.base_height),
+                (width as u32, height as u32)
+            );
+            assert_eq!(presentation.skin.model_id(), other.id);
+        }
     }
 }
