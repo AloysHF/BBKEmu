@@ -11,6 +11,11 @@ name = "bbkemu"
 # into the wasm frontend; native builds keep producing the cdylib.
 crate-type = ["cdylib", "staticlib"]
 
+[features]
+# Nintendo Switch 1: glibc functions std needs, on top of libnx (src/newlib.rs).
+# Switch 2 (libounce) needs none: its build image links the same shims.
+libnx = []
+
 [dependencies]
 bbkemu-core = { path = "../bbkemu-core" }
 log = { workspace = true }
