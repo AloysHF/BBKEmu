@@ -143,6 +143,12 @@ const Q_Y: i32 = 757;
 /// "sin⁻¹" (38 px including the superscript). Widening the caps swallows them.
 const Q_SIZE: (i32, i32) = (77, 54);
 
+/// Baseline of the maths legends. They are printed on the deck in the gap
+/// between two cap rows, and the photograph puts them at the foot of it: the
+/// digits sit six pixels above the home-row caps, i.e. as close to the key
+/// they belong to as the plate allows, not mid-way between the rows.
+const MATH_BASELINE: i32 = A_Y - A_SIZE.1 / 2 - 6;
+
 /// Secondary functions printed between the QWERTY and home rows.
 const MATH: [(&str, &str); 9] = [
     ("sin", "-1"),
@@ -530,7 +536,7 @@ fn draw_qwerty_row(canvas: &mut Canvas, keys: &mut Vec<KeyRegion>) {
 fn draw_math_labels(canvas: &mut Canvas) {
     // Each legend is printed on the deck in the gap between two caps, so it
     // must clear the cap outline horizontally: the caps are only `Q_SIZE` wide
-    // for that reason, and the baseline sits just above their bottom edge.
+    // for that reason. Vertically it hugs the home row, the key it names.
     for (index, (base, sup)) in MATH.iter().enumerate() {
         let center = (Q_X[index] + Q_X[index + 1]) / 2;
         superscript_label(
@@ -541,7 +547,7 @@ fn draw_math_labels(canvas: &mut Canvas) {
             SZ_SUP,
             LABEL,
             center,
-            Q_Y + Q_SIZE.1 / 2 - 9,
+            MATH_BASELINE,
         );
     }
 }
@@ -785,19 +791,22 @@ mod tests {
         }
     }
 
-    /// The legends have to stay below the QWERTY caps and above the home row:
-    /// there is only 36 px of deck between the two runs of caps to print in.
+    /// The legends hug the home row: the photograph leaves six pixels of deck
+    /// between the digits and the top of the caps below them, and no more. Any
+    /// higher and they read as decorations of the QWERTY row above instead of
+    /// the function of the key underneath.
     #[test]
-    fn maths_legends_stay_clear_of_the_home_row() {
-        let baseline = Q_Y + Q_SIZE.1 / 2 - 9;
+    fn maths_legends_hug_the_home_row() {
         let home_top = A_Y - A_SIZE.1 / 2;
+        let gap = home_top - MATH_BASELINE;
         assert!(
-            baseline + 2 <= home_top,
-            "legend baseline {baseline} runs into the home row at {home_top}"
+            (4..=8).contains(&gap),
+            "legend baseline {MATH_BASELINE} leaves {gap} px of deck above the home row at {home_top}"
         );
+        let q_bottom = Q_Y + Q_SIZE.1 / 2;
         assert!(
-            baseline > Q_Y,
-            "legend baseline {baseline} is not below the cap centre"
+            MATH_BASELINE > q_bottom,
+            "legend baseline {MATH_BASELINE} is not below the QWERTY caps at {q_bottom}"
         );
     }
 }
