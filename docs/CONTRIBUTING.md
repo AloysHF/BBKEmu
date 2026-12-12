@@ -31,8 +31,13 @@ cargo build --release
 cargo test --workspace
 
 # Run with debug logging
-RUST_LOG=bbkemu=debug cargo run --release -p bbkemu -- game.gam --debug
+RUST_LOG=warn,bbk_emu=debug,bbkemu_core=debug cargo run --release -p bbkemu -- game.gam --debug
 ```
+
+Log targets are module paths, and the binary is called `bbk-emu`, so the
+frontend's own target is `bbk_emu` — not `bbkemu`, which is only the package
+name. `RUST_LOG` replaces the built-in default (`warn`, with the frontend and
+the core at info) wholesale; `--debug` sets what that default would be.
 
 ### Project Structure
 

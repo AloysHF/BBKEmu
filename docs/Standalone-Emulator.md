@@ -98,6 +98,13 @@ bbk-emu [OPTIONS] [GAME_PATH]
 
 `--screenshot-frames` only has an effect together with `--screenshot`.
 
+By default the emulator logs warnings, plus everything the frontend and the
+emulation core print at info level. `--debug` raises those two to debug;
+`RUST_LOG` overrides both, using the usual `env_logger` directives —
+`RUST_LOG=off` is silent, `RUST_LOG=warn,bbkemu_core=debug` turns detail on for
+the core alone. Targets are module paths, so the frontend's is `bbk_emu` (the
+binary is `bbk-emu`), not the package name `bbkemu`.
+
 ## Default Key Mappings
 
 | BBK Key | Physical Key | Action |

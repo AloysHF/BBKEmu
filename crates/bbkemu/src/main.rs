@@ -97,6 +97,33 @@ struct Cli {
     screenshot_frames: u32,
 }
 
+/// Logger for the frontend.
+///
+/// Records are filtered by log *target*, which is the module path: this crate's
+/// root is `bbk_emu` (the binary target is `bbk-emu`, hyphen folded to an
+/// underscore), not the package name `bbkemu`. A `bbkemu` directive matched
+/// nothing at all, so every message here — the boot banner, the flash image
+/// path, the chosen save file — was dropped unless it was a warning.
+///
+/// `RUST_LOG`, when set, replaces this default wholesale, which is the usual
+/// `env_logger` contract: `RUST_LOG=off` really is silent, and detail is
+/// raised with `RUST_LOG=warn,bbkemu_core=debug`.
+fn log_builder(level: log::LevelFilter, rust_log: Option<&str>) -> env_logger::Builder {
+    let mut builder = env_logger::Builder::new();
+    match rust_log {
+        Some(directives) => {
+            builder.parse_filters(directives);
+        }
+        None => {
+            builder
+                .filter_level(log::LevelFilter::Warn)
+                .filter_module(module_path!(), level)
+                .filter_module("bbkemu_core", level);
+        }
+    }
+    builder
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
 
@@ -106,11 +133,8 @@ fn main() -> Result<()> {
     } else {
         log::LevelFilter::Info
     };
-    env_logger::Builder::new()
-        .filter_level(log::LevelFilter::Warn)
-        .filter_module("bbkemu", log_level)
-        .filter_module("bbkemu_core", log_level)
-        .init();
+    let rust_log = std::env::var("RUST_LOG").ok();
+    log_builder(log_level, rust_log.as_deref()).init();
 
     log::info!("BBKEmu starting...");
 
@@ -660,6 +684,52 @@ fn save_png(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The frontend's own records have to pass its own filter: the observable
+    /// bug was a `bbkemu` directive against a `bbk_emu` target, which silently
+    /// dropped every info message this crate logged.
+    #[test]
+    fn the_frontend_can_see_its_own_logs() {
+        let logger = log_builder(log::LevelFilter::Info, None).build();
+        let here = module_path!();
+        for level in [log::Level::Info, log::Level::Warn] {
+            let record = record(level, here);
+            assert!(
+                logger.matches(&record),
+                "{level} from {here} must reach the console"
+            );
+        }
+
+        // Everything else stays quiet unless it warns, so the dictionary's own
+        // chatter does not drown out the frontend.
+        assert!(!logger.matches(&record(log::Level::Info, "winit")));
+    }
+
+    fn record(level: log::Level, target: &str) -> log::Record<'_> {
+        log::Record::builder()
+            .level(level)
+            .target(target)
+            .args(format_args!("message"))
+            .build()
+    }
+
+    /// `RUST_LOG` is the standard way to turn detail up for one investigation,
+    /// so it has to be able to override the default level — and to silence the
+    /// emulator entirely, which module directives in the builder would not
+    /// allow.
+    #[test]
+    fn rust_log_replaces_the_default_filter() {
+        let here = module_path!();
+
+        let quieter = log_builder(log::LevelFilter::Info, Some("warn")).build();
+        assert!(!quieter.matches(&record(log::Level::Info, here)));
+
+        let off = log_builder(log::LevelFilter::Info, Some("off")).build();
+        assert!(!off.matches(&record(log::Level::Error, here)));
+
+        let louder = log_builder(log::LevelFilter::Info, Some("bbk_emu=debug")).build();
+        assert!(louder.matches(&record(log::Level::Debug, here)));
+    }
 
     #[test]
     fn maps_navigation_and_action_keys() {
