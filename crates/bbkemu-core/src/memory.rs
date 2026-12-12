@@ -67,6 +67,21 @@ pub mod registers {
     pub const KEY_BUFFER: u16 = 0x2008;
 }
 
+/// Array index of a flash address.
+///
+/// The last 32 KiB of the device is the battery-backed save area; it is kept
+/// rotated to the front of the array, so accesses to it are offset by 0x8000.
+/// Every other address maps straight through: shifting the whole device would
+/// move a program/erase of the system header into the next sector and leave
+/// the firmware polling a sector it never erased.
+fn flash_index(addr: u32) -> u32 {
+    if addr >= FLASH_SIZE as u32 - 0x8000 {
+        (addr + 0x8000) % FLASH_SIZE as u32
+    } else {
+        addr
+    }
+}
+
 /// Bank switch controller
 pub struct BankSwitch {
     /// Physical address per bank (4 KiB pages)
@@ -415,17 +430,7 @@ impl Memory {
     /// Read from flash
     fn read_flash(&self, addr: u32) -> u8 {
         match self.flash_cmd {
-            FlashCmd::Normal | FlashCmd::ByteProgram => {
-                // For save area (last 32KiB), rotate to front
-                // Otherwise, read directly
-                let actual_addr = if addr >= FLASH_SIZE as u32 - 0x8000 {
-                    // Save area: rotate last 32KiB to front
-                    (addr + 0x8000) % FLASH_SIZE as u32
-                } else {
-                    addr
-                };
-                self.flash[actual_addr as usize]
-            }
+            FlashCmd::Normal | FlashCmd::ByteProgram => self.flash[flash_index(addr) as usize],
             // Software ID and CFI query share the same info table
             FlashCmd::SoftwareId | FlashCmd::CfiQuery => {
                 // Full CFI/Software ID info block (0x35 bytes)
@@ -499,9 +504,7 @@ impl Memory {
                 if self.flash_cmd == FlashCmd::ByteProgram {
                     self.flash_cmd = FlashCmd::Normal;
                     self.flash_cycles = 0;
-                    // Rotate last 32KiB to the front for save
-                    let addr = (addr + 0x8000) % FLASH_SIZE as u32;
-                    self.flash[addr as usize] = val;
+                    self.flash[flash_index(addr) as usize] = val;
                 } else if addr == 0x5555 && val == 0xAA {
                     self.flash_cycles += 1;
                 }
@@ -514,22 +517,17 @@ impl Memory {
                         self.flash.fill(0xFF);
                     }
                     0x30 => {
-                        // Sector-Erase
-                        let addr = (addr + 0x8000) % FLASH_SIZE as u32;
+                        // Sector-Erase: the 4 KiB around the address.
                         let sector = addr & 0x1FF000;
-                        for i in 0..0x1000 {
-                            self.flash[(sector + i) as usize] = 0xFF;
+                        for a in sector..sector + 0x1000 {
+                            self.flash[flash_index(a) as usize] = 0xFF;
                         }
                     }
                     0x50 => {
-                        // Block-Erase
-                        let addr = ((addr & 0x1F0000) + 0x8000) % FLASH_SIZE as u32;
-                        for i in 0..0x8000 {
-                            self.flash[(addr + i) as usize] = 0xFF;
-                        }
-                        let addr2 = (addr + 0x8000) % FLASH_SIZE as u32;
-                        for i in 0..0x8000 {
-                            self.flash[(addr2 + i) as usize] = 0xFF;
+                        // Block-Erase: the 64 KiB around the address.
+                        let block = addr & 0x1F0000;
+                        for a in block..block + 0x10000 {
+                            self.flash[flash_index(a) as usize] = 0xFF;
                         }
                     }
                     _ => {}
@@ -717,5 +715,75 @@ mod tests {
         assert_eq!(memory.read(0x0342), 0xA5);
         memory.write(0x0342, 0x5A);
         assert_eq!(memory.read(0x0342), 0xA5);
+    }
+
+    /// The AMD command sequence, addressed in device space. `bytes` are the
+    /// third write cycle and its payload, e.g. `(0xA0, addr, 0x42)` for a byte
+    /// program.
+    fn flash_command(memory: &mut Memory, bytes: &[(u32, u8)]) {
+        for (addr, val) in [(0x5555, 0xAA), (0x2AAA, 0x55)] {
+            memory.write_physical(0x200000 + addr, val);
+        }
+        for (addr, val) in bytes {
+            memory.write_physical(0x200000 + addr, *val);
+        }
+    }
+
+    /// A byte program used to be shifted by 0x8000 because the save-area
+    /// rotation was applied to every address, so the firmware saw its own
+    /// header land in the wrong sector.
+    #[test]
+    fn a_byte_program_lands_at_the_address_it_names() {
+        let mut memory = Memory::new();
+        memory.flash.fill(0xFF);
+
+        flash_command(&mut memory, &[(0x5555, 0xA0), (0x1000, 0x42)]);
+
+        assert_eq!(memory.flash[0x1000], 0x42);
+        assert_eq!(
+            memory.flash[0x9000], 0xFF,
+            "the program must not be shifted into the next sector"
+        );
+    }
+
+    /// Same bug on the erase path: erasing the sector at 0x8000 used to erase
+    /// 0x10000 instead, which left the firmware polling a sector it had never
+    /// touched.
+    #[test]
+    fn a_sector_erase_clears_only_the_sector_it_names() {
+        let mut memory = Memory::new();
+        memory.flash[0x8000] = 0x00;
+        memory.flash[0x10000] = 0x00;
+
+        flash_command(
+            &mut memory,
+            &[
+                (0x5555, 0x80),
+                (0x5555, 0xAA),
+                (0x2AAA, 0x55),
+                (0x8000, 0x30),
+            ],
+        );
+
+        assert_eq!(memory.flash[0x8000], 0xFF);
+        assert_eq!(
+            memory.flash[0x10000], 0x00,
+            "the neighbouring sector must be left alone"
+        );
+    }
+
+    /// The battery-backed save area is the one place where the rotation is
+    /// real: it lives in the last 32 KiB of the device but at the front of the
+    /// array, and reads have to follow the same mapping as writes.
+    #[test]
+    fn the_save_area_is_rotated_consistently_for_reads_and_writes() {
+        let mut memory = Memory::new();
+        memory.flash.fill(0xFF);
+        let address = FLASH_SIZE as u32 - 0x100;
+
+        flash_command(&mut memory, &[(0x5555, 0xA0), (address, 0x7E)]);
+
+        assert_eq!(memory.flash[0x7F00], 0x7E);
+        assert_eq!(memory.read_physical(0x200000 + address), 0x7E);
     }
 }
