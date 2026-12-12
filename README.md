@@ -78,6 +78,9 @@ bbk-emu game.gam --scale 4 --fullscreen --model 4980
 
 # Headless mode for testing
 bbk-emu game.gam --frames 100 --output screenshot.png
+
+# No game: boot the stock firmware as the dictionary it is
+bbk-emu --system-dir /path/to/system --model 4988
 ```
 
 **Keyboard shortcuts:** `F1` Power off/on | `F5` Save state | `F8` Load state | `F12` Screenshot | `Escape` Exit

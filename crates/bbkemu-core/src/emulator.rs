@@ -49,6 +49,10 @@ pub struct Emulator {
     timer_cycle_remainder: u32,
     /// Return points for compiler-runtime far calls handled by HLE.
     hle_far_calls: Vec<HleFarCall>,
+    /// Whether a BRK instruction ends the session, as it does for a game that
+    /// returns to the shell. The stock firmware uses BRK for its own purposes,
+    /// so a firmware boot leaves it to the CPU.
+    brk_ends_session: bool,
 }
 
 struct HleFarCall {
@@ -82,6 +86,7 @@ impl Emulator {
             frame_count: 0,
             timer_cycle_remainder: 0,
             hle_far_calls: Vec::new(),
+            brk_ends_session: true,
         }
     }
 
@@ -256,6 +261,49 @@ impl Emulator {
         log::warn!("OS initialization timed out");
     }
 
+    /// Boot the stock firmware with no game card inserted.
+    ///
+    /// This is the same reset the game loader performs, minus the jump into a
+    /// game: the CPU is reset, the OS initialisation runs, and execution is
+    /// left wherever the firmware parked it — its own idle loop, i.e. the
+    /// dictionary UI.
+    ///
+    /// `flash` is the contents of the 2 MiB chip: pass the image kept from the
+    /// last session to resume the dictionary, or `None` for a factory-blank
+    /// chip. The firmware formats a blank chip itself before showing its menu.
+    pub fn boot(&mut self, flash: Option<&[u8]>) {
+        match flash {
+            Some(image) => self.load_flash(image),
+            None => self.erase_flash(),
+        }
+        self.cpu.memory_mut().init();
+        self.cpu.reset();
+        self.run_os_init();
+        // The firmware uses BRK for its own purposes; a game's BRK means it
+        // wants to go back to the shell, which is not what a dictionary page
+        // is asking for.
+        self.brk_ends_session = false;
+        self.running = true;
+        log::info!("Firmware booted, PC=0x{:04X}", self.cpu.pc());
+    }
+
+    /// The 2 MiB flash image: system header, dictionary data and save area.
+    pub fn flash(&self) -> &[u8] {
+        &self.cpu.memory().flash
+    }
+
+    /// Replace the flash contents, keeping the chip's size.
+    pub fn load_flash(&mut self, image: &[u8]) {
+        let flash = &mut self.cpu.memory_mut().flash;
+        let len = image.len().min(flash.len());
+        flash[..len].copy_from_slice(&image[..len]);
+    }
+
+    /// Put the flash chip into its erased state, as it comes from the factory.
+    pub fn erase_flash(&mut self) {
+        self.cpu.memory_mut().flash.fill(0xFF);
+    }
+
     /// Run one frame (~16.67ms at 60fps)
     pub fn run_frame(&mut self) {
         // A powered-off machine executes nothing. The RTC keeps its own
@@ -325,7 +373,7 @@ impl Emulator {
 
         // Check for BRK instruction (game exit)
         let opcode = self.cpu.memory().read(pc);
-        if opcode == 0x00 {
+        if opcode == 0x00 && self.brk_ends_session {
             // Log the return address on stack for debugging
             let sp = self.cpu.sp();
             let ret_lo = self.cpu.memory().read(0x100 | (sp.wrapping_add(1) as u16));

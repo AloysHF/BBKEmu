@@ -42,6 +42,27 @@ bbk-emu path/to/game.gam
 bbk-emu path/to/game.gam --system-dir /path/to/system --model 4988
 ```
 
+### Dictionary mode
+
+The `GAME` argument is optional. Leave it out and the emulator boots the
+stock firmware on its own — no game card is inserted, so the machine comes up
+as the electronic dictionary it is:
+
+```bash
+# 4988 as a dictionary
+bbk-emu --system-dir /path/to/system --model 4988
+```
+
+The firmware's flash chip (2 MiB: system header, dictionary data, save area)
+is kept next to the ROMs as `flash.bin` and written back when the window
+closes. The first launch starts from a factory-blank chip and the firmware
+formats it, which is also why it asks `要清内存吗?` — answer with the `N` (否)
+key and the dictionary menu appears. Every later launch reuses `flash.bin`
+and skips the formatting.
+
+Without a game, `F5`/`F8` save states to `state.sav` in the same folder
+instead of next to a `.gam` file.
+
 You can always print the built-in help with:
 
 ```bash
@@ -51,14 +72,14 @@ bbk-emu --help
 ## Synopsis
 
 ```text
-bbk-emu [OPTIONS] <GAME_PATH>
+bbk-emu [OPTIONS] [GAME_PATH]
 ```
 
 ## Options
 
 | Option | Value | Default | Description |
 |---|---|---|---|
-| `<GAME_PATH>` | path | *required* | Path to the game file (`.gam`). |
+| `<GAME_PATH>` | path | — | Path to the game file (`.gam`). Omit it to boot the firmware as a dictionary. |
 | `--system-dir <DIR>` | path | `system` | Root directory of the firmware tree (`<DIR>/bbkemu/<model>/`). |
 | `-s, --scale <N>` | `1`–`16` | `4` | Integer scaling factor for the window. |
 | `-f, --fullscreen` | flag | off | Run in borderless fullscreen at the desktop resolution. |

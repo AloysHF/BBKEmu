@@ -1,8 +1,9 @@
 //! BBKEmu standalone frontend
 
 use std::fs;
+use std::io::ErrorKind;
 use std::num::NonZeroU32;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -22,12 +23,18 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Fullscreen, Window, WindowId};
 
+/// Flash image kept next to the firmware: the dictionary's own memory.
+const FLASH_IMAGE: &str = "flash.bin";
+/// Emulator save state for dictionary mode.
+const STATE_FILE: &str = "state.sav";
+
 #[derive(Parser)]
 #[command(name = "bbkemu")]
 #[command(about = "BBK electronic dictionary game emulator")]
 struct Cli {
-    /// GAM file to load
-    game: PathBuf,
+    /// GAM file to load; omit it to boot the stock firmware as a dictionary
+    #[arg(value_name = "GAME")]
+    game: Option<PathBuf>,
 
     /// System directory that holds bbkemu/<model>/
     #[arg(long, value_name = "DIR", default_value = "system")]
@@ -144,16 +151,44 @@ fn main() -> Result<()> {
     emu.load_rom_8(&firmware.font);
     emu.load_rom_e(&firmware.os);
 
-    // Load game
-    let game_data = fs::read(&cli.game)?;
-    emu.load_gam(&game_data)?;
+    // Load the game, or boot the firmware on its own when no game is given:
+    // without a card the OS comes up as the dictionary it is.
+    let (save_path, flash_path) = match &cli.game {
+        Some(game) => {
+            let game_data = fs::read(game)?;
+            emu.load_gam(&game_data)?;
+            log::info!("Game: {}", game.display());
+            (game.with_extension("sav"), None)
+        }
+        None => {
+            let model_dir = bbkemu_core::firmware::firmware_dir(&cli.system_dir, bbk_model)
+                .ok_or_else(|| {
+                    anyhow::anyhow!("{}: firmware directory not found", bbk_model.name)
+                })?;
+            let flash_path = model_dir.join(FLASH_IMAGE);
+            // The chip keeps whatever the last session left in it; a machine
+            // that has never run boots from a blank, erased chip and formats
+            // it itself.
+            let image = match fs::read(&flash_path) {
+                Ok(image) => {
+                    log::info!("Flash image: {}", flash_path.display());
+                    Some(image)
+                }
+                Err(error) if error.kind() == ErrorKind::NotFound => None,
+                Err(error) => return Err(error.into()),
+            };
+            emu.boot(image.as_deref());
+            log::info!("Dictionary mode: no game card");
+            (model_dir.join(STATE_FILE), Some(flash_path))
+        }
+    };
 
     log::info!("Starting BBKEmu with model {}", bbk_model.name);
-    log::info!("Game: {}", cli.game.display());
     log::info!("Scale: {}x", cli.scale);
 
     if let Some(frames) = cli.frames {
         run_headless(&mut emu, frames, &cli.output, cli.scale)?;
+        write_flash_image(&emu, flash_path.as_deref());
         return Ok(());
     }
 
@@ -174,11 +209,10 @@ fn main() -> Result<()> {
             emu.lcd_orientation(),
         )?;
         log::info!("Screenshot saved to {}", screenshot_path.display());
+        write_flash_image(&emu, flash_path.as_deref());
         return Ok(());
     }
 
-    // Save file path: same as game file with .sav extension
-    let save_path = cli.game.with_extension("sav");
     log::info!("Save file: {}", save_path.display());
 
     // Build the code-drawn device skin unless --lcd-only was requested.
@@ -191,9 +225,21 @@ fn main() -> Result<()> {
 
     let event_loop = EventLoop::new()?;
     event_loop.set_control_flow(ControlFlow::Wait);
-    let mut app = App::new(emu, skin, cli.scale, cli.fullscreen, save_path);
+    let mut app = App::new(emu, skin, cli.scale, cli.fullscreen, save_path, flash_path);
     event_loop.run_app(&mut app)?;
     Ok(())
+}
+
+/// Write the flash chip back to disk, so the next session resumes the
+/// dictionary instead of formatting a blank one.
+fn write_flash_image(emu: &Emulator, path: Option<&Path>) {
+    let Some(path) = path else {
+        return;
+    };
+    match fs::write(path, emu.flash()) {
+        Ok(()) => log::info!("Flash image saved to {}", path.display()),
+        Err(error) => log::error!("Failed to save flash image: {error}"),
+    }
 }
 
 fn run_headless(emu: &mut Emulator, frames: u64, output: &PathBuf, scale: u32) -> Result<()> {
@@ -225,6 +271,8 @@ struct App {
     surface: Option<Surface<Rc<Window>, Rc<Window>>>,
     next_frame: Instant,
     save_path: PathBuf,
+    /// Flash image to write back on exit; only set in dictionary mode.
+    flash_path: Option<PathBuf>,
 }
 
 impl App {
@@ -234,6 +282,7 @@ impl App {
         scale: u32,
         fullscreen: bool,
         save_path: PathBuf,
+        flash_path: Option<PathBuf>,
     ) -> Self {
         Self {
             emu,
@@ -248,6 +297,7 @@ impl App {
             surface: None,
             next_frame: Instant::now(),
             save_path,
+            flash_path,
         }
     }
 
@@ -494,6 +544,12 @@ impl ApplicationHandler for App {
             self.next_frame = now + Duration::from_micros(16_667);
         }
         event_loop.set_control_flow(ControlFlow::WaitUntil(self.next_frame));
+    }
+
+    /// The dictionary keeps its memory in the flash chip, so the image has to
+    /// go back to disk when the window closes.
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        write_flash_image(&self.emu, self.flash_path.as_deref());
     }
 }
 
