@@ -98,6 +98,33 @@ impl Tlb {
         self.random = random % TLB_ENTRIES;
     }
 
+    /// TLBR: return the raw fields of an entry.
+    pub fn raw(&self, index: usize) -> (u32, u32, u32, u32) {
+        let e = self.entries[index.min(TLB_ENTRIES - 1)];
+        (e.entry_hi, e.lo0, e.lo1, e.page_mask)
+    }
+
+    /// TLBP: find the entry matching a VPN2/ASID, returning its index or
+    /// `0x8000_0000` on a miss.
+    pub fn probe(&self, vpn2: u32, asid: u8) -> u32 {
+        for (i, entry) in self.entries.iter().enumerate() {
+            if !entry.valid {
+                continue;
+            }
+            let global = entry.lo0 & 1 != 0 && entry.lo1 & 1 != 0;
+            if !global && (entry.entry_hi & 0xff) != asid as u32 {
+                continue;
+            }
+            let shift = Self::vpn2_mask_shift(entry.page_mask);
+            let mask = !0u32 << shift;
+            let entry_vpn2 = entry.entry_hi >> ENTRYHI_VPN_SHIFT;
+            if (vpn2 & mask) == (entry_vpn2 & mask) {
+                return i as u32;
+            }
+        }
+        0x8000_0000
+    }
+
     /// Probe by full virtual address.
     pub fn lookup(&self, vaddr: u32, asid: u8) -> Option<TlbHit> {
         let vpn2 = vaddr >> ENTRYHI_VPN_SHIFT;

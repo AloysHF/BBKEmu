@@ -1,0 +1,799 @@
+//! MIPS32 interpreter for the Ingenic XBurstR1 (JZ4740).
+//!
+//! The integer decode follows the JZ4740's MIPS32 R1 instruction set. Unlike
+//! an HLE core, this one routes every fetch and data access through the CP0
+//! and TLB, raises real exceptions, and implements the coprocessor-0
+//! instructions the loader, U-Boot and C200 rely on to bring up paging.
+
+use super::bus::{Bus, Device, Translate};
+use super::cp0::{exc, reg as c0, Cp0};
+use super::tlb::Tlb;
+
+/// A raised exception that must be taken through CP0.
+#[derive(Clone, Copy, Debug)]
+struct Fault {
+    code: u32,
+    /// Virtual address for BadVAddr (0 when irrelevant).
+    badvaddr: u32,
+}
+
+/// MIPS32 CPU state.
+pub struct Cpu {
+    /// General-purpose registers; R0 is always zero.
+    pub gpr: [u32; 32],
+    pub pc: u32,
+    pub hi: u32,
+    pub lo: u32,
+    /// CP0 and TLB.
+    pub cp0: Cp0,
+    pub tlb: Tlb,
+    /// A branch is pending; the next instruction is its delay slot.
+    branch_pending: bool,
+    branch_target: u32,
+    /// The instruction currently executing is a delay slot (for Cause.BD).
+    in_delay_slot: bool,
+    /// The CPU halted (BREAK or a fatal fault).
+    pub halted: bool,
+    /// Retired instructions, for diagnostics.
+    pub instructions: u64,
+}
+
+impl Default for Cpu {
+    fn default() -> Self {
+        Self::new(0x8000_0004)
+    }
+}
+
+impl Cpu {
+    pub fn new(reset_pc: u32) -> Self {
+        Self {
+            gpr: [0; 32],
+            pc: reset_pc,
+            hi: 0,
+            lo: 0,
+            cp0: Cp0::new(),
+            tlb: Tlb::new(),
+            branch_pending: false,
+            branch_target: 0,
+            in_delay_slot: false,
+            halted: false,
+            instructions: 0,
+        }
+    }
+
+    #[inline]
+    fn r(&self, reg: usize) -> u32 {
+        if reg == 0 {
+            0
+        } else {
+            self.gpr[reg]
+        }
+    }
+
+    #[inline]
+    fn w(&mut self, reg: usize, value: u32) {
+        if reg != 0 {
+            self.gpr[reg] = value;
+        }
+    }
+
+    /// Execute one instruction.
+    pub fn step<D: Device>(&mut self, bus: &mut Bus<D>) {
+        if self.halted {
+            return;
+        }
+
+        // Deliver an enabled external interrupt before the next instruction,
+        // except inside a branch delay slot.
+        if !self.branch_pending && !self.cp0.wait_blocks() && self.cp0.interrupt_pending() {
+            let vector = self.cp0.raise(exc::INT, self.pc, self.in_delay_slot);
+            self.pc = vector;
+            self.branch_pending = false;
+            self.in_delay_slot = false;
+        }
+
+        // A WAIT that still blocks consumes no further steps.
+        if self.cp0.wait_blocks() {
+            return;
+        }
+
+        let pc = self.pc;
+        let physical = match bus.translate(pc, false, &self.cp0, &self.tlb) {
+            Translate::Physical(p) => p,
+            other => {
+                let code = match other {
+                    Translate::Adel | Translate::Tlbl => exc::TLBL,
+                    _ => exc::ADEL,
+                };
+                self.take_fault(Fault { code, badvaddr: pc }, pc, bus);
+                return;
+            }
+        };
+        let instr = bus.read_phys(physical, 4);
+
+        // Apply a pending branch: the instruction at `pc` is its delay slot.
+        let was_delay = self.branch_pending;
+        self.in_delay_slot = was_delay;
+        let next_pc = if was_delay {
+            self.branch_pending = false;
+            self.branch_target
+        } else {
+            pc.wrapping_add(4)
+        };
+
+        let fault = self.execute(instr, bus, pc);
+        self.gpr[0] = 0;
+        self.instructions += 1;
+        self.pc = next_pc;
+
+        if let Some(fault) = fault {
+            self.take_fault(fault, pc, bus);
+        }
+    }
+
+    /// Raise an exception through CP0, redirecting the PC to its vector.
+    fn take_fault<D: Device>(&mut self, fault: Fault, epc: u32, _bus: &mut Bus<D>) {
+        if fault.badvaddr != 0 || fault.code == exc::ADEL || fault.code == exc::ADES {
+            self.cp0.write(c0::BADVADDR, fault.badvaddr);
+        }
+        let vector = self.cp0.raise(fault.code, epc, self.in_delay_slot);
+        self.pc = vector;
+        self.branch_pending = false;
+        self.in_delay_slot = false;
+    }
+
+    /// Branch with a 16-bit signed offset relative to the instruction after
+    /// the branch (already reflected in `self.pc`).
+    fn branch(&mut self, offset: i32) {
+        self.branch_pending = true;
+        self.branch_target = self.pc.wrapping_add((offset << 2) as u32);
+    }
+
+    /// Jump to an absolute target with a delay slot.
+    fn jump(&mut self, target: u32) {
+        self.branch_pending = true;
+        self.branch_target = target;
+    }
+
+    /// Translate and validate a data access, returning its physical address
+    /// or a fault.
+    fn data_addr<D: Device>(
+        &self,
+        bus: &Bus<D>,
+        vaddr: u32,
+        size: u32,
+        store: bool,
+    ) -> Result<u32, Fault> {
+        if vaddr & (size - 1) != 0 {
+            return Err(Fault {
+                code: if store { exc::ADES } else { exc::ADEL },
+                badvaddr: vaddr,
+            });
+        }
+        match bus.translate(vaddr, store, &self.cp0, &self.tlb) {
+            Translate::Physical(p) => Ok(p),
+            Translate::Tlbl => Err(Fault {
+                code: exc::TLBL,
+                badvaddr: vaddr,
+            }),
+            Translate::Tlbs => Err(Fault {
+                code: exc::TLBS,
+                badvaddr: vaddr,
+            }),
+            Translate::Adel => Err(Fault {
+                code: exc::ADEL,
+                badvaddr: vaddr,
+            }),
+            Translate::Ades => Err(Fault {
+                code: exc::ADES,
+                badvaddr: vaddr,
+            }),
+        }
+    }
+
+    fn load<D: Device>(
+        &mut self,
+        bus: &mut Bus<D>,
+        vaddr: u32,
+        size: u32,
+        signed: bool,
+        rt: usize,
+    ) -> Result<(), Fault> {
+        let phys = self.data_addr(bus, vaddr, size, false)?;
+        let raw = bus.read_phys(phys, size);
+        let value = if signed {
+            match size {
+                1 => raw as i8 as i32 as u32,
+                2 => raw as i16 as i32 as u32,
+                _ => raw,
+            }
+        } else {
+            raw
+        };
+        self.w(rt, value);
+        Ok(())
+    }
+
+    fn store<D: Device>(
+        &mut self,
+        bus: &mut Bus<D>,
+        vaddr: u32,
+        size: u32,
+        rt: usize,
+    ) -> Result<(), Fault> {
+        let phys = self.data_addr(bus, vaddr, size, true)?;
+        let value = self.r(rt);
+        bus.write_phys(phys, size, value);
+        Ok(())
+    }
+
+    /// Decode and execute one instruction. Returns a fault to be taken after
+    /// the delay slot and PC update.
+    fn execute<D: Device>(&mut self, instr: u32, bus: &mut Bus<D>, pc: u32) -> Option<Fault> {
+        if instr == 0 {
+            return None; // SLL $zero, $zero, 0 == NOP
+        }
+        let op = (instr >> 26) & 0x3f;
+        let rs = ((instr >> 21) & 0x1f) as usize;
+        let rt = ((instr >> 16) & 0x1f) as usize;
+        let rd = ((instr >> 11) & 0x1f) as usize;
+        let imm = instr as i16 as i32;
+        let imm_u = instr as u16 as u32;
+
+        match op {
+            0x00 => self.execute_special(instr, rs, rt, rd),
+            0x01 => {
+                // REGIMM
+                match rt as u32 {
+                    0x00 => {
+                        if (self.r(rs) as i32) < 0 {
+                            self.branch(imm);
+                        }
+                    }
+                    0x01 => {
+                        if (self.r(rs) as i32) >= 0 {
+                            self.branch(imm);
+                        }
+                    }
+                    0x10 => {
+                        self.w(31, self.pc.wrapping_add(8));
+                        if (self.r(rs) as i32) < 0 {
+                            self.branch(imm);
+                        }
+                    }
+                    0x11 => {
+                        self.w(31, self.pc.wrapping_add(8));
+                        if (self.r(rs) as i32) >= 0 {
+                            self.branch(imm);
+                        }
+                    }
+                    _ => {
+                        return Some(Fault {
+                            code: exc::RI,
+                            badvaddr: pc,
+                        })
+                    }
+                }
+                None
+            }
+            0x02 => {
+                // J
+                let target = (pc & 0xf000_0000) | ((instr & 0x03ff_ffff) << 2);
+                self.jump(target);
+                None
+            }
+            0x03 => {
+                // JAL
+                self.w(31, self.pc.wrapping_add(8));
+                let target = (pc & 0xf000_0000) | ((instr & 0x03ff_ffff) << 2);
+                self.jump(target);
+                None
+            }
+            0x04 => {
+                if self.r(rs) == self.r(rt) {
+                    self.branch(imm);
+                }
+                None
+            }
+            0x05 => {
+                if self.r(rs) != self.r(rt) {
+                    self.branch(imm);
+                }
+                None
+            }
+            0x06 => {
+                if (self.r(rs) as i32) <= 0 {
+                    self.branch(imm);
+                }
+                None
+            }
+            0x07 => {
+                if (self.r(rs) as i32) > 0 {
+                    self.branch(imm);
+                }
+                None
+            }
+            0x08 => {
+                // ADDI (wrapping; overflow not fatal for firmware)
+                self.w(rt, self.r(rs).wrapping_add(imm as u32));
+                None
+            }
+            0x09 => {
+                self.w(rt, self.r(rs).wrapping_add(imm as u32));
+                None
+            }
+            0x0a => {
+                self.w(rt, ((self.r(rs) as i32) < imm) as u32);
+                None
+            }
+            0x0b => {
+                self.w(rt, (self.r(rs) < imm_u) as u32);
+                None
+            }
+            0x0c => {
+                self.w(rt, self.r(rs) & imm_u);
+                None
+            }
+            0x0d => {
+                self.w(rt, self.r(rs) | imm_u);
+                None
+            }
+            0x0e => {
+                self.w(rt, self.r(rs) ^ imm_u);
+                None
+            }
+            0x0f => {
+                self.w(rt, imm_u << 16);
+                None
+            }
+            0x10 => self.execute_cop0(instr, rs, rt, rd, pc),
+            0x1c => self.execute_special2(instr, rs, rt, rd, pc),
+            0x20 => self
+                .load(bus, self.r(rs).wrapping_add(imm as u32), 1, true, rt)
+                .err(),
+            0x21 => self
+                .load(bus, self.r(rs).wrapping_add(imm as u32), 2, true, rt)
+                .err(),
+            0x22 => self.load_unaligned(bus, self.r(rs).wrapping_add(imm as u32), rt, false),
+            0x23 => self
+                .load(bus, self.r(rs).wrapping_add(imm as u32), 4, false, rt)
+                .err(),
+            0x24 => self
+                .load(bus, self.r(rs).wrapping_add(imm as u32), 1, false, rt)
+                .err(),
+            0x25 => self
+                .load(bus, self.r(rs).wrapping_add(imm as u32), 2, false, rt)
+                .err(),
+            0x26 => self.load_unaligned(bus, self.r(rs).wrapping_add(imm as u32), rt, true),
+            0x28 => self
+                .store(bus, self.r(rs).wrapping_add(imm as u32), 1, rt)
+                .err(),
+            0x29 => self
+                .store(bus, self.r(rs).wrapping_add(imm as u32), 2, rt)
+                .err(),
+            0x2a => self.store_unaligned(bus, self.r(rs).wrapping_add(imm as u32), rt, false),
+            0x2b => self
+                .store(bus, self.r(rs).wrapping_add(imm as u32), 4, rt)
+                .err(),
+            0x2e => self.store_unaligned(bus, self.r(rs).wrapping_add(imm as u32), rt, true),
+            0x30 => {
+                // LL: plain load; single CPU, reservation always holds
+                self.load(bus, self.r(rs).wrapping_add(imm as u32), 4, false, rt)
+                    .err()
+            }
+            0x33 => None, // PREF
+            0x38 => {
+                // SC: store and report success
+                let result = self.store(bus, self.r(rs).wrapping_add(imm as u32), 4, rt);
+                if result.is_ok() {
+                    self.w(rt, 1);
+                }
+                result.err()
+            }
+            _ => Some(Fault {
+                code: exc::RI,
+                badvaddr: pc,
+            }),
+        }
+    }
+
+    fn execute_special(&mut self, instr: u32, rs: usize, rt: usize, rd: usize) -> Option<Fault> {
+        let funct = instr & 0x3f;
+        let shamt = (instr >> 6) & 0x1f;
+        match funct {
+            0x00 => self.w(rd, self.r(rt) << shamt),
+            0x02 => self.w(rd, self.r(rt) >> shamt),
+            0x03 => self.w(rd, ((self.r(rt) as i32) >> shamt) as u32),
+            0x04 => self.w(rd, self.r(rt) << (self.r(rs) & 0x1f)),
+            0x06 => self.w(rd, self.r(rt) >> (self.r(rs) & 0x1f)),
+            0x07 => self.w(rd, ((self.r(rt) as i32) >> (self.r(rs) & 0x1f)) as u32),
+            0x08 => {
+                let t = self.r(rs);
+                self.jump(t);
+            }
+            0x09 => {
+                let t = self.r(rs);
+                self.w(rd, self.pc.wrapping_add(8));
+                self.jump(t);
+            }
+            0x0a => {
+                if self.r(rt) == 0 {
+                    self.w(rd, self.r(rs));
+                }
+            }
+            0x0b => {
+                if self.r(rt) != 0 {
+                    self.w(rd, self.r(rs));
+                }
+            }
+            0x0c => {
+                return Some(Fault {
+                    code: exc::SYSCALL,
+                    badvaddr: 0,
+                })
+            }
+            0x0d => {
+                self.halted = true;
+            }
+            0x0f => {} // SYNC
+            0x10 => self.w(rd, self.hi),
+            0x11 => self.hi = self.r(rs),
+            0x12 => self.w(rd, self.lo),
+            0x13 => self.lo = self.r(rs),
+            0x18 => {
+                let result = (self.r(rs) as i32 as i64) * (self.r(rt) as i32 as i64);
+                self.hi = (result >> 32) as u32;
+                self.lo = result as u32;
+            }
+            0x19 => {
+                let result = (self.r(rs) as u64) * (self.r(rt) as u64);
+                self.hi = (result >> 32) as u32;
+                self.lo = result as u32;
+            }
+            0x1a => {
+                let n = self.r(rs) as i32;
+                let d = self.r(rt) as i32;
+                if d != 0 && !(n == i32::MIN && d == -1) {
+                    self.lo = (n / d) as u32;
+                    self.hi = (n % d) as u32;
+                }
+            }
+            0x1b => {
+                let n = self.r(rs);
+                let d = self.r(rt);
+                if let Some(q) = n.checked_div(d) {
+                    self.lo = q;
+                    self.hi = n % d;
+                }
+            }
+            0x20 => self.w(rd, self.r(rs).wrapping_add(self.r(rt))),
+            0x21 => self.w(rd, self.r(rs).wrapping_add(self.r(rt))),
+            0x22 => self.w(rd, self.r(rs).wrapping_sub(self.r(rt))),
+            0x23 => self.w(rd, self.r(rs).wrapping_sub(self.r(rt))),
+            0x24 => self.w(rd, self.r(rs) & self.r(rt)),
+            0x25 => self.w(rd, self.r(rs) | self.r(rt)),
+            0x26 => self.w(rd, self.r(rs) ^ self.r(rt)),
+            0x27 => self.w(rd, !(self.r(rs) | self.r(rt))),
+            0x2a => self.w(rd, ((self.r(rs) as i32) < (self.r(rt) as i32)) as u32),
+            0x2b => self.w(rd, (self.r(rs) < self.r(rt)) as u32),
+            0x34 => {
+                return Some(Fault {
+                    code: exc::TR,
+                    badvaddr: 0,
+                })
+            }
+            _ => {
+                return Some(Fault {
+                    code: exc::RI,
+                    badvaddr: 0,
+                })
+            }
+        }
+        None
+    }
+
+    fn execute_special2(
+        &mut self,
+        instr: u32,
+        rs: usize,
+        rt: usize,
+        rd: usize,
+        pc: u32,
+    ) -> Option<Fault> {
+        let funct = instr & 0x3f;
+        match funct {
+            0x00 => {
+                let a = self.r(rs) as i64;
+                let b = self.r(rt) as i64;
+                let acc = ((self.hi as i64) << 32) | (self.lo as i64);
+                let result = acc.wrapping_add(a * b);
+                self.hi = (result >> 32) as u32;
+                self.lo = result as u32;
+            }
+            0x01 => {
+                let a = self.r(rs) as u64;
+                let b = self.r(rt) as u64;
+                let acc = ((self.hi as u64) << 32) | (self.lo as u64);
+                let result = acc.wrapping_add(a * b);
+                self.hi = (result >> 32) as u32;
+                self.lo = result as u32;
+            }
+            0x02 => {
+                self.w(
+                    rd,
+                    (self.r(rs) as i32).wrapping_mul(self.r(rt) as i32) as u32,
+                );
+            }
+            0x04 => {
+                let a = self.r(rs) as i64;
+                let b = self.r(rt) as i64;
+                let acc = ((self.hi as i64) << 32) | (self.lo as i64);
+                let result = acc.wrapping_sub(a * b);
+                self.hi = (result >> 32) as u32;
+                self.lo = result as u32;
+            }
+            0x05 => {
+                let a = self.r(rs) as u64;
+                let b = self.r(rt) as u64;
+                let acc = ((self.hi as u64) << 32) | (self.lo as u64);
+                let result = acc.wrapping_sub(a * b);
+                self.hi = (result >> 32) as u32;
+                self.lo = result as u32;
+            }
+            0x20 => self.w(rd, self.r(rs).leading_zeros()),
+            0x21 => self.w(rd, (!self.r(rs)).leading_zeros()),
+            _ => {
+                return Some(Fault {
+                    code: exc::RI,
+                    badvaddr: pc,
+                })
+            }
+        }
+        None
+    }
+
+    /// Coprocessor-0: MFC0/MTC0 and the CO function field.
+    fn execute_cop0(
+        &mut self,
+        instr: u32,
+        rs: usize,
+        rt: usize,
+        rd: usize,
+        pc: u32,
+    ) -> Option<Fault> {
+        let sel = (instr & 7) as u8;
+        let reg_num = (rd as u8) | (sel << 3);
+        match rs {
+            0x00 => {
+                // MFC0
+                let value = self.cp0.read(reg_num);
+                self.w(rt, value);
+                None
+            }
+            0x04 => {
+                // MTC0
+                let value = self.r(rt);
+                self.cp0.write(reg_num, value);
+                if reg_num == c0::RANDOM {
+                    self.tlb.set_random(value as usize);
+                }
+                None
+            }
+            0x10 => {
+                // CO function (TLB / ERET / WAIT)
+                let funct = instr & 0x3f;
+                match funct {
+                    0x01 => {
+                        // TLBR
+                        let index = (self.cp0.read(c0::INDEX) as usize) & 0x3f;
+                        if index < 32 {
+                            self.cp0.write(c0::ENTRYLO0, 0); // overwritten below
+                            self.cp0.write(c0::ENTRYLO1, 0);
+                            let (hi, lo0, lo1, mask) = self.tlb.raw(index);
+                            self.cp0.write(c0::ENTRYHI, hi);
+                            self.cp0.write(c0::PAGEGRAD, mask);
+                            self.cp0.write(c0::ENTRYLO0, lo0);
+                            self.cp0.write(c0::ENTRYLO1, lo1);
+                        }
+                        None
+                    }
+                    0x02 | 0x06 => {
+                        // TLBWI / TLBWR
+                        let hi = self.cp0.read(c0::ENTRYHI);
+                        let lo0 = self.cp0.read(c0::ENTRYLO0);
+                        let lo1 = self.cp0.read(c0::ENTRYLO1);
+                        let mask = self.cp0.read(c0::PAGEGRAD);
+                        if funct == 0x02 {
+                            let index = (self.cp0.read(c0::INDEX) as usize) & 0x3f;
+                            self.tlb.write_indexed(index, hi, lo0, lo1, mask);
+                        } else {
+                            self.tlb.write_random(hi, lo0, lo1, mask);
+                            self.cp0.step_random();
+                        }
+                        None
+                    }
+                    0x08 => {
+                        // TLBP: probe; index or 0x8000_0000 on miss
+                        let hi = self.cp0.read(c0::ENTRYHI);
+                        let asid = (hi & 0xff) as u8;
+                        let index = self.tlb.probe(hi >> 13, asid);
+                        self.cp0.write(c0::INDEX, index);
+                        None
+                    }
+                    0x18 => {
+                        // ERET
+                        let target = self.cp0.eret();
+                        self.jump(target);
+                        None
+                    }
+                    0x20 => {
+                        // WAIT
+                        self.cp0.waiting = true;
+                        None
+                    }
+                    _ => Some(Fault {
+                        code: exc::RI,
+                        badvaddr: pc,
+                    }),
+                }
+            }
+            _ => Some(Fault {
+                code: exc::CPU,
+                badvaddr: pc,
+            }),
+        }
+    }
+
+    fn load_unaligned<D: Device>(
+        &mut self,
+        bus: &mut Bus<D>,
+        vaddr: u32,
+        rt: usize,
+        right: bool,
+    ) -> Option<Fault> {
+        let aligned = vaddr & !3;
+        let byte = vaddr & 3;
+        let phys = match self.data_addr(bus, aligned, 4, false) {
+            Ok(p) => p,
+            Err(f) => return Some(f),
+        };
+        let mem = bus.read_phys(phys, 4);
+        let cur = self.r(rt);
+        let value = if right {
+            match byte {
+                0 => mem,
+                1 => (cur & 0xff00_0000) | (mem >> 8),
+                2 => (cur & 0xffff_0000) | (mem >> 16),
+                _ => (cur & 0xffff_ff00) | (mem >> 24),
+            }
+        } else {
+            match byte {
+                0 => (mem << 24) | (cur & 0x00ff_ffff),
+                1 => (mem << 16) | (cur & 0x0000_ffff),
+                2 => (mem << 8) | (cur & 0x0000_00ff),
+                _ => mem,
+            }
+        };
+        self.w(rt, value);
+        None
+    }
+
+    fn store_unaligned<D: Device>(
+        &mut self,
+        bus: &mut Bus<D>,
+        vaddr: u32,
+        rt: usize,
+        right: bool,
+    ) -> Option<Fault> {
+        let aligned = vaddr & !3;
+        let byte = vaddr & 3;
+        let phys = match self.data_addr(bus, aligned, 4, true) {
+            Ok(p) => p,
+            Err(f) => return Some(f),
+        };
+        let mem = bus.read_phys(phys, 4);
+        let value = self.r(rt);
+        let result = if right {
+            match byte {
+                0 => value,
+                1 => (mem & 0x0000_00ff) | (value << 8),
+                2 => (mem & 0x0000_ffff) | (value << 16),
+                _ => (mem & 0x00ff_ffff) | (value << 24),
+            }
+        } else {
+            match byte {
+                0 => (mem & 0xffff_ff00) | (value >> 24),
+                1 => (mem & 0xffff_0000) | (value >> 16),
+                2 => (mem & 0xff00_0000) | (value >> 8),
+                _ => value,
+            }
+        };
+        bus.write_phys(phys, 4, result);
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct NullDevice;
+    impl Device for NullDevice {
+        fn read(&mut self, _: u32, _: u32) -> u32 {
+            0
+        }
+        fn write(&mut self, _: u32, _: u32, _: u32) {}
+    }
+
+    fn cpu_with_code(code: &[u32]) -> Cpu {
+        let mut bus = Bus::<NullDevice>::new();
+        for (i, &word) in code.iter().enumerate() {
+            bus.load_phys((i * 4) as u32, &word.to_le_bytes());
+        }
+        let _ = bus;
+        Cpu::new(0x8000_0000) // kseg0 -> physical 0; callers build their own bus
+    }
+
+    #[test]
+    fn reset_cpu_starts_at_reset_vector() {
+        let cpu = cpu_with_code(&[0]);
+        assert_eq!(cpu.pc, 0x8000_0000);
+        assert_eq!(cpu.r(0), 0);
+    }
+
+    #[test]
+    fn addiu_and_nop_advance_pc() {
+        let mut bus = Bus::<NullDevice>::new();
+        bus.load_phys(0, &(0x09u32 << 26 | 8 << 16 | 0x1234).to_le_bytes());
+        bus.load_phys(4, &0u32.to_le_bytes());
+        let mut cpu = Cpu::new(0x8000_0000);
+        cpu.step(&mut bus);
+        assert_eq!(cpu.r(8), 0x1234);
+        assert_eq!(cpu.pc, 0x8000_0004);
+        cpu.step(&mut bus);
+        assert_eq!(cpu.pc, 0x8000_0008);
+    }
+
+    #[test]
+    fn jal_sets_ra_and_honours_delay_slot() {
+        let mut bus = Bus::<NullDevice>::new();
+        bus.load_phys(0, &(0x03u32 << 26 | 0x04).to_le_bytes()); // JAL 0x10
+        bus.load_phys(4, &0u32.to_le_bytes()); // delay slot
+        let mut cpu = Cpu::new(0x8000_0000);
+        cpu.step(&mut bus);
+        assert_eq!(cpu.r(31), 0x8000_0008);
+        cpu.step(&mut bus);
+        assert_eq!(cpu.pc, 0x8000_0010);
+    }
+
+    #[test]
+    fn a_syscall_raises_through_cp0() {
+        let mut bus = Bus::<NullDevice>::new();
+        bus.load_phys(0, &0x0cu32.to_le_bytes()); // SYSCALL
+        let mut cpu = Cpu::new(0x8000_0000);
+        cpu.step(&mut bus);
+        // BEV=1 vector at 0xbfc0_0200; PC becomes that after the fault.
+        assert_eq!(cpu.pc, 0xbfc0_0200);
+        assert_eq!(cpu.cp0.epc(), 0x8000_0000);
+    }
+
+    #[test]
+    fn load_word_through_kseg0() {
+        let mut bus = Bus::<NullDevice>::new();
+        bus.load_phys(0, &(0x23u32 << 26 | 4 << 21 | 8 << 16).to_le_bytes()); // LW $t0, 0($a0)
+        bus.load_phys(0x100, &0xcafe_babeu32.to_le_bytes());
+        let mut cpu = Cpu::new(0x8000_0000);
+        cpu.gpr[4] = 0x8000_0100; // kseg0 -> phys 0x100
+        cpu.step(&mut bus);
+        assert_eq!(cpu.r(8), 0xcafe_babe);
+    }
+
+    #[test]
+    fn an_unknown_instruction_raises_reserved_instruction() {
+        let mut bus = Bus::<NullDevice>::new();
+        bus.load_phys(0, &0xfc00_0000u32.to_le_bytes());
+        let mut cpu = Cpu::new(0x8000_0000);
+        cpu.step(&mut bus);
+        assert_eq!(cpu.pc, 0xbfc0_0200);
+    }
+}
