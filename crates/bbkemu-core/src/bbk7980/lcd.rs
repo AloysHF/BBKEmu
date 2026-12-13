@@ -7,6 +7,7 @@
 //! external SRAM both come out the same.
 
 use crate::bbk7980::bus::{register, Memory7980};
+use crate::lcd::{Frame, Geometry};
 
 /// Panel width in pixels.
 pub const WIDTH: usize = 240;
@@ -15,30 +16,12 @@ pub const HEIGHT: usize = 120;
 /// Pixels on the panel.
 pub const PIXELS: usize = WIDTH * HEIGHT;
 
-/// One captured frame: the panel's grey levels, one byte per pixel, plus how
-/// many levels the current mode uses.
-pub struct Frame {
-    /// Pixels, row-major, values in `0..levels` (`0` is the darkest).
-    pub pixels: Vec<u8>,
-    /// Number of distinct levels the panel is driving.
-    pub levels: u8,
-}
-
-impl Frame {
-    /// Width in pixels.
-    pub const fn width(&self) -> usize {
-        WIDTH
-    }
-
-    /// Height in pixels.
-    pub const fn height(&self) -> usize {
-        HEIGHT
-    }
-
-    /// Whether anything at all is lit, used to tell a blank panel from a
-    /// drawn one.
-    pub fn is_blank(&self) -> bool {
-        self.pixels.iter().all(|&level| level == 0)
+/// Geometry of the panel as a model-neutral frame.
+pub fn geometry() -> Geometry {
+    Geometry {
+        width: WIDTH,
+        height: HEIGHT,
+        levels: 4,
     }
 }
 
@@ -77,7 +60,14 @@ pub fn capture(board: &mut Memory7980) -> Frame {
         }
     }
 
-    Frame { pixels, levels }
+    Frame::new(
+        Geometry {
+            width: WIDTH,
+            height: HEIGHT,
+            levels,
+        },
+        pixels,
+    )
 }
 
 #[cfg(test)]
@@ -96,7 +86,7 @@ mod tests {
         board.write(0x0100, 0b0001_1011);
 
         let frame = capture(&mut board);
-        assert_eq!(frame.levels, 4);
+        assert_eq!(frame.levels(), 4);
         assert_eq!(&frame.pixels[..4], &[0, 1, 2, 3]);
     }
 
@@ -111,7 +101,7 @@ mod tests {
         board.write(0x0100, 0b1000_0001);
 
         let frame = capture(&mut board);
-        assert_eq!(frame.levels, 2);
+        assert_eq!(frame.levels(), 2);
         assert_eq!(frame.pixels[0], 1);
         assert_eq!(&frame.pixels[1..7], &[0, 0, 0, 0, 0, 0]);
         assert_eq!(frame.pixels[7], 1);

@@ -152,9 +152,9 @@ impl Nand {
     fn locate(&mut self) {
         self.column = u32::from(self.address[0]) + self.area;
         self.row = self.row_now();
-        self.position =
-            ((self.row & (PAGES as u32 - 1)) as usize * PAGE_STRIDE + self.column as usize)
-                % IMAGE_SIZE;
+        self.position = ((self.row & (PAGES as u32 - 1)) as usize * PAGE_STRIDE
+            + self.column as usize)
+            % IMAGE_SIZE;
     }
 }
 

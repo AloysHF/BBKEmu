@@ -15,9 +15,11 @@ pub mod font_data;
 pub mod gam;
 pub mod input;
 pub mod lcd;
+pub mod machine;
 pub mod memory;
 pub mod model;
 pub mod save;
 
 pub use emulator::Emulator;
+pub use machine::Machine;
 pub use model::BbkModel;

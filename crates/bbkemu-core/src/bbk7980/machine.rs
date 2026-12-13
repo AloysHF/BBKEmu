@@ -1,11 +1,12 @@
 //! The BBK 7980 board: a 65C02, the bus from [`super::bus`], the NAND chip and
 //! the 240x120 panel.
 
-use mos6502::cpu::{CPU, WaitState};
+use mos6502::cpu::{WaitState, CPU};
 use mos6502::instruction::Mos65C02;
 
 use crate::bbk7980::bus::{Memory7980, CPU_HZ};
-use crate::bbk7980::lcd::{self, Frame};
+use crate::bbk7980::lcd;
+use crate::lcd::Frame;
 
 /// Cycles in one 60 Hz frame.
 pub const FRAME_CYCLES: u64 = (CPU_HZ / 60) as u64;
@@ -87,7 +88,9 @@ impl Bbk7980 {
     /// The opcode the program counter points at, read through the program
     /// window. Used by the tracing examples and by tests.
     pub fn opcode(&self) -> u8 {
-        self.cpu.memory.peek_code(self.cpu.registers.program_counter)
+        self.cpu
+            .memory
+            .peek_code(self.cpu.registers.program_counter)
     }
 
     /// Processor status bits.

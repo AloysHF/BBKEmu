@@ -20,9 +20,12 @@ pub mod machine;
 pub mod nand;
 
 pub use bus::{Memory7980, CPU_HZ};
-pub use lcd::{Frame, HEIGHT as LCD_HEIGHT, WIDTH as LCD_WIDTH};
+pub use lcd::{HEIGHT as LCD_HEIGHT, WIDTH as LCD_WIDTH};
 pub use machine::{Bbk7980, FRAME_CYCLES};
 pub use nand::Nand;
+
+/// The model-neutral frame a frontend renders.
+pub use crate::lcd::Frame;
 
 /// Contacts of the key matrix, numbered by the firmware's own table: row and
 /// column of the matrix are `position / 8` and `position % 8`.
@@ -158,6 +161,74 @@ pub fn matrix(position: u8) -> (usize, usize) {
     ((position / 8) as usize, (position % 8) as usize)
 }
 
+/// Matrix position of a semantic [`BbkKey`] on the stock 7980 keyboard, or
+/// `None` when the shell has no such key.
+pub fn position(key: crate::input::BbkKey) -> Option<u8> {
+    use crate::input::BbkKey;
+    use key::*;
+
+    Some(match key {
+        BbkKey::OnOff => POWER,
+        BbkKey::HomeMenu => MENU,
+        BbkKey::EcSw => SHIFT,
+        BbkKey::Ce => CAPS,
+        BbkKey::Dlg => FONT,
+        BbkKey::Spk => SPEAK,
+        BbkKey::Key1 => KEY_1,
+        BbkKey::Key2 => KEY_2,
+        BbkKey::Key3 => KEY_3,
+        BbkKey::Key4 => KEY_4,
+        BbkKey::Key5 => KEY_5,
+        BbkKey::Key6 => KEY_6,
+        BbkKey::Key7 => KEY_7,
+        BbkKey::Key8 => KEY_8,
+        BbkKey::Key9 => KEY_9,
+        BbkKey::Key0 => KEY_0,
+        BbkKey::Q => Q,
+        BbkKey::W => W,
+        BbkKey::E => E,
+        BbkKey::R => R,
+        BbkKey::T => T,
+        BbkKey::Y => Y,
+        BbkKey::U => U,
+        BbkKey::I => I,
+        BbkKey::O => O,
+        BbkKey::P => P,
+        BbkKey::A => A,
+        BbkKey::S => S,
+        BbkKey::D => D,
+        BbkKey::F => F,
+        BbkKey::G => G,
+        BbkKey::H => H,
+        BbkKey::J => J,
+        BbkKey::K => K,
+        BbkKey::L => L,
+        BbkKey::Input => METHOD,
+        BbkKey::Z => Z,
+        BbkKey::X => X,
+        BbkKey::C => C,
+        BbkKey::V => V,
+        BbkKey::B => B,
+        BbkKey::N => N,
+        BbkKey::M => M,
+        BbkKey::Zy => ZH_EN,
+        BbkKey::Help => HELP,
+        BbkKey::Del => DELETE,
+        BbkKey::Exit => ESC,
+        BbkKey::Enter => ENTER,
+        BbkKey::Up => UP,
+        BbkKey::Down => DOWN,
+        BbkKey::Left => LEFT,
+        BbkKey::Right => RIGHT,
+        BbkKey::Space => SPACE,
+        BbkKey::PgUp => PAGE_UP,
+        BbkKey::PgDn => PAGE_DOWN,
+        BbkKey::EcSj | BbkKey::Download | BbkKey::Search | BbkKey::Insert | BbkKey::Modify => {
+            return None;
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -169,6 +240,35 @@ mod tests {
         for position in 0..=63u8 {
             let (row, column) = matrix(position);
             assert!(row < 8 && column < 8);
+        }
+    }
+
+    /// Every semantic key the 7980 shell carries maps to a distinct contact.
+    #[test]
+    fn semantic_keys_map_one_to_one() {
+        use crate::input::BbkKey;
+        let mut seen = [false; 64];
+        for key in (0..=0x3Bu8).filter_map(BbkKey::from_code) {
+            let Some(position) = super::position(key) else {
+                continue;
+            };
+            assert!(position < 60, "{key:?} maps outside the wired contacts");
+            assert!(!seen[position as usize], "{key:?} reuses matrix {position}");
+            seen[position as usize] = true;
+        }
+        // Everything a gamepad frontend needs is reachable.
+        for key in [
+            BbkKey::Exit,
+            BbkKey::Enter,
+            BbkKey::Up,
+            BbkKey::Down,
+            BbkKey::Left,
+            BbkKey::Right,
+            BbkKey::Del,
+            BbkKey::Help,
+            BbkKey::HomeMenu,
+        ] {
+            assert!(super::position(key).is_some(), "{key:?} is unreachable");
         }
     }
 }

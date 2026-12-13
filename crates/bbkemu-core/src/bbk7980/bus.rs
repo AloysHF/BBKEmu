@@ -232,7 +232,8 @@ impl Memory7980 {
     /// the program window, even for `0xFFFx`.
     fn physical(&self, addr: u16, vector: bool) -> u32 {
         if (0x4000..0x8000).contains(&addr) || vector {
-            let bank = if self.irq_service && (self.io[register::INTERRUPT_BANK as usize] & 2) != 0 {
+            let bank = if self.irq_service && (self.io[register::INTERRUPT_BANK as usize] & 2) != 0
+            {
                 u16::from(self.io[register::IRR as usize])
             } else {
                 u16::from(self.io[register::PRR as usize])

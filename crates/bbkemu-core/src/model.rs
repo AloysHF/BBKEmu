@@ -16,6 +16,12 @@ pub struct BbkModel {
     pub bank_sys_d: u16,
     /// CPU entry point after OS init
     pub entry_point: u16,
+    /// Paint colours for the panel, lightest first: index 0 is the unpowered
+    /// paper of the reflective LCD and the last used entry is the ink. The
+    /// A-series drives two shades and leaves the rest unused; the 7980 drives
+    /// all four. Frontends share this table so the glass in the shell and the
+    /// LCD-only view are the same colour.
+    pub panel_shades: [u32; 4],
 }
 
 /// BBK A4980 model
@@ -26,6 +32,8 @@ pub const MODEL_4980: BbkModel = BbkModel {
     lcd_height: 96,
     bank_sys_d: 0x0EA8,
     entry_point: 0x350,
+    // Sampled from the unpowered glass in res/4980.png: ~#718677.
+    panel_shades: [0x0076_897A, 0x0010_1410, 0, 0],
 };
 
 /// BBK A4988 model
@@ -36,6 +44,23 @@ pub const MODEL_4988: BbkModel = BbkModel {
     lcd_height: 96,
     bank_sys_d: 0x0E88,
     entry_point: 0x350,
+    // Sampled from the unpowered glass in res/4988.png.
+    panel_shades: [0x0073_897C, 0x0014_1814, 0, 0],
+};
+
+/// BBK 7980 model. It is a different machine from the A-series: no
+/// `bank_sys_d`, a 240x120 four-shade panel and a reset vector instead of an
+/// entry point, so the board fields are left at zero and only the id, name and
+/// panel size are meaningful here.
+pub const MODEL_7980: BbkModel = BbkModel {
+    id: "7980",
+    name: "7980",
+    lcd_width: 240,
+    lcd_height: 120,
+    bank_sys_d: 0,
+    entry_point: 0,
+    // Four grey steps measured on the reference panel: paper, light, mid, ink.
+    panel_shades: [0x00D8_E4DC, 0x00A9_BCB2, 0x005E_766C, 0x0012_1613],
 };
 
 /// Look up a model by its stable id. Names are matched byte-for-byte; the
@@ -44,6 +69,7 @@ pub fn from_id(id: &str) -> Option<&'static BbkModel> {
     match id {
         "4980" => Some(&MODEL_4980),
         "4988" => Some(&MODEL_4988),
+        "7980" => Some(&MODEL_7980),
         _ => None,
     }
 }

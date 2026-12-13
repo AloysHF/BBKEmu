@@ -131,8 +131,7 @@ fn main() -> anyhow::Result<()> {
             .and_then(|v| v.parse().ok())
             .unwrap_or(200_000_000);
         let start = machine.cycles();
-        while machine.pc() != target && !machine.is_stopped() && machine.cycles() - start < limit
-        {
+        while machine.pc() != target && !machine.is_stopped() && machine.cycles() - start < limit {
             machine.step();
         }
         println!(
@@ -166,7 +165,7 @@ fn main() -> anyhow::Result<()> {
                 machine.a(),
                 machine.status(),
                 machine.irq_count(),
-                panel.levels,
+                panel.levels(),
                 lit,
                 machine.is_waiting()
             );
@@ -180,17 +179,19 @@ fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Write the panel as a PNG, one 8-bit grey step per panel level.
+/// Write the panel as a PNG. Shade `0` is the lightest (the paper of the
+/// reflective LCD) and `levels - 1` the darkest, so the grey step runs from
+/// white down to black.
 fn write_panel(machine: &mut bbkemu_core::bbk7980::Bbk7980, path: &str) -> anyhow::Result<()> {
     let panel = machine.capture();
     let scale = 3u32;
     let (width, height) = (panel.width() as u32, panel.height() as u32);
     let mut image = image::GrayImage::new(width * scale, height * scale);
-    let levels = u32::from(panel.levels).max(2);
+    let levels = u32::from(panel.levels()).max(2);
     for y in 0..height * scale {
         for x in 0..width * scale {
             let shade = panel.pixels[(y / scale) as usize * width as usize + (x / scale) as usize];
-            let value = (255 * u32::from(shade) / (levels - 1)) as u8;
+            let value = (255 * (levels - 1 - u32::from(shade)) / (levels - 1)) as u8;
             image.put_pixel(x, y, image::Luma([value]));
         }
     }
@@ -202,7 +203,10 @@ fn write_panel(machine: &mut bbkemu_core::bbk7980::Bbk7980, path: &str) -> anyho
 /// Parse an address written as `0x1234` or `1234`.
 fn parse_address(text: &str) -> anyhow::Result<u16> {
     let trimmed = text.trim();
-    let value = match trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X")) {
+    let value = match trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+    {
         Some(hex) => u16::from_str_radix(hex, 16)?,
         None => trimmed.parse()?,
     };
