@@ -6,6 +6,7 @@
 
 pub mod audio;
 pub mod bbk7980;
+pub mod bbk9588;
 pub mod cheat;
 pub mod cpu;
 pub mod debug;
