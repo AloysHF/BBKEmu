@@ -502,17 +502,22 @@ impl Soc {
     }
 
     /// Aggregate the enabled INTC sources into a single IRQ2 line value.
+    /// Whether any unmasked interrupt source is pending.
+    ///
+    /// `ICMR` is an interrupt *mask*: a set bit disables its source, and the
+    /// register resets to all ones. Delivering on `irq & mask` would invert
+    /// the whole controller, so the un-mask is the complement.
     pub fn intc_pending(&self) -> bool {
-        (self.irq & self.intc_mask) != 0
+        (self.irq & !self.intc_mask) != 0
     }
 
     fn intc_read(&self, offset: u32) -> u32 {
         match offset {
-            0x00 => self.irq,                  // ICSR: raw pending
-            0x04 => self.intc_mask,            // ICMR
-            0x08 => 0,                         // ICMSR: write-only
-            0x0c => 0,                         // ICMCR: write-only
-            0x10 => self.irq & self.intc_mask, // ICPR: masked pending
+            0x00 => self.irq,                   // ICSR: raw pending
+            0x04 => self.intc_mask,             // ICMR
+            0x08 => 0,                          // ICMSR: write-only
+            0x0c => 0,                          // ICMCR: write-only
+            0x10 => self.irq & !self.intc_mask, // ICPR: unmasked pending
             _ => 0,
         }
     }
@@ -949,13 +954,42 @@ mod tests {
         assert_eq!(soc.tcu_tfr & 0x01, 0x01, "wrap raises the full match flag");
     }
 
+    /// TCU0 raises its INTC line, and the line only reaches the CPU once the
+    /// mask register lets it through.
     #[test]
     fn tcu_reports_the_full_match_on_tcu0_only() {
         let mut soc = timer_period_100();
         soc.advance(64 * 100);
-        assert!(soc.intc_pending(), "TCU0 must be pending");
         assert_eq!(soc.irq & (1 << irq::TCU0), 1 << irq::TCU0);
         assert_eq!(soc.irq & (1 << irq::TCU1), 0);
+        assert!(
+            !soc.intc_pending(),
+            "ICMR resets to all ones, so nothing is delivered yet"
+        );
+
+        soc.write_at(INTC_BASE, 0x0c, 4, 1 << irq::TCU0);
+        assert!(soc.intc_pending(), "clearing the mask bit enables the line");
+        assert_eq!(
+            soc.read_at(INTC_BASE, 0x10, 4),
+            1 << irq::TCU0,
+            "ICPR reports the unmasked pending sources"
+        );
+    }
+
+    /// `ICMR` is a mask, not an enable: a set bit hides its source, and it
+    /// resets that way so a cold controller delivers nothing.
+    #[test]
+    fn intc_mask_bits_hide_their_source() {
+        let mut soc = Soc::new();
+        assert_eq!(soc.intc_mask, 0xffff_ffff);
+        soc.set_irq(irq::LCD, true);
+        assert!(!soc.intc_pending());
+
+        soc.write_at(INTC_BASE, 0x0c, 4, 1 << irq::LCD);
+        assert!(soc.intc_pending());
+
+        soc.write_at(INTC_BASE, 0x08, 4, 1 << irq::LCD);
+        assert!(!soc.intc_pending(), "masking again drops the line");
     }
 
     #[test]

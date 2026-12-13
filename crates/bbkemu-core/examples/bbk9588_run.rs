@@ -41,6 +41,11 @@ fn main() {
         machine.set_usb_power(false);
         eprintln!("USB power: not connected");
     }
+    if let Ok(name) = std::env::var("BBK9588_HOLD") {
+        let key = parse_key(&name).expect("BBK9588_HOLD key name");
+        machine.set_key(key, true);
+        eprintln!("holding {key:?} for the whole run");
+    }
     if skip > 0 {
         machine.run(skip);
         eprintln!("skipped {skip} instructions, pc {:#010x}", machine.cpu.pc);
@@ -351,33 +356,75 @@ fn main() {
             // a frontend would.
             machine.run(steps);
             let panel = machine.frame();
-            let scale = 2u32;
-            let (width, height) = (panel.width() as u32, panel.height() as u32);
-            let mut image = image::RgbImage::new(width * scale, height * scale);
-            for y in 0..height * scale {
-                for x in 0..width * scale {
-                    let pixel = u32::from(
-                        panel
-                            .rgb((x / scale) as usize, (y / scale) as usize)
-                            .unwrap_or(0),
-                    );
-                    let r = (((pixel >> 11) & 0x1f) * 255 / 31) as u8;
-                    let g = (((pixel >> 5) & 0x3f) * 255 / 63) as u8;
-                    let b = ((pixel & 0x1f) * 255 / 31) as u8;
-                    image.put_pixel(x, y, image::Rgb([r, g, b]));
-                }
-            }
-            image.save(&arg).expect("write frame PNG");
-            std::fs::write(format!("{arg}.raw"), &panel.pixels).expect("write raw frame");
+            write_frame(&panel, &arg);
             eprintln!(
                 "wrote {}x{} frame to {arg} after {} instructions (pc {:#010x}, {} frames, blank {})",
-                width,
-                height,
+                panel.width(),
+                panel.height(),
                 steps,
                 machine.cpu.pc,
                 machine.frame_count(),
                 panel.is_blank()
             );
+            return;
+        }
+        "tap" => {
+            // `arg` is "<key>:<hold>:<after>:<png>": tap one front-panel key
+            // and then capture the panel, so a shell response can be checked
+            // against the screen instead of inferred from the PC.
+            let mut parts = arg.split(':');
+            let key = parse_key(parts.next().unwrap_or("enter")).expect("key name");
+            let hold: u64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(400_000);
+            let after: u64 = parts
+                .next()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(20_000_000);
+            let out = parts.collect::<Vec<_>>().join(":");
+
+            eprintln!("tap {:?} at {:#010x}", key, machine.cpu.pc);
+            machine.set_key(key, true);
+            machine.run(hold);
+            machine.set_key(key, false);
+            machine.run(after);
+
+            let panel = machine.frame();
+            write_frame(&panel, &out);
+            eprintln!(
+                "released at {:#010x} after {after} more instructions; frame {} ({})",
+                machine.cpu.pc,
+                machine.frame_count(),
+                out
+            );
+            return;
+        }
+        "firstlow" => {
+            // Report the first time the PC drops below `arg` (hex), with the
+            // handful of instructions that led there. A firmware that jumps
+            // into its own trampolines is easiest to catch this way.
+            let threshold = parse_u32(&arg);
+            let mut recent: Vec<u32> = Vec::with_capacity(16);
+            for _ in 0..steps {
+                let pc = machine.cpu.pc;
+                if pc < threshold {
+                    println!("pc {pc:#010x} at step {}", machine.steps);
+                    for entry in &recent {
+                        println!("  before {entry:#010x}");
+                    }
+                    println!(
+                        "epc {:#010x} status {:#010x} cause {:#010x}",
+                        machine.cpu.cp0.epc(),
+                        machine.cpu.cp0.status(),
+                        machine.cpu.cp0.cause()
+                    );
+                    return;
+                }
+                recent.push(pc);
+                if recent.len() > 12 {
+                    recent.remove(0);
+                }
+                machine.step();
+            }
+            println!("pc never dropped below {threshold:#010x}");
             return;
         }
         "hot" => {
@@ -469,6 +516,41 @@ fn main() {
                 sample.value
             );
         }
+    }
+}
+
+/// Write a panel capture as a PNG, twice up so the glyphs stay readable.
+fn write_frame(panel: &bbkemu_core::lcd::Frame, path: &str) {
+    let scale = 2u32;
+    let (width, height) = (panel.width() as u32, panel.height() as u32);
+    let mut image = image::RgbImage::new(width * scale, height * scale);
+    for y in 0..height * scale {
+        for x in 0..width * scale {
+            let pixel = u32::from(
+                panel
+                    .rgb((x / scale) as usize, (y / scale) as usize)
+                    .unwrap_or(0),
+            );
+            let r = (((pixel >> 11) & 0x1f) * 255 / 31) as u8;
+            let g = (((pixel >> 5) & 0x3f) * 255 / 63) as u8;
+            let b = ((pixel & 0x1f) * 255 / 31) as u8;
+            image.put_pixel(x, y, image::Rgb([r, g, b]));
+        }
+    }
+    image.save(path).expect("write frame PNG");
+}
+
+/// Resolve a front-panel key from its name, for the `tap` probe.
+fn parse_key(name: &str) -> Option<Key> {
+    match name.to_ascii_lowercase().as_str() {
+        "power" => Some(Key::Power),
+        "left" => Some(Key::Left),
+        "right" => Some(Key::Right),
+        "back" => Some(Key::Back),
+        "enter" => Some(Key::Enter),
+        "center" => Some(Key::Center),
+        "up" => Some(Key::Up),
+        _ => None,
     }
 }
 

@@ -66,8 +66,10 @@ pub const CONFIG1_JZ4740: u32 =
 pub const CONFIG7_WII: u32 = 1 << 31;
 
 /// Where an exception vector begins for `BEV=1` (bootstrap) or `BEV=0`.
+///
+/// The base is the general vector; interrupts live one page into it.
 pub const VECTOR_BASE_BEV1: u32 = 0xbfc0_0200;
-pub const VECTOR_BASE_BEV0: u32 = 0x8000_0180;
+pub const VECTOR_BASE_BEV0: u32 = 0x8000_0000;
 
 #[derive(Clone, Debug)]
 pub struct Cp0 {
@@ -238,7 +240,10 @@ impl Cp0 {
             | if bd { 1 << 31 } else { 0 };
         self.regs[reg::CAUSE as usize] = cause;
         self.regs[reg::EPC as usize] = if bd { epc.wrapping_sub(4) } else { epc };
-        let status = self.status() & !3; // KERNEL mode, disable IRQs (EXL set via bit 1)
+        // The C200's interrupt stub saves Status as it finds it, restores it
+        // verbatim and returns with ERET, so IE has to survive the exception:
+        // EXL alone keeps the core from nesting until that ERET runs.
+        let status = self.status();
         self.regs[reg::STATUS as usize] = status | (1 << 1);
         self.waiting = false;
         self.exception_vector(exc_code)
@@ -266,6 +271,8 @@ mod tests {
         assert!(!cp0.interrupt_pending());
     }
 
+    /// A normal-vector interrupt lands at 0x8000_0180, one page into the
+    /// general exception vector, not at 0x8000_0300.
     #[test]
     fn an_enabled_pending_interrupt_raises() {
         let mut cp0 = Cp0::new();
@@ -274,8 +281,17 @@ mod tests {
         cp0.set_irq(10);
         assert!(cp0.interrupt_pending());
         let vector = cp0.raise(exc::INT, 0x8000_0100, false);
-        assert_eq!(vector, VECTOR_BASE_BEV0 + 0x180);
+        assert_eq!(vector, 0x8000_0180);
         assert_eq!(cp0.epc(), 0x8000_0100);
+    }
+
+    /// A non-interrupt exception takes the base vector itself, so a syscall
+    /// from the same status must not land in the interrupt page.
+    #[test]
+    fn a_general_exception_uses_the_base_vector() {
+        let mut cp0 = Cp0::new();
+        cp0.write(reg::STATUS, 1 | IP2);
+        assert_eq!(cp0.raise(exc::SYSCALL, 0x8000_0100, false), 0x8000_0000);
     }
 
     #[test]
