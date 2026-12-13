@@ -346,6 +346,40 @@ fn main() {
             );
             return;
         }
+        "frame" => {
+            // `arg` is the PNG path; run first, then capture the panel the way
+            // a frontend would.
+            machine.run(steps);
+            let panel = machine.frame();
+            let scale = 2u32;
+            let (width, height) = (panel.width() as u32, panel.height() as u32);
+            let mut image = image::RgbImage::new(width * scale, height * scale);
+            for y in 0..height * scale {
+                for x in 0..width * scale {
+                    let pixel = u32::from(
+                        panel
+                            .rgb((x / scale) as usize, (y / scale) as usize)
+                            .unwrap_or(0),
+                    );
+                    let r = (((pixel >> 11) & 0x1f) * 255 / 31) as u8;
+                    let g = (((pixel >> 5) & 0x3f) * 255 / 63) as u8;
+                    let b = ((pixel & 0x1f) * 255 / 31) as u8;
+                    image.put_pixel(x, y, image::Rgb([r, g, b]));
+                }
+            }
+            image.save(&arg).expect("write frame PNG");
+            std::fs::write(format!("{arg}.raw"), &panel.pixels).expect("write raw frame");
+            eprintln!(
+                "wrote {}x{} frame to {arg} after {} instructions (pc {:#010x}, {} frames, blank {})",
+                width,
+                height,
+                steps,
+                machine.cpu.pc,
+                machine.frame_count(),
+                panel.is_blank()
+            );
+            return;
+        }
         "hot" => {
             let mut counts: BTreeMap<u32, u64> = BTreeMap::new();
             for _ in 0..steps {

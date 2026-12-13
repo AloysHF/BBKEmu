@@ -302,6 +302,25 @@ impl Lcd {
     }
 }
 
+/// How a panel encodes one pixel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PixelFormat {
+    /// Indexed shades: one byte per pixel, each value in `0..levels`.
+    Shade,
+    /// Direct colour: one little-endian RGB565 word per pixel.
+    Rgb565,
+}
+
+impl PixelFormat {
+    /// Bytes one pixel occupies in a frame buffer.
+    pub const fn bytes(self) -> usize {
+        match self {
+            Self::Shade => 1,
+            Self::Rgb565 => 2,
+        }
+    }
+}
+
 /// The size and shading of a panel, independent of the machine driving it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Geometry {
@@ -310,17 +329,35 @@ pub struct Geometry {
     /// Panel height in pixels.
     pub height: usize,
     /// Distinct shades per pixel: 2 for the monochrome A-series, 4 for the
-    /// 7980's two-bit grey panel.
+    /// 7980's two-bit grey panel. Unused by direct-colour panels.
     pub levels: u8,
+    /// How a pixel is encoded.
+    pub format: PixelFormat,
 }
 
 impl Geometry {
     /// A monochrome panel of the given size.
     pub const fn monochrome(width: usize, height: usize) -> Self {
+        Self::shades(width, height, 2)
+    }
+
+    /// An indexed panel with the given number of shades.
+    pub const fn shades(width: usize, height: usize, levels: u8) -> Self {
         Self {
             width,
             height,
-            levels: 2,
+            levels,
+            format: PixelFormat::Shade,
+        }
+    }
+
+    /// A direct-colour RGB565 panel.
+    pub const fn rgb565(width: usize, height: usize) -> Self {
+        Self {
+            width,
+            height,
+            levels: 0,
+            format: PixelFormat::Rgb565,
         }
     }
 
@@ -328,18 +365,34 @@ impl Geometry {
     pub const fn pixels(self) -> usize {
         self.width * self.height
     }
+
+    /// Bytes one whole frame occupies.
+    pub const fn bytes(self) -> usize {
+        self.pixels() * self.format.bytes()
+    }
+
+    /// Whether the panel carries colour instead of indexed shades.
+    pub const fn is_color(self) -> bool {
+        matches!(self.format, PixelFormat::Rgb565)
+    }
 }
 
 /// One decoded panel frame.
 ///
-/// Pixels are row-major, one byte per pixel, and each value is in `0..levels`.
-/// Shade `0` is the lightest (the paper of a reflective LCD) and
-/// `levels - 1` the darkest (the ink). The A-series maps its unlit pixels to
-/// `0` and its lit pixels to `1`; the 7980's two-bit framebuffer already
-/// stores `0` for a cleared pixel, so a blank panel is all zeroes.
+/// For indexed panels the pixels are row-major, one byte per pixel, and each
+/// value is in `0..levels`. Shade `0` is the lightest (the paper of a
+/// reflective LCD) and `levels - 1` the darkest (the ink). The A-series maps
+/// its unlit pixels to `0` and its lit pixels to `1`; the 7980's two-bit
+/// framebuffer already stores `0` for a cleared pixel, so a blank panel is all
+/// zeroes.
+///
+/// For direct-colour panels the buffer holds two bytes per pixel, little-endian
+/// RGB565, and [`Frame::rgb`] is the accessor. Either way the row order is the
+/// one the user sees, never the scan order of the glass: a model whose panel is
+/// mounted rotated normalises that during capture.
 pub struct Frame {
     geometry: Geometry,
-    /// Pixels, row-major.
+    /// Pixels, row-major, in the panel's own encoding.
     pub pixels: Vec<u8>,
 }
 
@@ -350,10 +403,10 @@ impl Frame {
         Self { geometry, pixels }
     }
 
-    /// A blank (all-light) frame of the given geometry.
+    /// A blank frame of the given geometry: the lightest shade, or black.
     pub fn blank(geometry: Geometry) -> Self {
         Self {
-            pixels: vec![0; geometry.pixels()],
+            pixels: vec![0; geometry.bytes()],
             geometry,
         }
     }
@@ -378,7 +431,7 @@ impl Frame {
         self.geometry.height
     }
 
-    /// Number of distinct shades per pixel.
+    /// Number of distinct shades per pixel; zero for a direct-colour panel.
     pub fn levels(&self) -> u8 {
         self.geometry.levels
     }
@@ -388,16 +441,30 @@ impl Frame {
         self.geometry
     }
 
-    /// Shade at a pixel; out-of-range points read as the lightest shade.
+    /// Shade at a pixel; out-of-range points, and every point of a
+    /// direct-colour frame, read as the lightest shade.
     pub fn shade(&self, x: usize, y: usize) -> u8 {
-        if x < self.geometry.width && y < self.geometry.height {
-            self.pixels[y * self.geometry.width + x]
-        } else {
-            0
+        if self.geometry.is_color() || x >= self.geometry.width || y >= self.geometry.height {
+            return 0;
         }
+        self.pixels[y * self.geometry.width + x]
     }
 
-    /// Whether nothing at all is drawn: every pixel is at the lightest shade.
+    /// RGB565 colour at a pixel; `None` for an indexed frame or an
+    /// out-of-range point.
+    pub fn rgb(&self, x: usize, y: usize) -> Option<u16> {
+        if !self.geometry.is_color() || x >= self.geometry.width || y >= self.geometry.height {
+            return None;
+        }
+        let offset = (y * self.geometry.width + x) * 2;
+        Some(u16::from_le_bytes([
+            self.pixels[offset],
+            self.pixels[offset + 1],
+        ]))
+    }
+
+    /// Whether nothing at all is drawn: every pixel is at the lightest shade,
+    /// or every colour is black.
     pub fn is_blank(&self) -> bool {
         self.pixels.iter().all(|&level| level == 0)
     }
@@ -481,5 +548,34 @@ mod tests {
         assert!(frame.is_blank());
         assert_eq!(frame.shade(0, 0), 0);
         assert_eq!(frame.shade(3, 1), 0);
+    }
+
+    /// A direct-colour panel stores two bytes per pixel and reads them back as
+    /// RGB565 words; the indexed shade accessor has no meaning there.
+    #[test]
+    fn a_direct_colour_frame_stores_rgb565_words() {
+        let geometry = Geometry::rgb565(2, 2);
+        assert_eq!(geometry.format, PixelFormat::Rgb565);
+        assert_eq!(geometry.bytes(), 8);
+
+        let mut frame = Frame::blank(geometry);
+        assert!(frame.is_blank());
+        frame.pixels = vec![0x21, 0xf8, 0x00, 0x00, 0xff, 0xff, 0x00, 0x08];
+
+        assert_eq!(frame.rgb(0, 0), Some(0xf821));
+        assert_eq!(frame.rgb(1, 0), Some(0x0000));
+        assert_eq!(frame.rgb(0, 1), Some(0xffff));
+        assert_eq!(frame.rgb(1, 1), Some(0x0800));
+        assert_eq!(frame.rgb(2, 0), None);
+        assert_eq!(frame.shade(0, 0), 0);
+        assert!(!frame.is_blank());
+    }
+
+    /// An indexed frame has no colour to report, so every point reads `None`.
+    #[test]
+    fn an_indexed_frame_reports_no_colour() {
+        let frame = Frame::from_mono(&[true, false], 2, 1);
+        assert!(!frame.geometry().is_color());
+        assert_eq!(frame.rgb(0, 0), None);
     }
 }

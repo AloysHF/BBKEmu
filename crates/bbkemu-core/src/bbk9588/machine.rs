@@ -16,6 +16,7 @@ use super::dmac::{self, DmaJob};
 use super::lcd;
 use super::nand::{Nand, NAND_PAGE, NAND_PAGES_PER_BLOCK};
 use super::soc::{self, Key, Soc, SocHandle, SocWindow};
+use crate::lcd::Frame;
 
 /// Reset PC used by the 9588 boot ROM: the first instruction of the first-stage
 /// loader lives at offset 4 (offset 0 is the loader header).
@@ -213,6 +214,35 @@ impl Machine {
         }
     }
 
+    /// Capture the panel as a model-neutral frame.
+    ///
+    /// The controller scans the RGB565 buffer straight out of SDRAM, and the
+    /// panel is mounted rotated in the shell: scan line zero is the bottom of
+    /// what the user sees. The capture undoes that so every frontend can draw
+    /// the frame top-down without knowing about the mounting.
+    pub fn frame(&self) -> Frame {
+        let lcd = &self.soc.borrow().lcd;
+        let Some(base) = lcd.frame_address() else {
+            return Frame::blank(lcd::geometry());
+        };
+        let mut frame = Frame::blank(lcd::geometry());
+        for y in 0..lcd::HEIGHT {
+            for x in 0..lcd::WIDTH {
+                let source = base.wrapping_add(y * lcd::STRIDE).wrapping_add(x * 2);
+                let index = (lcd::HEIGHT - 1 - y) * lcd::WIDTH + (lcd::WIDTH - 1 - x);
+                let offset = index as usize * 2;
+                frame.pixels[offset] = self.read_phys_byte(source);
+                frame.pixels[offset + 1] = self.read_phys_byte(source + 1);
+            }
+        }
+        frame
+    }
+
+    /// Frames the controller has completed since reset.
+    pub fn frame_count(&self) -> u64 {
+        self.soc.borrow().lcd.frames
+    }
+
     /// Drive a front-panel key. The firmware polls the GPIO pins directly, so
     /// input does not need an interrupt path.
     pub fn set_key(&mut self, key: Key, down: bool) {
@@ -258,5 +288,40 @@ mod tests {
         let machine = Machine::new(image).expect("machine");
         assert_eq!(machine.cpu.pc, RESET_PC);
         assert_eq!(machine.loader_size, 4096);
+    }
+
+    /// The panel is mounted rotated, so the first word of the scan buffer is
+    /// the bottom-right pixel of the frame a frontend draws.
+    #[test]
+    fn the_panel_reads_back_rotated_from_the_scan_buffer() {
+        let image = boot::tests::synthetic_image();
+        let mut machine = Machine::new(image).expect("machine");
+        let base = 0x1f8_0000u32;
+        {
+            let mut soc = machine.soc.borrow_mut();
+            soc.lcd.framebuffer = base;
+            soc.lcd.framebuffer_valid = true;
+        }
+        machine.write_phys_byte(base, 0x34);
+        machine.write_phys_byte(base + 1, 0x12);
+
+        let frame = machine.frame();
+        assert_eq!(frame.width(), lcd::WIDTH as usize);
+        assert_eq!(frame.height(), lcd::HEIGHT as usize);
+        assert_eq!(
+            frame.rgb(lcd::WIDTH as usize - 1, lcd::HEIGHT as usize - 1),
+            Some(0x1234)
+        );
+        assert_eq!(frame.rgb(0, 0), Some(0));
+    }
+
+    /// Before the controller has scanned anything there is no frame to show,
+    /// and the capture has to stay blank rather than read address zero.
+    #[test]
+    fn an_idle_controller_captures_a_blank_panel() {
+        let image = boot::tests::synthetic_image();
+        let machine = Machine::new(image).expect("machine");
+        assert!(machine.frame().is_blank());
+        assert_eq!(machine.frame_count(), 0);
     }
 }

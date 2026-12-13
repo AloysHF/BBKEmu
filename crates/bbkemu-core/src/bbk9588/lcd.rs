@@ -10,6 +10,8 @@
 //! reach, so a frame boundary parks a fetch request that the machine resolves
 //! and hands back through [`Lcd::complete_descriptor`].
 
+use crate::lcd::Geometry;
+
 /// Register offsets.
 pub mod reg {
     pub const CFG: u32 = 0x00;
@@ -86,6 +88,11 @@ pub const FRAME_BYTES: u32 = STRIDE * HEIGHT;
 
 /// Looks like the C200 wants a frame roughly every 60 Hz of emulated time.
 pub const FRAME_CYCLES: u64 = 1_400_000;
+
+/// Geometry of the panel as a model-neutral frame.
+pub fn geometry() -> Geometry {
+    Geometry::rgb565(WIDTH as usize, HEIGHT as usize)
+}
 
 const REG_COUNT: usize = 0x1000 / 4;
 
