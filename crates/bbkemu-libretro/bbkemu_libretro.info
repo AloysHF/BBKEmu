@@ -1,5 +1,5 @@
 # Software Information
-display_name = "BBKEmu (BBK Electronic Dictionary)"
+display_name = "BBK - Electronic Dictionary (BBKEmu)"
 authors = "AloysHF"
 supported_extensions = "gam"
 corename = "BBKEmu"
@@ -9,7 +9,7 @@ permissions = ""
 display_version = "0.1.0"
 
 # Hardware Information
-manufacturer = "BBK Electronics"
+manufacturer = "BBK Educational Electronics"
 systemname = "BBK Electronic Dictionary"
 systemid = "bbk"
 
