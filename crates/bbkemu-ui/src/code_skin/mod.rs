@@ -13,6 +13,7 @@ use super::{KeyRegion, Rect};
 
 mod bbk4980;
 mod bbk4988;
+mod bbk7980;
 mod font;
 
 /// Letter, suffix and superscript sizes shared by the key caps of both models.
@@ -662,8 +663,24 @@ pub(super) fn add_key(
     width: i32,
     height: i32,
 ) {
+    add_key_code(keys, key, key as u8, center_x, center_y, width, height);
+}
+
+/// Register a clickable key by its device code. The A-series uses the `BbkKey`
+/// discriminant; the 7980 passes the matrix position in `code` and a harmless
+/// placeholder `key`.
+pub(super) fn add_key_code(
+    keys: &mut Vec<KeyRegion>,
+    key: BbkKey,
+    code: u8,
+    center_x: i32,
+    center_y: i32,
+    width: i32,
+    height: i32,
+) {
     keys.push(KeyRegion {
         key,
+        code,
         rect: Rect::centered(
             center_x.max(0) as usize,
             center_y.max(0) as usize,
@@ -763,6 +780,8 @@ pub(super) fn superscript_label(
 pub(super) fn draw(model: &BbkModel, canvas: &mut Canvas, screen: Rect) -> Vec<KeyRegion> {
     if model.id == bbk4988::MODEL_ID {
         bbk4988::draw(canvas, screen)
+    } else if model.id == bbk7980::MODEL_ID {
+        bbk7980::draw(canvas, screen)
     } else {
         bbk4980::draw(canvas, screen)
     }
