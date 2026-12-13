@@ -5,7 +5,7 @@
 //! and TLB, raises real exceptions, and implements the coprocessor-0
 //! instructions the loader, U-Boot and C200 rely on to bring up paging.
 
-use super::bus::{Bus, Device, Translate};
+use super::bus::{Bus, Translate};
 use super::cp0::{exc, reg as c0, Cp0};
 use super::tlb::Tlb;
 
@@ -36,6 +36,8 @@ pub struct Cpu {
     pub halted: bool,
     /// Retired instructions, for diagnostics.
     pub instructions: u64,
+    /// Exceptions taken so far: (faulting PC, Cause.ExcCode).
+    pub faults: Vec<(u32, u32)>,
 }
 
 impl Default for Cpu {
@@ -58,6 +60,7 @@ impl Cpu {
             in_delay_slot: false,
             halted: false,
             instructions: 0,
+            faults: Vec::new(),
         }
     }
 
@@ -78,7 +81,7 @@ impl Cpu {
     }
 
     /// Execute one instruction.
-    pub fn step<D: Device>(&mut self, bus: &mut Bus<D>) {
+    pub fn step(&mut self, bus: &mut Bus) {
         if self.halted {
             return;
         }
@@ -105,7 +108,7 @@ impl Cpu {
                     Translate::Adel | Translate::Tlbl => exc::TLBL,
                     _ => exc::ADEL,
                 };
-                self.take_fault(Fault { code, badvaddr: pc }, pc, bus);
+                self.take_fault(Fault { code, badvaddr: pc }, pc);
                 return;
             }
         };
@@ -127,12 +130,15 @@ impl Cpu {
         self.pc = next_pc;
 
         if let Some(fault) = fault {
-            self.take_fault(fault, pc, bus);
+            self.take_fault(fault, pc);
         }
     }
 
     /// Raise an exception through CP0, redirecting the PC to its vector.
-    fn take_fault<D: Device>(&mut self, fault: Fault, epc: u32, _bus: &mut Bus<D>) {
+    fn take_fault(&mut self, fault: Fault, epc: u32) {
+        if self.faults.len() < 4096 {
+            self.faults.push((epc, fault.code));
+        }
         if fault.badvaddr != 0 || fault.code == exc::ADEL || fault.code == exc::ADES {
             self.cp0.write(c0::BADVADDR, fault.badvaddr);
         }
@@ -143,10 +149,14 @@ impl Cpu {
     }
 
     /// Branch with a 16-bit signed offset relative to the instruction after
-    /// the branch (already reflected in `self.pc`).
+    /// the branch. `self.pc` still points at the branch while `execute` runs,
+    /// so the base is `pc + 4`.
     fn branch(&mut self, offset: i32) {
         self.branch_pending = true;
-        self.branch_target = self.pc.wrapping_add((offset << 2) as u32);
+        self.branch_target = self
+            .pc
+            .wrapping_add(4)
+            .wrapping_add(((offset as i64) << 2) as u32);
     }
 
     /// Jump to an absolute target with a delay slot.
@@ -157,13 +167,7 @@ impl Cpu {
 
     /// Translate and validate a data access, returning its physical address
     /// or a fault.
-    fn data_addr<D: Device>(
-        &self,
-        bus: &Bus<D>,
-        vaddr: u32,
-        size: u32,
-        store: bool,
-    ) -> Result<u32, Fault> {
+    fn data_addr(&self, bus: &Bus, vaddr: u32, size: u32, store: bool) -> Result<u32, Fault> {
         if vaddr & (size - 1) != 0 {
             return Err(Fault {
                 code: if store { exc::ADES } else { exc::ADEL },
@@ -191,9 +195,9 @@ impl Cpu {
         }
     }
 
-    fn load<D: Device>(
+    fn load(
         &mut self,
-        bus: &mut Bus<D>,
+        bus: &mut Bus,
         vaddr: u32,
         size: u32,
         signed: bool,
@@ -214,13 +218,7 @@ impl Cpu {
         Ok(())
     }
 
-    fn store<D: Device>(
-        &mut self,
-        bus: &mut Bus<D>,
-        vaddr: u32,
-        size: u32,
-        rt: usize,
-    ) -> Result<(), Fault> {
+    fn store(&mut self, bus: &mut Bus, vaddr: u32, size: u32, rt: usize) -> Result<(), Fault> {
         let phys = self.data_addr(bus, vaddr, size, true)?;
         let value = self.r(rt);
         bus.write_phys(phys, size, value);
@@ -229,7 +227,7 @@ impl Cpu {
 
     /// Decode and execute one instruction. Returns a fault to be taken after
     /// the delay slot and PC update.
-    fn execute<D: Device>(&mut self, instr: u32, bus: &mut Bus<D>, pc: u32) -> Option<Fault> {
+    fn execute(&mut self, instr: u32, bus: &mut Bus, pc: u32) -> Option<Fault> {
         if instr == 0 {
             return None; // SLL $zero, $zero, 0 == NOP
         }
@@ -644,9 +642,9 @@ impl Cpu {
         }
     }
 
-    fn load_unaligned<D: Device>(
+    fn load_unaligned(
         &mut self,
-        bus: &mut Bus<D>,
+        bus: &mut Bus,
         vaddr: u32,
         rt: usize,
         right: bool,
@@ -678,9 +676,9 @@ impl Cpu {
         None
     }
 
-    fn store_unaligned<D: Device>(
+    fn store_unaligned(
         &mut self,
-        bus: &mut Bus<D>,
+        bus: &mut Bus,
         vaddr: u32,
         rt: usize,
         right: bool,
@@ -717,16 +715,8 @@ impl Cpu {
 mod tests {
     use super::*;
 
-    struct NullDevice;
-    impl Device for NullDevice {
-        fn read(&mut self, _: u32, _: u32) -> u32 {
-            0
-        }
-        fn write(&mut self, _: u32, _: u32, _: u32) {}
-    }
-
     fn cpu_with_code(code: &[u32]) -> Cpu {
-        let mut bus = Bus::<NullDevice>::new();
+        let mut bus = Bus::new();
         for (i, &word) in code.iter().enumerate() {
             bus.load_phys((i * 4) as u32, &word.to_le_bytes());
         }
@@ -743,7 +733,7 @@ mod tests {
 
     #[test]
     fn addiu_and_nop_advance_pc() {
-        let mut bus = Bus::<NullDevice>::new();
+        let mut bus = Bus::new();
         bus.load_phys(0, &(0x09u32 << 26 | 8 << 16 | 0x1234).to_le_bytes());
         bus.load_phys(4, &0u32.to_le_bytes());
         let mut cpu = Cpu::new(0x8000_0000);
@@ -756,7 +746,7 @@ mod tests {
 
     #[test]
     fn jal_sets_ra_and_honours_delay_slot() {
-        let mut bus = Bus::<NullDevice>::new();
+        let mut bus = Bus::new();
         bus.load_phys(0, &(0x03u32 << 26 | 0x04).to_le_bytes()); // JAL 0x10
         bus.load_phys(4, &0u32.to_le_bytes()); // delay slot
         let mut cpu = Cpu::new(0x8000_0000);
@@ -767,8 +757,20 @@ mod tests {
     }
 
     #[test]
+    fn branch_targets_are_relative_to_the_delay_slot() {
+        let mut bus = Bus::new();
+        // BEQ $zero, $zero, +3: target is 0x10, not 0x0c.
+        bus.load_phys(0, &(0x04u32 << 26 | 3).to_le_bytes());
+        let mut cpu = Cpu::new(0x8000_0000);
+        cpu.step(&mut bus);
+        assert_eq!(cpu.pc, 0x8000_0004, "delay slot executes next");
+        cpu.step(&mut bus);
+        assert_eq!(cpu.pc, 0x8000_0010, "branch target skips three words");
+    }
+
+    #[test]
     fn a_syscall_raises_through_cp0() {
-        let mut bus = Bus::<NullDevice>::new();
+        let mut bus = Bus::new();
         bus.load_phys(0, &0x0cu32.to_le_bytes()); // SYSCALL
         let mut cpu = Cpu::new(0x8000_0000);
         cpu.step(&mut bus);
@@ -779,7 +781,7 @@ mod tests {
 
     #[test]
     fn load_word_through_kseg0() {
-        let mut bus = Bus::<NullDevice>::new();
+        let mut bus = Bus::new();
         bus.load_phys(0, &(0x23u32 << 26 | 4 << 21 | 8 << 16).to_le_bytes()); // LW $t0, 0($a0)
         bus.load_phys(0x100, &0xcafe_babeu32.to_le_bytes());
         let mut cpu = Cpu::new(0x8000_0000);
@@ -790,7 +792,7 @@ mod tests {
 
     #[test]
     fn an_unknown_instruction_raises_reserved_instruction() {
-        let mut bus = Bus::<NullDevice>::new();
+        let mut bus = Bus::new();
         bus.load_phys(0, &0xfc00_0000u32.to_le_bytes());
         let mut cpu = Cpu::new(0x8000_0000);
         cpu.step(&mut bus);

@@ -138,6 +138,16 @@ impl Cp0 {
         }
     }
 
+    /// Advance the CP0 Count register by one CPU cycle and latch the timer
+    /// interrupt (IP7) on a compare match.
+    pub fn tick(&mut self) {
+        let count = self.read(reg::COUNT).wrapping_add(1);
+        self.write(reg::COUNT, count);
+        if count == self.read(reg::COMPARE) {
+            self.set_irq(15);
+        }
+    }
+
     /// Advance the Random register by one step, as the hardware does on each
     /// TLB write. Kept between `wired` and 31.
     pub fn step_random(&mut self) {

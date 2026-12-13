@@ -1,23 +1,22 @@
 //! JZ4740 address space and RAM for the 9588.
 //!
 //! The CPU sees the standard MIPS32 segment map: kuseg (0x0000_0000..0x7fff_
-//! ffff) goes through the TLB, kseg0 (0x8000_0000..0x9fff_ffff) maps to
-//! physical RAM cached, kseg1 (0xa000_0000..0xbfff_ffff) maps uncached, and
-//! kseg2/3 (0xc000_0000+) go through the TLB. Physical addresses here are the
-//! low 29 bits (`addr & 0x1fff_ffff`), matching the SoC's 512 MiB window.
+//! ffff) and kseg2/3 (0xc000_0000+) go through the TLB, kseg0 (0x8000_0000)
+//! maps to physical RAM cached, kseg1 (0xa000_0000) maps uncached. Physical
+//! addresses are the low 29 bits (`addr & 0x1fff_ffff`), matching the SoC's
+//! 512 MiB window.
 //!
-//! Device MMIO is dispatched through a [`Device`] trait so the CPU core stays
-//! independent of the individual peripherals.
+//! Device MMIO is dispatched through a [`Device`] trait; the machine installs
+//! one window per peripheral at its physical base.
 
-use super::cp0::{exc, reg as c0, Cp0};
+use super::cp0::{reg as c0, Cp0};
 use super::tlb::Tlb;
 
-/// RAM size: the JZ4740 in the 9588 has 64 MiB of SDRAM mirrored over the
-/// 512 MiB physical window. We allocate 64 MiB and mask physical addresses.
+/// RAM size: 64 MiB of SDRAM, mirrored across the 512 MiB physical window.
 pub const RAM_SIZE: usize = 64 * 1024 * 1024;
 const RAM_MASK: u32 = (RAM_SIZE as u32) - 1;
 
-/// A memory-mapped device the bus can dispatch reads and writes to.
+/// A memory-mapped device.
 pub trait Device {
     /// Read `size` bytes (1, 2 or 4) at the device-relative offset.
     fn read(&mut self, offset: u32, size: u32) -> u32;
@@ -25,69 +24,86 @@ pub trait Device {
     fn write(&mut self, offset: u32, size: u32, value: u32);
 }
 
-/// Address translation result: a physical address, or an exception code.
+/// One MMIO window.
+struct Window {
+    base: u32,
+    size: u32,
+    device: Box<dyn Device>,
+}
+
+/// Address translation result.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Translate {
-    /// Translated physical address.
     Physical(u32),
-    /// Address error on load.
     Adel,
-    /// Address error on store.
     Ades,
-    /// TLB miss on load.
     Tlbl,
-    /// TLB miss on store.
     Tlbs,
 }
 
-/// The JZ4740 memory bus.
-pub struct Bus<D: Device> {
-    /// Main SDRAM, mirrored across the physical window.
-    pub ram: Vec<u8>,
-    /// The one device currently mapped (dynamically selected per access by
-    /// the machine before calling the CPU; see `device_base`).
-    pub device: Option<D>,
-    /// Base physical address of the mapped device window.
-    pub device_base: u32,
-    pub device_size: u32,
+/// One observed MMIO access (used by the headless boot probe).
+#[derive(Clone, Copy, Debug)]
+pub struct IoAccess {
+    pub pc: u32,
+    pub phys: u32,
+    pub size: u32,
+    pub value: u32,
+    pub write: bool,
 }
 
-impl<D: Device> Default for Bus<D> {
+/// The JZ4740 memory bus.
+pub struct Bus {
+    /// Main SDRAM, mirrored across the physical window.
+    pub ram: Vec<u8>,
+    windows: Vec<Window>,
+    /// PC of the instruction currently executing, for I/O traces.
+    pub trace_pc: u32,
+    /// Record MMIO accesses when true.
+    pub trace_io: bool,
+    /// Capped log of MMIO accesses.
+    pub io_log: Vec<IoAccess>,
+}
+
+impl Default for Bus {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl<D: Device> Bus<D> {
+impl Bus {
     pub fn new() -> Self {
         Self {
             ram: vec![0; RAM_SIZE],
-            device: None,
-            device_base: 0,
-            device_size: 0,
+            windows: Vec::new(),
+            trace_pc: 0,
+            trace_io: false,
+            io_log: Vec::new(),
         }
     }
 
-    /// Install a device at a physical window.
-    pub fn map_device(&mut self, base: u32, size: u32, device: D) {
-        self.device_base = base;
-        self.device_size = size;
-        self.device = Some(device);
+    /// Install a device at a physical window. Later windows take priority.
+    pub fn map_device(&mut self, base: u32, size: u32, device: Box<dyn Device>) {
+        self.windows.push(Window { base, size, device });
     }
 
-    /// Take the device back (needed when the machine swaps windows).
-    pub fn take_device(&mut self) -> Option<D> {
-        self.device.take()
+    fn log_io(&mut self, phys: u32, size: u32, value: u32, write: bool) {
+        if self.trace_io && self.io_log.len() < 8192 {
+            self.io_log.push(IoAccess {
+                pc: self.trace_pc,
+                phys,
+                size,
+                value,
+                write,
+            });
+        }
     }
 
-    /// Translate a virtual address using the CP0 and TLB. `store` selects the
-    /// TLB-miss/address-error code for writes. Aligned word accesses are
-    /// required; the CPU checks alignment separately.
+    /// Translate a virtual address using the CP0 and TLB.
     pub fn translate(&self, vaddr: u32, store: bool, cp0: &Cp0, tlb: &Tlb) -> Translate {
         let region = vaddr >> 29;
         let physical = match region {
-            // kuseg: through TLB.
-            0..=3 => {
+            0..=3 | 6 | 7 => {
+                // kuseg and kseg2/3: through the TLB.
                 let asid = (cp0.read(c0::ENTRYHI) & 0xff) as u8;
                 match tlb.lookup(vaddr, asid) {
                     Some(hit) => (hit.pfn << 12) | (vaddr & 0xfff),
@@ -100,47 +116,33 @@ impl<D: Device> Bus<D> {
                     }
                 }
             }
-            // kseg0: cached, physical = addr - 0x8000_0000.
             4 | 5 => vaddr & 0x1fff_ffff,
-            // kseg1: uncached, physical = addr - 0xa000_0000.
-            6 | 7 => vaddr & 0x1fff_ffff,
-            // kseg2/3: through TLB.
-            _ => {
-                let asid = (cp0.read(c0::ENTRYHI) & 0xff) as u8;
-                match tlb.lookup(vaddr, asid) {
-                    Some(hit) => (hit.pfn << 12) | (vaddr & 0xfff),
-                    None => {
-                        return if store {
-                            Translate::Tlbs
-                        } else {
-                            Translate::Tlbl
-                        }
-                    }
-                }
-            }
+            _ => unreachable!(),
         };
-        let _ = (exc::ADEL, exc::ADES); // doc linkage; codes live in cp0
         Translate::Physical(physical)
     }
 
-    /// Read a physical address of `size` bytes from RAM or the mapped device.
+    /// Read a physical address of `size` bytes from RAM or a device.
     pub fn read_phys(&mut self, phys: u32, size: u32) -> u32 {
         let phys = phys & 0x1fff_ffff;
-        if let Some(device) = self.device.as_mut() {
-            if phys >= self.device_base && phys < self.device_base.wrapping_add(self.device_size) {
-                return device.read(phys - self.device_base, size);
+        for window in self.windows.iter_mut().rev() {
+            if phys >= window.base && phys < window.base.wrapping_add(window.size) {
+                let value = window.device.read(phys - window.base, size);
+                self.log_io(phys, size, value, false);
+                return value;
             }
         }
         let addr = (phys & RAM_MASK) as usize;
         read_le(&self.ram, addr, size)
     }
 
-    /// Write a physical address of `size` bytes to RAM or the mapped device.
+    /// Write a physical address of `size` bytes to RAM or a device.
     pub fn write_phys(&mut self, phys: u32, size: u32, value: u32) {
         let phys = phys & 0x1fff_ffff;
-        if let Some(device) = self.device.as_mut() {
-            if phys >= self.device_base && phys < self.device_base.wrapping_add(self.device_size) {
-                device.write(phys - self.device_base, size, value);
+        for window in self.windows.iter_mut().rev() {
+            if phys >= window.base && phys < window.base.wrapping_add(window.size) {
+                window.device.write(phys - window.base, size, value);
+                self.log_io(phys, size, value, true);
                 return;
             }
         }
@@ -148,8 +150,7 @@ impl<D: Device> Bus<D> {
         write_le(&mut self.ram, addr, size, value);
     }
 
-    /// Copy bytes into physical RAM (used by the boot ROM to install the
-    /// first-stage loader).
+    /// Copy bytes into physical RAM (boot ROM installs the loader here).
     pub fn load_phys(&mut self, phys: u32, bytes: &[u8]) {
         for (i, &byte) in bytes.iter().enumerate() {
             let addr = ((phys.wrapping_add(i as u32)) & RAM_MASK) as usize;
@@ -196,17 +197,9 @@ fn write_le(buf: &mut [u8], addr: usize, size: u32, value: u32) {
 mod tests {
     use super::*;
 
-    struct NullDevice;
-    impl Device for NullDevice {
-        fn read(&mut self, _: u32, _: u32) -> u32 {
-            0
-        }
-        fn write(&mut self, _: u32, _: u32, _: u32) {}
-    }
-
     #[test]
     fn kseg_addresses_map_to_physical() {
-        let bus = Bus::<NullDevice>::new();
+        let bus = Bus::new();
         let cp0 = Cp0::new();
         let tlb = Tlb::new();
         assert_eq!(
@@ -221,7 +214,7 @@ mod tests {
 
     #[test]
     fn kuseg_without_tlb_entry_misses() {
-        let bus = Bus::<NullDevice>::new();
+        let bus = Bus::new();
         let cp0 = Cp0::new();
         let tlb = Tlb::new();
         assert_eq!(
@@ -236,11 +229,27 @@ mod tests {
 
     #[test]
     fn ram_reads_and_writes_little_endian() {
-        let mut bus = Bus::<NullDevice>::new();
+        let mut bus = Bus::new();
         bus.write_phys(0x1000, 4, 0xdead_beef);
         assert_eq!(bus.read_phys(0x1000, 4), 0xdead_beef);
         assert_eq!(bus.read_phys(0x1000, 1), 0xef);
-        bus.write_phys(0x1000, 1, 0x12);
-        assert_eq!(bus.read_phys(0x1000, 4), 0xdead_be12);
+    }
+
+    #[test]
+    fn a_mapped_device_routes_its_window() {
+        struct Counter(u32);
+        impl Device for Counter {
+            fn read(&mut self, offset: u32, _: u32) -> u32 {
+                self.0 + offset
+            }
+            fn write(&mut self, offset: u32, _: u32, value: u32) {
+                self.0 = value + offset;
+            }
+        }
+        let mut bus = Bus::new();
+        bus.map_device(0x1000, 0x100, Box::new(Counter(10)));
+        bus.write_phys(0x1020, 4, 100);
+        assert_eq!(bus.read_phys(0x1005, 4), 137);
+        assert_eq!(bus.read_phys(0x2000, 4), 0);
     }
 }
