@@ -1,57 +1,249 @@
-//! Headless 9588 boot trace: run the real NAND first stage for N instructions
-//! and report where it gets stuck, what it prints on UART and which MMIO
-//! registers it touches.
+//! Headless 9588 boot probe.
+//!
+//! Runs the real NAND image for a number of instructions and reports where the
+//! machine ended up, what it printed on the UART and which MMIO registers it
+//! touched.
+//!
+//! Usage:
+//!   bbk9588_run <nand.bin> [steps] [mode] [arg]
+//!
+//! Modes:
+//!   summary  (default) end state, UART output, NAND geometry parameters
+//!   trace    additionally dump the MMIO access log
+//!   hot      instruction-count histogram of the hottest PCs
+//!   pc       print the first `steps` executed PCs
+//!   watch    print every execution of the PC given in `arg`
+//!   skip     run `arg` instructions first, then summarise the next `steps`
 
 use std::collections::BTreeMap;
 
 use bbkemu_core::bbk9588::machine::Machine;
+use bbkemu_core::bbk9588::soc::Key;
 
 fn main() {
     let mut args = std::env::args().skip(1);
     let path = args
         .next()
-        .expect("usage: bbk9588_run <nand.bin> [steps] [trace]");
+        .expect("usage: bbk9588_run <nand.bin> [steps] [mode] [arg] [skip]");
     let steps: u64 = args.next().and_then(|s| s.parse().ok()).unwrap_or(500_000);
-    let mode = args.next().unwrap_or_default();
-    let trace = mode == "trace";
-    let warmup: u64 = args.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let mode = args.next().unwrap_or_else(|| "summary".to_string());
+    let arg = args.next().unwrap_or_default();
+    let skip: u64 = args.next().and_then(|s| s.parse().ok()).unwrap_or(0);
 
     let image = std::fs::read(&path).expect("read NAND image");
-    eprintln!("NAND image: {} bytes", image.len());
     let mut machine = Machine::new(image).expect("boot ROM decode");
-    eprintln!("first-stage loader: {} bytes", machine.loader_size);
-    if mode == "pc" {
-        for _ in 0..steps.min(120) {
-            let pc = machine.cpu.pc;
-            machine.step();
-            println!(
-                "{pc:#010x} -> {:#010x}  a0={:#010x} v1={:#010x}",
-                machine.cpu.pc, machine.cpu.gpr[4], machine.cpu.gpr[3]
-            );
-        }
-        return;
+    eprintln!(
+        "NAND image: {} bytes, first-stage loader {} bytes",
+        std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0),
+        machine.loader_size
+    );
+    if skip > 0 {
+        machine.run(skip);
+        eprintln!("skipped {skip} instructions, pc {:#010x}", machine.cpu.pc);
     }
 
-    if warmup > 0 {
-        machine.run(warmup);
-        eprintln!("warmup done at {:#010x}", machine.cpu.pc);
-        machine.bus.io_log.clear();
+    match mode.as_str() {
+        "pc" => {
+            for _ in 0..steps.min(4096) {
+                let pc = machine.cpu.pc;
+                machine.step();
+                println!(
+                    "{pc:#010x} -> {:#010x}  a0={:#010x} a1={:#010x} v0={:#010x}",
+                    machine.cpu.pc, machine.cpu.gpr[4], machine.cpu.gpr[5], machine.cpu.gpr[2]
+                );
+            }
+            return;
+        }
+        "jumps" => {
+            // Report every discontinuity that leaves U-Boot and lands back in
+            // low memory: that is how a reset or a stray jump shows up.
+            let mut prev = machine.cpu.pc;
+            let mut seen = 0;
+            for _ in 0..steps {
+                machine.step();
+                let pc = machine.cpu.pc;
+                if pc < 0x8010_0000 && prev >= 0x8090_0000 {
+                    println!(
+                        "jump {prev:#010x} -> {pc:#010x} @ step {} ra={:#010x} a0={:#010x}",
+                        machine.steps, machine.cpu.gpr[31], machine.cpu.gpr[4]
+                    );
+                    seen += 1;
+                    if seen >= 16 {
+                        return;
+                    }
+                }
+                prev = pc;
+            }
+            println!("{seen} discontinuities in {steps} instructions");
+            return;
+        }
+        "save" => {
+            // `arg` is "phys:len" and the bytes are written to the file in the
+            // next argument.
+            let mut parts = arg.split(':');
+            let addr = parse_u32(parts.next().unwrap_or("0")) & 0x1fff_ffff;
+            let len: usize = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0x1000);
+            let out = parts.collect::<Vec<_>>().join(":");
+            machine.run(steps);
+            std::fs::write(&out, &machine.bus.ram[addr as usize..addr as usize + len])
+                .expect("write dump");
+            eprintln!(
+                "wrote {len} bytes from {addr:#x} to {out} after {steps} instructions (pc {:#010x})",
+                machine.cpu.pc
+            );
+            return;
+        }
+        "boot" => {
+            // Power-on like a real unit: wait for C200 to reach its standby
+            // loop, tap the power key, then let it boot the shell.
+            let hold: u64 = arg.parse().unwrap_or(50_000_000);
+            machine.run(steps);
+            eprintln!("standby at {:#010x}", machine.cpu.pc);
+            machine.set_key(Key::Power, true);
+            machine.run(hold);
+            machine.set_key(Key::Power, false);
+            eprintln!("released at {:#010x}", machine.cpu.pc);
+            let extra: u64 = std::env::args()
+                .nth(6)
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(1_500_000_000);
+            machine.run(extra);
+            let soc = machine.soc.borrow();
+            println!("pc          {:#010x}", machine.cpu.pc);
+            println!("cause       {:#010x}", machine.cpu.cp0.cause());
+            println!("waiting     {}", machine.cpu.cp0.waiting);
+            println!("lcd regs    {:#010x} {:#010x}", 0, 0);
+            drop(soc);
+            println!("uart        {:?}", machine.uart_output());
+            return;
+        }
+        "state" => {
+            machine.run(steps);
+            let soc = machine.soc.borrow();
+            println!("pc          {:#010x}", machine.cpu.pc);
+            println!("cp0 status  {:#010x}", machine.cpu.cp0.status());
+            println!("cp0 cause   {:#010x}", machine.cpu.cp0.cause());
+            println!("cp0 waiting {}", machine.cpu.cp0.waiting);
+            println!("wait blocks {}", machine.cpu.cp0.wait_blocks());
+            println!("soc irq     {:#010x}", soc.irq);
+            println!("intc mask   {:#010x}", soc.intc_mask);
+            println!(
+                "tcu ter     {:#010x} tsr {:#010x} tfr {:#010x} tmr {:#010x}",
+                soc.tcu_ter, soc.tcu_tsr, soc.tcu_tfr, soc.tcu_tmr
+            );
+            for (i, timer) in soc.timers.iter().enumerate() {
+                if timer.control != 0 || timer.tdfr != 0 || timer.tdhr != 0 {
+                    println!(
+                        "  timer {i}: tcsr {:#010x} tdfr {:#010x} tdhr {:#010x} tcnt {:#010x}",
+                        timer.control, timer.tdfr, timer.tdhr, timer.counter
+                    );
+                }
+            }
+            drop(soc);
+            println!("uart        {:?}", machine.uart_output());
+            return;
+        }
+        "nand" => {
+            machine.run(steps);
+            let ops: Vec<(u8, u32, u32)> = machine.soc.borrow().nand_ops.clone();
+            println!("{} NAND page reads", ops.len());
+            let mut block_pages = BTreeMap::new();
+            for (cmd, page, column) in &ops {
+                if page % 64 == 0 {
+                    block_pages
+                        .entry(*page)
+                        .or_insert_with(Vec::new)
+                        .push((*cmd, *column));
+                }
+            }
+            let blocks: Vec<u32> = block_pages.keys().map(|p| p / 64).collect();
+            println!("{} distinct block-first pages touched", blocks.len());
+            if let (Some(first), Some(last)) = (blocks.first(), blocks.last()) {
+                println!("  range {first:#06x}..{last:#06x}");
+            }
+            let mut gaps = 0;
+            for pair in blocks.windows(2) {
+                if pair[1] != pair[0] + 1 {
+                    gaps += 1;
+                    if gaps <= 8 {
+                        println!("  gap after {:#06x} -> {:#06x}", pair[0], pair[1]);
+                    }
+                }
+            }
+            println!("  {gaps} gaps");
+            return;
+        }
+        "dump" => {
+            // `arg` is "phys:len", both hex friendly.
+            let mut parts = arg.split(':');
+            let addr = parse_u32(parts.next().unwrap_or("0"));
+            let len: u32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0x100);
+            dump(&machine, addr, len);
+            return;
+        }
+        "watch" => {
+            let target = parse_u32(&arg);
+            let mut hits = 0;
+            for _ in 0..steps {
+                if machine.cpu.pc == target {
+                    println!(
+                        "hit {hits} @ step {}: a0={:#010x} a1={:#010x} a2={:#010x} a3={:#010x} v0={:#010x}",
+                        machine.steps,
+                        machine.cpu.gpr[4],
+                        machine.cpu.gpr[5],
+                        machine.cpu.gpr[6],
+                        machine.cpu.gpr[7],
+                        machine.cpu.gpr[2]
+                    );
+                    hits += 1;
+                    if hits >= 32 {
+                        return;
+                    }
+                }
+                machine.step();
+            }
+            println!(
+                "{hits} hits in {steps} instructions, pc {:#010x}",
+                machine.cpu.pc
+            );
+            return;
+        }
+        "hot" => {
+            let mut counts: BTreeMap<u32, u64> = BTreeMap::new();
+            for _ in 0..steps {
+                *counts.entry(machine.cpu.pc).or_default() += 1;
+                machine.step();
+            }
+            let mut ranked: Vec<(u32, u64)> = counts.into_iter().collect();
+            ranked.sort_by_key(|a| std::cmp::Reverse(a.1));
+            println!("hottest PCs over {} instructions:", steps);
+            for (pc, count) in ranked.iter().take(24) {
+                println!("  {pc:#010x}: {count}");
+            }
+            println!("pc:  {:#010x}", machine.cpu.pc);
+            return;
+        }
+        _ => {}
     }
-    machine.trace_io(trace);
+
+    machine.trace_io(mode == "trace" || mode == "wio");
+    if mode == "wio" {
+        let base = parse_u32(&arg) & 0x1fff_ffff;
+        machine.trace_window(Some((base, 0x1000)));
+    }
 
     let start = std::time::Instant::now();
     machine.run(steps);
     let elapsed = start.elapsed();
 
-    println!("steps:      {}", machine.steps);
-    println!("pc:         {:#010x}", machine.cpu.pc);
-    println!("instructions: {}", machine.cpu.instructions);
-    println!("halted:     {}", machine.cpu.halted);
-    println!("status:     {:#010x}", machine.cpu.cp0.status());
-    println!("cause:      {:#010x}", machine.cpu.cp0.cause());
-    println!("badvaddr:   {:#010x}", machine.cpu.cp0.read(8));
+    println!("steps:       {}", machine.steps);
+    println!("pc:          {:#010x}", machine.cpu.pc);
+    println!("halted:      {}", machine.cpu.halted);
+    println!("status:      {:#010x}", machine.cpu.cp0.status());
+    println!("cause:       {:#010x}", machine.cpu.cp0.cause());
+    println!("badvaddr:    {:#010x}", machine.cpu.cp0.read(8));
     println!(
-        "nand page:  {:#x} column {:#x}",
+        "nand page:   {:#x} column {:#x}",
         machine.soc.borrow().nand_last_page,
         machine.soc.borrow().nand_last_column
     );
@@ -63,15 +255,15 @@ fn main() {
                 .try_into()
                 .unwrap(),
         );
-        println!("ram[{off:#06x}] = {w:#010x}");
+        println!("ram[{off:#06x}]  = {w:#010x}");
     }
-    println!("elapsed:    {elapsed:?}");
+    println!("elapsed:     {elapsed:?}");
 
     let mut faults: BTreeMap<u32, usize> = BTreeMap::new();
     for &(_, code) in &machine.cpu.faults {
         *faults.entry(code).or_default() += 1;
     }
-    println!("faults:     {}", machine.cpu.faults.len());
+    println!("faults:      {}", machine.cpu.faults.len());
     for (code, count) in faults {
         let first = machine
             .cpu
@@ -86,20 +278,11 @@ fn main() {
         println!("    fault {code:#04x} at {pc:#010x}");
     }
 
-    for i in 0..12 {
-        let word = u32::from_le_bytes(
-            machine.bus.ram[0x900000 + i * 4..0x900000 + i * 4 + 4]
-                .try_into()
-                .unwrap(),
-        );
-        println!("uboot[{i:#04x}] = {word:#010x}");
-    }
-
     let uart = machine.uart_output();
-    println!("uart bytes: {}", uart.len());
+    println!("uart bytes:  {}", uart.len());
     println!("uart: {:?}", &uart[..uart.len().min(2048)]);
 
-    if trace {
+    if mode == "trace" {
         let mut counts: BTreeMap<u32, usize> = BTreeMap::new();
         for access in &machine.bus.io_log {
             *counts.entry(access.phys).or_default() += 1;
@@ -114,30 +297,46 @@ fn main() {
                 sample.value
             );
         }
-        for access in machine
-            .bus
-            .io_log
-            .iter()
-            .filter(|a| a.phys == 0x18008000 || a.phys == 0x18010000)
-            .take(60)
-        {
-            println!(
-                "  NANDIO {:#010x}: {} {:#010x} size {}",
-                access.pc,
-                if access.write { "W" } else { "R" },
-                access.value,
-                access.size
+    }
+}
+
+fn parse_u32(text: &str) -> u32 {
+    let text = text.trim();
+    match text.strip_prefix("0x") {
+        Some(hex) => u32::from_str_radix(hex, 16).unwrap_or(0),
+        None => text.parse().unwrap_or(0),
+    }
+}
+
+fn dump(machine: &Machine, addr: u32, len: u32) {
+    let addr = (addr & 0x1fff_ffff) as usize;
+    let len = len.min(0x4000) as usize;
+    let mut offset = 0;
+    while offset < len {
+        let base = addr + offset;
+        print!("{base:#08x}:");
+        for i in 0..16 {
+            if offset + i >= len {
+                break;
+            }
+            print!(" {:02x}", machine.bus.ram[base + i]);
+        }
+        print!("  |");
+        for i in 0..16 {
+            if offset + i >= len {
+                break;
+            }
+            let byte = machine.bus.ram[base + i];
+            print!(
+                "{}",
+                if (0x20..0x7f).contains(&byte) {
+                    byte as char
+                } else {
+                    '.'
+                }
             );
         }
-        for access in machine.bus.io_log.iter().take(80) {
-            println!(
-                "  {:#010x}: {} {:#06x} <- {:#010x} size {}",
-                access.pc,
-                if access.write { "W" } else { "R" },
-                access.phys,
-                access.value,
-                access.size
-            );
-        }
+        println!("|");
+        offset += 16;
     }
 }
