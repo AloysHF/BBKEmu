@@ -95,6 +95,12 @@ dump, rather than with a `.gam`.
 Only video and input are wired up for the 7980 so far: save states, cheats,
 audio and the CPU/timer rate options apply to the A-series only.
 
+Which 7980 titles exist is decided by the NAND image. A stock chip carries the
+built-in programs but not the dictionaries, so the dictionary entries answer
+`open file error` and the 背诵 category answers 您需要下载字典数据 — the firmware's
+own response to a chip without downloaded dictionary data, not an emulation
+fault.
+
 ### Swap LCD Width/Height
 
 Some BBK games are designed for landscape display. This option swaps the LCD

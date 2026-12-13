@@ -68,6 +68,14 @@ The A-series runs `.gam` game cards. The 7980 has no card slot: it boots its own
 firmware and loads its applications from NAND, so it is started without a game
 argument.
 
+The NAND image is what decides which 7980 titles exist. A stock chip carries the
+built-in programs (自建词库, 背诵浏览, 英语世界, 科学计算, the games) but not the
+dictionaries themselves: those are sold as downloads, so menu entries such as
+郎文当代 answer `open file error` and the 背诵 category answers 您需要下载字典数据
+until their data is installed. That is the firmware's own behaviour, not a
+missing feature of the emulator — the download path it would use is a serial
+transfer the core does not implement yet.
+
 ## Usage
 
 ### Standalone Mode

@@ -59,6 +59,13 @@ optional — leave it out and the firmware formats the blank chip itself. If the
 argument is given, the emulator stops with an error rather than pretending the
 7980 could read a `.gam` card.
 
+What the machine can do depends on the NAND image it boots. A stock chip holds
+the built-in programs — 自建词库, 背诵浏览, 英语世界, 科学计算, 名片, 课程表 and
+the games — but not the dictionaries, which BBK sold as downloads. Without them
+the dictionary entries answer `open file error`, and the 背诵 and 语法 categories
+answer 您需要下载字典数据. That is the firmware's own verdict on its content, and
+the serial download path that would fill the gap is not emulated.
+
 The 7980 has no save state, no cheat engine and no audio output yet, so `F5`,
 `F8` and `--cheat` do not apply to it; the `--swap-lcd`, `--cpu-rate` and
 `--timer-rate` options are A-series only as well.
