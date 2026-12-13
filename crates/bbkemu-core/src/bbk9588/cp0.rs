@@ -50,6 +50,11 @@ pub mod exc {
 /// the JZ4740 INTC is wired to.
 pub const IP2: u32 = 1 << 10;
 
+/// Encode a CP0 `(register, select)` pair into a flat index.
+pub const fn encode(rd: u8, sel: u8) -> u8 {
+    (sel << 5) | rd
+}
+
 /// JZ4740 PRId: Ingenic, MIPS32 R1.
 pub const PRID_JZ4740: u32 = 0x0ad0_024f;
 /// Config0 with MMU type R4000 and the MIPS32 "M" bit.
@@ -66,8 +71,8 @@ pub const VECTOR_BASE_BEV0: u32 = 0x8000_0180;
 
 #[derive(Clone, Debug)]
 pub struct Cp0 {
-    /// The 32 CP0 registers, indexed by number.
-    regs: [u32; 32],
+    /// CP0 register file indexed by `encode(rd, sel)`.
+    regs: [u32; 256],
     /// Random register counter for TLB fills.
     random: u8,
     /// Set while the CPU is stopped in WAIT; a pending enabled IRQ wakes it.
@@ -82,7 +87,7 @@ impl Default for Cp0 {
 
 impl Cp0 {
     pub fn new() -> Self {
-        let mut regs = [0u32; 32];
+        let mut regs = [0u32; 256];
         regs[reg::PRID as usize] = PRID_JZ4740;
         regs[reg::CONFIG0 as usize] = CONFIG0_JZ4740;
         regs[reg::CONFIG1 as usize] = CONFIG1_JZ4740;

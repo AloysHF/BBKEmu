@@ -345,6 +345,8 @@ impl Cpu {
                 None
             }
             0x10 => self.execute_cop0(instr, rs, rt, rd, pc),
+            0x2f => None, // CACHE: caches are not modelled; firmware only probes them
+
             0x1c => self.execute_special2(instr, rs, rt, rd, pc),
             0x20 => self
                 .load(bus, self.r(rs).wrapping_add(imm as u32), 1, true, rt)
@@ -560,7 +562,7 @@ impl Cpu {
         pc: u32,
     ) -> Option<Fault> {
         let sel = (instr & 7) as u8;
-        let reg_num = (rd as u8) | (sel << 3);
+        let reg_num = super::cp0::encode(rd as u8, sel);
         match rs {
             0x00 => {
                 // MFC0

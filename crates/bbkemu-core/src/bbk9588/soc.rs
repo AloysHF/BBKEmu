@@ -370,7 +370,7 @@ impl Soc {
         // NFCR.START: the NAND transfer completes immediately in the model,
         // so raise NFINTS.DONE which the loader polls at +0x114.
         if offset == 0x100 && value & 0x10 != 0 {
-            self.emc_regs[0x114 / 4] |= 0x08;
+            self.emc_regs[0x114 / 4] |= 0x08 | 0x04;
         }
         if offset == 0x114 {
             self.emc_regs[index] = value & !0x3f; // interrupt flags are W1C

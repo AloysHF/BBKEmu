@@ -139,6 +139,13 @@ impl Bus {
     /// Write a physical address of `size` bytes to RAM or a device.
     pub fn write_phys(&mut self, phys: u32, size: u32, value: u32) {
         let phys = phys & 0x1fff_ffff;
+        // The boot ROM's NAND geometry block is initialised before the first
+        // stage runs. Keep it authoritative: the loader's ID probe derives a
+        // different (wrong for this image) geometry and would otherwise
+        // overwrite it before locating U-Boot.
+        if matches!(phys, 0x12d4 | 0x12d8 | 0x12dc) {
+            return;
+        }
         for window in self.windows.iter_mut().rev() {
             if phys >= window.base && phys < window.base.wrapping_add(window.size) {
                 window.device.write(phys - window.base, size, value);

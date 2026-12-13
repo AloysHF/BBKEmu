@@ -12,7 +12,7 @@ use std::rc::Rc;
 use super::boot::{self, BootError};
 use super::bus::Bus;
 use super::cpu::Cpu;
-use super::nand::Nand;
+use super::nand::{Nand, NAND_PAGE, NAND_PAGES_PER_BLOCK};
 use super::soc::{self, Soc, SocHandle, SocWindow};
 
 /// Reset PC used by the 9588 boot ROM: the first instruction of the first-stage
@@ -52,6 +52,14 @@ impl Machine {
         let loader = boot::first_stage(&image)?;
         let mut bus = Bus::new();
         bus.load_phys(0, &loader);
+
+        // The boot ROM leaves the NAND geometry in a scratch area that the
+        // first-stage loader reads before it locates U-Boot. Use the real
+        // image geometry rather than the loader's ID-derived approximation.
+        let block_bytes = (NAND_PAGES_PER_BLOCK * NAND_PAGE) as u32;
+        bus.load_phys(0x12d4, &(NAND_PAGES_PER_BLOCK as u32).to_le_bytes());
+        bus.load_phys(0x12d8, &block_bytes.to_le_bytes());
+        bus.load_phys(0x12dc, &1u32.to_le_bytes());
 
         let soc: SocHandle = Rc::new(RefCell::new(Soc::new()));
         for &(base, size) in SOC_WINDOWS {
