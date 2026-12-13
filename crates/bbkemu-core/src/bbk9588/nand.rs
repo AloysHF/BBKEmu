@@ -112,26 +112,36 @@ impl Nand {
             let mut soc = soc.borrow_mut();
             soc.nand_last_page = self.page() as u32;
             soc.nand_last_column = self.column() as u32;
+            if soc.nand_ops.len() < 65_536 {
+                soc.nand_ops
+                    .push((self.command, self.page() as u32, self.column() as u32));
+            }
         }
         if self.address_count < 5 {
             self.read_buffer.fill(0xff);
             self.read_index = 0;
             return;
         }
-        let offset = self.page() * NAND_STRIDE + self.column();
+        let column = self.column();
+        let offset = self.page() * NAND_STRIDE + column;
         self.read_buffer.fill(0xff);
-        if self.column() < NAND_STRIDE && offset < self.image.len() {
-            let n = READ_BUFFER.min(self.image.len() - offset);
+        if column < NAND_STRIDE && offset < self.image.len() {
+            // A page read only exposes the rest of that page: a real FIFO
+            // returns 0xff once the 2112-byte buffer is drained.
+            let span = NAND_STRIDE - column;
+            let n = READ_BUFFER.min(span).min(self.image.len() - offset);
             self.read_buffer[..n].copy_from_slice(&self.image[offset..offset + n]);
         }
         self.read_index = 0;
     }
 
     fn read_id(&mut self, id_code: u8) {
-        // Byte 1 selects the 512 MiB geometry. The first-stage loader decodes
-        // bytes 2 and 3 into the geometry word it passes to U-Boot, so the
-        // ordering here follows what this firmware expects on the wire.
-        let id = [0xec, id_code, 0x95, 0x10, 0x44];
+        // 512 MiB Samsung-style large-page part. The firmware decodes bytes 2
+        // and 3 into page size, block size and block count:
+        //   byte 3 high nibble picks the block size shift, its low bits pick
+        //   the page size shift, so 0x95 means 2048-byte pages and 64 pages
+        //   per 128 KiB block, matching this image's raw layout.
+        let id = [0xec, id_code, 0x90, 0x95, 0x56];
         self.fill_read(&id);
     }
 
@@ -282,7 +292,7 @@ mod tests {
         let mut nand = Nand::new(&raw_image(8));
         nand.write(0x8000, 1, 0x90); // READ ID
         nand.write(0x10000, 1, 0); // address 0
-        assert_eq!(nand.read(0, 4), 0x10_95_dc_ec);
+        assert_eq!(nand.read(0, 4), 0x95_90_dc_ec);
     }
 
     #[test]

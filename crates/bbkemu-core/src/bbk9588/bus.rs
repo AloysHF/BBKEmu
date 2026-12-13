@@ -62,6 +62,8 @@ pub struct Bus {
     pub trace_io: bool,
     /// Capped log of MMIO accesses.
     pub io_log: Vec<IoAccess>,
+    /// When set, only log accesses inside this physical window.
+    pub trace_filter: Option<(u32, u32)>,
 }
 
 impl Default for Bus {
@@ -78,6 +80,7 @@ impl Bus {
             trace_pc: 0,
             trace_io: false,
             io_log: Vec::new(),
+            trace_filter: None,
         }
     }
 
@@ -87,6 +90,11 @@ impl Bus {
     }
 
     fn log_io(&mut self, phys: u32, size: u32, value: u32, write: bool) {
+        if let Some((base, size_of)) = self.trace_filter {
+            if phys < base || phys >= base.wrapping_add(size_of) {
+                return;
+            }
+        }
         if self.trace_io && self.io_log.len() < 8192 {
             self.io_log.push(IoAccess {
                 pc: self.trace_pc,

@@ -8,7 +8,12 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use std::collections::VecDeque;
+
 use super::bus::Device;
+use super::dmac::{DmaJob, Dmac};
+use super::lcd::Lcd;
+use super::msc::Msc;
 
 /// INTC source numbers (from the JZ4740 interrupt map).
 pub mod irq {
@@ -285,6 +290,14 @@ pub struct Soc {
     sadc_touch_count: usize,
     /// Whether the panel currently reports a finger down.
     pub touch_down: bool,
+    /// Multimedia card controller.
+    pub msc: Msc,
+    /// DMA controller.
+    pub dmac: Dmac,
+    /// LCD controller.
+    pub lcd: Lcd,
+    /// Transfers the DMA engine has queued for the machine to carry out.
+    pub dma_jobs: VecDeque<DmaJob>,
 }
 
 impl Default for Soc {
@@ -338,6 +351,10 @@ impl Soc {
             sadc_touch_head: 0,
             sadc_touch_count: 0,
             touch_down: false,
+            msc: Msc::new(),
+            dmac: Dmac::new(),
+            lcd: Lcd::new(),
+            dma_jobs: VecDeque::new(),
         }
     }
 
@@ -374,6 +391,8 @@ impl Soc {
             self.panel_frame_countdown -= cycles;
         }
         self.advance_tcu(cycles);
+        self.lcd.advance(cycles);
+        self.sync_lcd_irq();
     }
 
     /// Advance every clocked timer channel by `cycles` PCLK cycles.
@@ -449,6 +468,39 @@ impl Soc {
         }
     }
 
+    /// Ask every channel whether it has work, queueing one transfer per
+    /// channel. A channel stays busy until the machine finishes the job.
+    fn service_dma(&mut self) {
+        for channel in 0..super::dmac::CHANNELS {
+            if let Some(job) = self.dmac.poll(channel, &mut self.msc) {
+                self.dma_jobs.push_back(job);
+            }
+        }
+        self.sync_dma_irq();
+    }
+
+    /// Retire a job the machine has carried out.
+    pub fn finish_dma(&mut self, job: DmaJob) {
+        self.dmac.finish(job.channel);
+        if job.kind != super::dmac::DmaKind::Ram {
+            // The card controller expects the handshake whichever direction
+            // the block moved; a read leaves the data-ready bits asserted.
+            self.msc
+                .finish_dma(job.kind == super::dmac::DmaKind::MscRead);
+        }
+        self.sync_dma_irq();
+    }
+
+    fn sync_lcd_irq(&mut self) {
+        let level = self.lcd.irq_level();
+        self.set_irq(irq::LCD, level);
+    }
+
+    fn sync_dma_irq(&mut self) {
+        let level = self.dmac.irq_level();
+        self.set_irq(irq::DMA, level);
+    }
+
     /// Aggregate the enabled INTC sources into a single IRQ2 line value.
     pub fn intc_pending(&self) -> bool {
         (self.irq & self.intc_mask) != 0
@@ -478,7 +530,7 @@ impl Soc {
 /// The SoC is split across several MMIO windows; the machine wraps it in a
 /// `Windowed` device that routes by physical base. See `machine.rs`.
 impl Soc {
-    pub fn read_at(&mut self, base: u32, offset: u32, _size: u32) -> u32 {
+    pub fn read_at(&mut self, base: u32, offset: u32, size: u32) -> u32 {
         match base {
             CPM_BASE => match offset {
                 0x00 => self.cpccr,
@@ -492,6 +544,9 @@ impl Soc {
             UART_BASE => self.uart_read(offset),
             PANEL_BASE => self.panel_read(offset),
             SADC_BASE => self.sadc_read(offset),
+            MSC_BASE => self.msc.read(offset, size),
+            DMAC_BASE => self.dmac.read(offset, size),
+            LCD_BASE => self.lcd.read(offset, size),
             EMC_BASE => self.emc_read(offset),
             // Unmodelled peripherals read as zero rather than all-ones: a
             // floating 0xffff_ffff makes firmware spin forever on status bits.
@@ -513,6 +568,16 @@ impl Soc {
             UART_BASE => self.uart_write(offset, size, value),
             PANEL_BASE => self.panel_write(offset, value),
             SADC_BASE => self.sadc_write(offset, value),
+            MSC_BASE => self.msc.write(offset, size, value),
+            DMAC_BASE => {
+                if self.dmac.write(offset, size, value) {
+                    self.service_dma();
+                }
+            }
+            LCD_BASE => {
+                self.lcd.write(offset, size, value);
+                self.sync_lcd_irq();
+            }
             EMC_BASE => self.emc_write(offset, value),
             _ => {}
         }
@@ -760,6 +825,19 @@ impl Soc {
             self.gpio_pin[port] &= !mask;
         } else {
             self.gpio_pin[port] |= mask;
+        }
+    }
+
+    /// Drive the active-low PB18 USB/charger detect input.
+    ///
+    /// A connected charger pulls the pin low; the firmware reads it to decide
+    /// between its charging idle state and a normal boot.
+    pub fn set_usb_power(&mut self, connected: bool) {
+        const USB_POWER_MASK: u32 = 0x0004_0000;
+        if connected {
+            self.gpio_pin[1] &= !USB_POWER_MASK;
+        } else {
+            self.gpio_pin[1] |= USB_POWER_MASK;
         }
     }
 

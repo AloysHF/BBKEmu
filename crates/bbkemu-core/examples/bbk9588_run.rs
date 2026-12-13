@@ -37,6 +37,10 @@ fn main() {
         std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0),
         machine.loader_size
     );
+    if std::env::var("BBK9588_USB_POWER").as_deref() == Ok("0") {
+        machine.set_usb_power(false);
+        eprintln!("USB power: not connected");
+    }
     if skip > 0 {
         machine.run(skip);
         eprintln!("skipped {skip} instructions, pc {:#010x}", machine.cpu.pc);
@@ -82,7 +86,7 @@ fn main() {
             // next argument.
             let mut parts = arg.split(':');
             let addr = parse_u32(parts.next().unwrap_or("0")) & 0x1fff_ffff;
-            let len: usize = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0x1000);
+            let len = parse_u32(parts.next().unwrap_or("0x1000")) as usize;
             let out = parts.collect::<Vec<_>>().join(":");
             machine.run(steps);
             std::fs::write(&out, &machine.bus.ram[addr as usize..addr as usize + len])
@@ -91,6 +95,124 @@ fn main() {
                 "wrote {len} bytes from {addr:#x} to {out} after {steps} instructions (pc {:#010x})",
                 machine.cpu.pc
             );
+            return;
+        }
+        "scan" => {
+            // Count every MMIO register over the whole run by sampling the
+            // access log in slices, so a hot polling loop cannot crowd the
+            // trace buffer.
+            const SLICE: u64 = 200_000;
+            machine.trace_io(true);
+            let mut counts: BTreeMap<u32, (u64, bool, u32, u64)> = BTreeMap::new();
+            let mut done = 0u64;
+            while done < steps {
+                let slice = SLICE.min(steps - done);
+                machine.bus.io_log.clear();
+                machine.run(slice);
+                for access in &machine.bus.io_log {
+                    let step = machine.steps - slice;
+                    counts
+                        .entry(access.phys)
+                        .or_insert((0, access.write, access.value, step))
+                        .0 += 1;
+                }
+                done += slice;
+            }
+            println!("pc           {:#010x}", machine.cpu.pc);
+            println!("{} distinct MMIO registers", counts.len());
+            for (phys, (count, write, value, step)) in &counts {
+                println!(
+                    "  {phys:#010x}: {count:8} accesses, first {} {:#010x} at step {step}",
+                    if *write { "W" } else { "R" },
+                    value
+                );
+            }
+            return;
+        }
+        "seq" => {
+            // Print every access to one register, in order, with its value.
+            let target = parse_u32(&arg) & 0x1fff_ffff;
+            machine.trace_io(true);
+            machine.trace_window(Some((target & !0xfff, 0x1000)));
+            let mut shown = 0;
+            for _ in 0..steps {
+                machine.step();
+                for access in machine.bus.io_log.drain(..) {
+                    if access.phys != target {
+                        continue;
+                    }
+                    println!(
+                        "step {} pc {:#010x} {} {:#010x}",
+                        machine.steps,
+                        access.pc,
+                        if access.write { "W" } else { "R" },
+                        access.value
+                    );
+                    shown += 1;
+                    if shown >= 200 {
+                        return;
+                    }
+                }
+            }
+            println!(
+                "{shown} accesses to {target:#010x}, pc {:#010x}",
+                machine.cpu.pc
+            );
+            return;
+        }
+        "press" => {
+            // `arg` is the hold count, `skip` the run-up, and the next argument
+            // the post-key run. Reports where the firmware ends up and which
+            // PCs dominate the phase after the key tap.
+            let hold: u64 = arg.parse().unwrap_or(50_000_000);
+            let extra: u64 = std::env::args()
+                .nth(6)
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(400_000_000);
+            eprintln!("pre-key pc {:#010x}", machine.cpu.pc);
+            machine.set_key(Key::Power, true);
+            machine.run(hold);
+            machine.set_key(Key::Power, false);
+            eprintln!("key released at {:#010x}", machine.cpu.pc);
+
+            let mut counts: BTreeMap<u32, u64> = BTreeMap::new();
+            machine.trace_io(true);
+            machine.trace_window(Some((0x1305_0000, 0x1000)));
+            for _ in 0..extra {
+                *counts.entry(machine.cpu.pc).or_default() += 1;
+                machine.step();
+            }
+            let lcd_writes = machine.bus.io_log.len();
+            let mut ranked: Vec<(u32, u64)> = counts.into_iter().collect();
+            ranked.sort_by_key(|a| std::cmp::Reverse(a.1));
+            println!("pc           {:#010x}", machine.cpu.pc);
+            println!("lcd accesses {lcd_writes}");
+            for (phys, count) in top_registers(&machine, 12) {
+                println!("  lcd reg {phys:#010x}: {count}");
+            }
+            println!("hottest PCs after the key tap:");
+            for (pc, count) in ranked.iter().take(12) {
+                println!("  {pc:#010x}: {count}");
+            }
+            let soc = machine.soc.borrow();
+            println!(
+                "tcu ter     {:#010x} tfr {:#010x} tmr {:#010x}",
+                soc.tcu_ter, soc.tcu_tfr, soc.tcu_tmr
+            );
+            println!(
+                "soc irq     {:#010x} intc mask {:#010x}",
+                soc.irq, soc.intc_mask
+            );
+            println!(
+                "dma         {} transfers, last {:?}",
+                soc.dmac.transfers, soc.dmac.last_kind
+            );
+            println!(
+                "msc         cmd {:#04x} arg {:#010x} transfers {}",
+                soc.msc.last_command, soc.msc.last_argument, soc.msc.transfer_count
+            );
+            drop(soc);
+            println!("uart        {:?}", machine.uart_output());
             return;
         }
         "boot" => {
@@ -127,6 +249,22 @@ fn main() {
             println!("wait blocks {}", machine.cpu.cp0.wait_blocks());
             println!("soc irq     {:#010x}", soc.irq);
             println!("intc mask   {:#010x}", soc.intc_mask);
+            println!(
+                "lcd         enabled {} frames {} fb {:#010x} valid {} irq {}",
+                soc.lcd.enabled(),
+                soc.lcd.frames,
+                soc.lcd.framebuffer,
+                soc.lcd.framebuffer_valid,
+                soc.lcd.irq_level()
+            );
+            println!(
+                "lcd regs    ctrl {:#010x} state {:#010x} iid {:#010x} da0 {:#010x} cmd0 {:#010x}",
+                soc.lcd.read(0x30, 4),
+                soc.lcd.read(0x34, 4),
+                soc.lcd.read(0x38, 4),
+                soc.lcd.read(0x40, 4),
+                soc.lcd.read(0x4c, 4)
+            );
             println!(
                 "tcu ter     {:#010x} tsr {:#010x} tfr {:#010x} tmr {:#010x}",
                 soc.tcu_ter, soc.tcu_tsr, soc.tcu_tfr, soc.tcu_tmr
@@ -177,7 +315,7 @@ fn main() {
             // `arg` is "phys:len", both hex friendly.
             let mut parts = arg.split(':');
             let addr = parse_u32(parts.next().unwrap_or("0"));
-            let len: u32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0x100);
+            let len = parse_u32(parts.next().unwrap_or("0x100"));
             dump(&machine, addr, len);
             return;
         }
@@ -306,6 +444,18 @@ fn parse_u32(text: &str) -> u32 {
         Some(hex) => u32::from_str_radix(hex, 16).unwrap_or(0),
         None => text.parse().unwrap_or(0),
     }
+}
+
+/// MMIO registers touched in the trace window, most active first.
+fn top_registers(machine: &Machine, limit: usize) -> Vec<(u32, usize)> {
+    let mut counts: BTreeMap<u32, usize> = BTreeMap::new();
+    for access in &machine.bus.io_log {
+        *counts.entry(access.phys).or_default() += 1;
+    }
+    let mut ranked: Vec<(u32, usize)> = counts.into_iter().collect();
+    ranked.sort_by_key(|a| std::cmp::Reverse(a.1));
+    ranked.truncate(limit);
+    ranked
 }
 
 fn dump(machine: &Machine, addr: u32, len: u32) {

@@ -10,10 +10,12 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use super::boot::{self, BootError};
-use super::bus::Bus;
+use super::bus::{self, Bus};
 use super::cpu::Cpu;
+use super::dmac::{self, DmaJob};
+use super::lcd;
 use super::nand::{Nand, NAND_PAGE, NAND_PAGES_PER_BLOCK};
-use super::soc::{self, Soc, SocHandle, SocWindow};
+use super::soc::{self, Key, Soc, SocHandle, SocWindow};
 
 /// Reset PC used by the 9588 boot ROM: the first instruction of the first-stage
 /// loader lives at offset 4 (offset 0 is the loader header).
@@ -29,6 +31,7 @@ const SOC_WINDOWS: &[(u32, u32)] = &[
     (soc::AIC_BASE, 0x1000),
     (soc::MSC_BASE, 0x1000),
     (soc::UART_BASE, 0x1000),
+    (soc::PANEL_BASE, 0x1000),
     (soc::SADC_BASE, 0x1000),
     (soc::EMC_BASE, 0x1000),
     (soc::DMAC_BASE, 0x1000),
@@ -83,7 +86,17 @@ impl Machine {
         self.cpu.step(&mut self.bus);
 
         self.cpu.cp0.tick();
-        self.soc.borrow_mut().advance(1);
+        let job = {
+            let mut soc = self.soc.borrow_mut();
+            soc.advance(1);
+            soc.dma_jobs.pop_front()
+        };
+        if let Some(job) = job {
+            self.run_dma(job);
+        }
+        if self.soc.borrow().lcd.wants_fetch() {
+            self.serve_lcd_descriptor();
+        }
 
         // The INTC is wired to hardware interrupt 2 (Cause.IP2).
         if self.soc.borrow().intc_pending() {
@@ -94,6 +107,102 @@ impl Machine {
         self.steps += 1;
     }
 
+    /// Carry out one queued DMA transfer against physical memory.
+    ///
+    /// The DMA engine lives inside the SoC and cannot reach SDRAM, so it
+    /// records the transfer and the machine performs it here, right after the
+    /// instruction that started it.
+    fn run_dma(&mut self, job: DmaJob) {
+        use dmac::DmaKind;
+        let bytes = job.bytes as usize;
+        match job.kind {
+            DmaKind::Ram => {
+                // Copy through a temporary buffer so overlapping or
+                // unaligned ranges behave like the real engine's units.
+                let mut scratch = vec![0u8; bytes];
+                for (index, byte) in scratch.iter_mut().enumerate() {
+                    *byte = self.read_phys_byte(job.source.wrapping_add(index as u32));
+                }
+                for (index, byte) in scratch.iter().enumerate() {
+                    self.write_phys_byte(job.target.wrapping_add(index as u32), *byte);
+                }
+            }
+            DmaKind::MscRead => {
+                // No medium is inserted, so a card read yields zeros.
+                for index in 0..bytes as u32 {
+                    self.write_phys_byte(job.target.wrapping_add(index), 0);
+                }
+            }
+            DmaKind::MscWrite => {}
+        }
+        self.soc.borrow_mut().finish_dma(job);
+    }
+
+    fn read_phys_byte(&self, phys: u32) -> u8 {
+        let addr = (phys & 0x1fff_ffff) as usize & (bus::RAM_SIZE - 1);
+        self.bus.ram[addr]
+    }
+
+    fn write_phys_byte(&mut self, phys: u32, value: u8) {
+        let addr = (phys & 0x1fff_ffff) as usize & (bus::RAM_SIZE - 1);
+        self.bus.ram[addr] = value;
+    }
+
+    /// Read the raised level descriptor block and hand it back to the LCD.
+    ///
+    /// The firmware stores addresses as either physical or KSEG pointers, so
+    /// try the value as written and with the two cached segment bases on top.
+    fn serve_lcd_descriptor(&mut self) {
+        let Some(fetch) = self.soc.borrow_mut().lcd.take_fetch() else {
+            return;
+        };
+        let descriptor = self
+            .resolve_guest(fetch.address, lcd::desc::BYTES)
+            .map(|base| {
+                let next = self.read_word(base + lcd::desc::NEXT);
+                let source = self.read_word(base + lcd::desc::SOURCE);
+                let fid = self.read_word(base + lcd::desc::FID);
+                let command = self.read_word(base + lcd::desc::CMD);
+                let framebuffer = self.resolve_guest(source, lcd::FRAME_BYTES);
+                lcd::Descriptor {
+                    next,
+                    source,
+                    fid,
+                    command,
+                    framebuffer,
+                }
+            });
+        self.soc
+            .borrow_mut()
+            .lcd
+            .complete_descriptor(fetch, descriptor);
+    }
+
+    /// Resolve a guest pointer to a physical address inside SDRAM.
+    fn resolve_guest(&self, value: u32, bytes: u32) -> Option<u32> {
+        let candidates = [value, value | 0x8000_0000, value | 0xa000_0000];
+        for candidate in candidates {
+            if candidate & 3 != 0 {
+                continue;
+            }
+            let phys = candidate & 0x1fff_ffff;
+            if phys >= 0x1000 && (phys as usize) + bytes as usize <= bus::RAM_SIZE {
+                return Some(phys);
+            }
+        }
+        None
+    }
+
+    fn read_word(&self, phys: u32) -> u32 {
+        let base = (phys & 0x1fff_ffff) as usize & (bus::RAM_SIZE - 1);
+        u32::from_le_bytes([
+            self.bus.ram[base],
+            self.bus.ram[base + 1],
+            self.bus.ram[base + 2],
+            self.bus.ram[base + 3],
+        ])
+    }
+
     /// Run at most `steps` instructions, stopping on a halt instruction.
     pub fn run(&mut self, steps: u64) {
         for _ in 0..steps {
@@ -102,6 +211,22 @@ impl Machine {
             }
             self.step();
         }
+    }
+
+    /// Drive a front-panel key. The firmware polls the GPIO pins directly, so
+    /// input does not need an interrupt path.
+    pub fn set_key(&mut self, key: Key, down: bool) {
+        self.soc.borrow_mut().set_key(key, down);
+    }
+
+    /// Report whether a charger is plugged into the USB port.
+    pub fn set_usb_power(&mut self, connected: bool) {
+        self.soc.borrow_mut().set_usb_power(connected);
+    }
+
+    /// Report a touch position in raw SADC codes, or release the panel.
+    pub fn set_touch(&mut self, x: u32, y: u32, down: bool) {
+        self.soc.borrow_mut().set_touch(x, y, down);
     }
 
     /// Bytes the firmware has written to the emulated UART, lossily decoded.
@@ -115,6 +240,11 @@ impl Machine {
         if enable {
             self.bus.io_log.clear();
         }
+    }
+
+    /// Restrict MMIO tracing to one physical window.
+    pub fn trace_window(&mut self, window: Option<(u32, u32)>) {
+        self.bus.trace_filter = window;
     }
 }
 
