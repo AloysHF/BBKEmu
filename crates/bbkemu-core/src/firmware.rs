@@ -8,9 +8,12 @@
 //!     ├── 4980/
 //!     │   ├── 8.BIN
 //!     │   └── E.BIN
-//!     └── 4988/
-//!         ├── 8.BIN
-//!         └── E.BIN
+//!     ├── 4988/
+//!     │   ├── 8.BIN
+//!     │   └── E.BIN
+//!     └── 7980/
+//!         ├── syscode.bin
+//!         └── nand.bin     (optional)
 //! ```
 //!
 //! Every component is matched byte-for-byte. `std::fs::read` cannot be used
@@ -27,6 +30,10 @@ pub const CORE_DIR: &str = "bbkemu";
 pub const FONT_ROM: &str = "8.BIN";
 /// OS ROM file name.
 pub const OS_ROM: &str = "E.BIN";
+/// 7980 NOR firmware file name.
+pub const NOR_7980: &str = "syscode.bin";
+/// 7980 NAND image file name.
+pub const NAND_7980: &str = "nand.bin";
 
 /// Firmware bytes for one model.
 #[derive(Debug)]
@@ -94,6 +101,61 @@ fn read_rom(
         .map_err(|error| format!("cannot read {}: {error}", path.display()))
 }
 
+/// 7980 firmware: the NOR image plus an optional NAND image.
+#[derive(Debug)]
+pub struct Firmware7980 {
+    pub nor: Vec<u8>,
+    pub nand: Option<Vec<u8>>,
+}
+
+/// Load the 7980 firmware. `syscode.bin` is required; `nand.bin` is optional
+/// and a missing file means a blank chip that the firmware formats itself.
+pub fn load_7980(system_dir: &Path) -> Result<Firmware7980, String> {
+    let model = &crate::model::MODEL_7980;
+    let dir = firmware_dir(system_dir, model).ok_or_else(|| {
+        format!(
+            "firmware directory not found: {}/bbkemu/{}\n\
+             Copy syscode.bin into that directory.",
+            system_dir.display(),
+            model.id
+        )
+    })?;
+
+    let mut missing = Vec::new();
+    let nor = read_rom(&dir, NOR_7980, &mut missing)?;
+    if !missing.is_empty() {
+        return Err(format!(
+            "missing firmware: {} in {}",
+            missing.join(", "),
+            dir.display()
+        ));
+    }
+    let nand = match exact_child(&dir, NAND_7980).filter(|path| path.is_file()) {
+        Some(path) => {
+            let image = std::fs::read(&path)
+                .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+            // A dump that is not exactly one device is not a NAND image, and
+            // the chip would silently pad or cut it.
+            if image.len() != crate::bbk7980::nand::IMAGE_SIZE {
+                return Err(format!(
+                    "{} is {} bytes; a 7980 NAND image is {} bytes.\n\
+                     Remove the file to boot from a blank chip.",
+                    path.display(),
+                    image.len(),
+                    crate::bbk7980::nand::IMAGE_SIZE
+                ));
+            }
+            Some(image)
+        }
+        None => None,
+    };
+
+    Ok(Firmware7980 {
+        nor: nor.expect("NOR image is present when nothing is missing"),
+        nand,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -135,6 +197,53 @@ mod tests {
         let error = load(&root, &crate::model::MODEL_4980).unwrap_err();
         assert!(error.contains("8.BIN"), "{error}");
         assert!(error.contains("E.BIN"), "{error}");
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn loads_the_7980_nor_with_or_without_nand() {
+        let root = temp_dir("7980");
+        let dir = root.join("bbkemu").join("7980");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("syscode.bin"), b"nor").unwrap();
+
+        let firmware = load_7980(&root).unwrap();
+        assert_eq!(firmware.nor, b"nor");
+        assert!(firmware.nand.is_none());
+
+        let image = vec![0xAA_u8; crate::bbk7980::nand::IMAGE_SIZE];
+        std::fs::write(dir.join("nand.bin"), &image).unwrap();
+        let firmware = load_7980(&root).unwrap();
+        assert_eq!(firmware.nand.as_deref(), Some(&image[..]));
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A NAND dump that is not exactly one device must be rejected: the chip
+    /// pads or cuts whatever it is given, so a truncated copy would boot on
+    /// silently wrong data.
+    #[test]
+    fn a_short_7980_nand_image_is_rejected() {
+        let root = temp_dir("7980-nand-short");
+        let dir = root.join("bbkemu").join("7980");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("syscode.bin"), b"nor").unwrap();
+        std::fs::write(dir.join("nand.bin"), b"not a device").unwrap();
+
+        let error = load_7980(&root).unwrap_err();
+        assert!(error.contains("NAND image"), "{error}");
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_7980_without_nor_names_the_missing_file() {
+        let root = temp_dir("7980-missing");
+        std::fs::create_dir_all(root.join("bbkemu").join("7980")).unwrap();
+
+        let error = load_7980(&root).unwrap_err();
+        assert!(error.contains("syscode.bin"), "{error}");
 
         std::fs::remove_dir_all(root).unwrap();
     }

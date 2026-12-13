@@ -40,6 +40,8 @@ CJK_CHARS = (
     "号词组性同音搭配缩略符欧中切换输入法辅助找插修改删除码字"
     # A4988 legends: 习语, 复数, 发音, 退出, 插入, 查找, 空格, 朗汉, 语型.
     "习数发退出空格雷"
+    # 7980 legends: 字体, 帮助, 美音.
+    "体帮美"
 )
 BRAND_CHARS = "步步高朗文4980"
 
@@ -92,12 +94,12 @@ rows = [
     "// labels without any image asset. Each entry: (char, size, metrics, alpha).",
     "",
     "pub(super) struct Glyph {",
-    "pub(super) width: usize,",
-    "pub(super) height: usize,",
-    "pub(super) x_offset: i32,",
-    "pub(super) y_offset: i32,",
-    "pub(super) advance: i32,",
-    "pub(super) alpha: &'static [u8],",
+    "    pub(super) width: usize,",
+    "    pub(super) height: usize,",
+    "    pub(super) x_offset: i32,",
+    "    pub(super) y_offset: i32,",
+    "    pub(super) advance: i32,",
+    "    pub(super) alpha: &'static [u8],",
     "}",
     "",
     "#[rustfmt::skip]",

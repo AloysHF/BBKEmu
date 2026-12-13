@@ -1,6 +1,5 @@
 tmp/
 target/
-skin-preview.png
 .claude/
 .codegraph/
 Cargo.lock
@@ -10,3 +9,4 @@ Cargo.lock
 *.exe
 *.pdb
 AGENTS.md
+skin-preview*.png

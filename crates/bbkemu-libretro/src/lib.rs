@@ -17,8 +17,8 @@ use std::panic;
 use std::path::{Path, PathBuf};
 
 use bbkemu_core::input::BbkKey;
-use bbkemu_core::lcd::LcdOrientation;
-use bbkemu_core::{firmware, model, BbkModel, Emulator};
+use bbkemu_core::lcd::{Frame, LcdOrientation};
+use bbkemu_core::{bbk7980, firmware, model, BbkModel, Emulator, Machine};
 
 #[cfg(not(target_os = "emscripten"))]
 mod presentation;
@@ -154,15 +154,16 @@ pub struct RetroGameInfo {
     meta: *const c_char,
 }
 
-/// Global emulator instance
-static mut EMULATOR: Option<Emulator> = None;
+/// Global machine instance: an A-series emulator or a 7980 board.
+static mut EMULATOR: Option<Machine> = None;
 
 /// Framebuffer for rendering (RGB565 format). Native builds allocate enough
-/// for the full device shell; wasm stays LCD-only.
+/// for the full device shell; wasm stays LCD-only, which only has to hold the
+/// largest panel.
 #[cfg(not(target_os = "emscripten"))]
 const MAX_FRAME_PIXELS: usize = MAX_DEVICE_SIZE.0 * MAX_DEVICE_SIZE.1;
 #[cfg(target_os = "emscripten")]
-const MAX_FRAME_PIXELS: usize = 159 * 96;
+const MAX_FRAME_PIXELS: usize = 240 * 120;
 static mut FRAMEBUFFER: [u16; MAX_FRAME_PIXELS] = [0; MAX_FRAME_PIXELS];
 
 /// Display presentation (device shell / LCD) for native builds.
@@ -234,7 +235,7 @@ struct RetroVariable {
 
 /// Core options in the libretro `Label; choice1|choice2` format.
 static CORE_OPTIONS: &[(&str, &str)] = &[
-    ("bbkemu_model", "BBK Model; 4980|4988"),
+    ("bbkemu_model", "BBK Model; 4980|4988|7980"),
     #[cfg(not(target_os = "emscripten"))]
     ("bbkemu_display", "Display Mode; device|lcd"),
     (
@@ -409,7 +410,9 @@ fn persist_battery_save() {
     let Some(path) = (unsafe { BATTERY_SAVE_PATH.clone() }) else {
         return;
     };
-    let Some(emu) = (unsafe { EMULATOR.as_ref() }) else {
+    // Only the A-series keeps its memory in a battery-backed flash sector; the
+    // 7980's state lives in the NAND image, which is the content file itself.
+    let Some(emu) = (unsafe { EMULATOR.as_ref() }).and_then(Machine::emulator) else {
         return;
     };
     if let Some(parent) = path.parent() {
@@ -442,7 +445,7 @@ fn firmware_root() -> Option<PathBuf> {
     }
 }
 
-/// Load the firmware ROMs for the selected model.
+/// Load the firmware ROMs for the selected A-series model.
 fn load_firmware(emu: &mut Emulator, model: &BbkModel) -> Result<(), String> {
     let root = firmware_root().ok_or_else(|| {
         format!(
@@ -455,6 +458,17 @@ fn load_firmware(emu: &mut Emulator, model: &BbkModel) -> Result<(), String> {
     emu.load_rom_8(&firmware.font);
     emu.load_rom_e(&firmware.os);
     Ok(())
+}
+
+/// Load the 7980 firmware: the NOR image from the system directory, plus the
+/// NAND image taken from the content file when one was supplied.
+fn load_firmware_7980() -> Result<bbkemu_core::firmware::Firmware7980, String> {
+    let root = firmware_root().ok_or_else(|| {
+        "the frontend did not report a system directory\n\
+         Copy syscode.bin into <system>/bbkemu/7980."
+            .to_owned()
+    })?;
+    firmware::load_7980(&root)
 }
 
 /// Model selected by the frontend, defaulting to the A4980.
@@ -540,7 +554,6 @@ unsafe fn get_variable_value(cb: RetroEnvironmentT, key: &str) -> Option<String>
 }
 
 /// Convert a 0x00RRGGBB skin pixel to RGB565 for the libretro video callback.
-#[cfg(not(target_os = "emscripten"))]
 fn rgb565(color: u32) -> u16 {
     let r = ((color >> 16) & 0xFF) as u16 >> 3;
     let g = ((color >> 8) & 0xFF) as u16 >> 2;
@@ -548,8 +561,29 @@ fn rgb565(color: u32) -> u16 {
     (r << 11) | (g << 5) | b
 }
 
-/// Apply core options from RetroArch to the emulator
-fn apply_core_options(emu: &mut Emulator) {
+/// Blit a panel frame into the framebuffer at 1:1, mapping each shade through
+/// the model's palette. Used when no device shell is drawn (wasm builds and the
+/// native fallback before the shell exists).
+fn blit_panel(frame: &Frame, shades: [u32; 4], out: &mut [u16]) -> (usize, usize) {
+    let (width, height) = (frame.width(), frame.height());
+    for y in 0..height {
+        for x in 0..width {
+            let shade = usize::from(frame.shade(x, y)).min(shades.len() - 1);
+            out[y * width + x] = rgb565(shades[shade]);
+        }
+    }
+    (width, height)
+}
+
+/// Apply core options from RetroArch to the machine.
+///
+/// Every option drives an A-series setting (LCD orientation, LCD theme, CPU and
+/// timer rate, key repeat). The 7980 board has none of those knobs, so the
+/// options are ignored there instead of pretending to take effect.
+fn apply_core_options(machine: &mut Machine) {
+    let Some(emu) = machine.emulator_mut() else {
+        return;
+    };
     unsafe {
         let Some(cb) = ENVIRONMENT_CB else {
             return;
@@ -612,9 +646,9 @@ pub extern "C" fn retro_init() {
     panic::set_hook(Box::new(|info| log::error!("BBKEmu panic: {info}")));
 
     guard((), || unsafe {
-        let mut emu = Emulator::new(&model::MODEL_4980);
-        apply_core_options(&mut emu);
-        EMULATOR = Some(emu);
+        let mut machine = Machine::new_emulator(&model::MODEL_4980);
+        apply_core_options(&mut machine);
+        EMULATOR = Some(machine);
 
         #[cfg(not(target_os = "emscripten"))]
         {
@@ -766,6 +800,11 @@ unsafe extern "C" fn keyboard_callback(
     static mut HELD_KEYCODE: u32 = 0;
     if !down {
         HELD_KEYCODE = 0;
+        // The release must reach the machine, or a 7980 matrix contact stays
+        // latched for the rest of the session.
+        if let Some(ref mut machine) = EMULATOR {
+            machine.key_up();
+        }
         return;
     }
     if keycode == HELD_KEYCODE {
@@ -773,9 +812,9 @@ unsafe extern "C" fn keyboard_callback(
     }
     HELD_KEYCODE = keycode;
 
-    if let Some(ref mut emu) = EMULATOR {
+    if let Some(ref mut machine) = EMULATOR {
         if let Some(bbk_key) = map_keyboard_to_bbk_key(keycode) {
-            emu.key_down(bbk_key);
+            machine.key_down(bbk_key);
         }
     }
 }
@@ -808,12 +847,18 @@ pub unsafe extern "C" fn retro_get_system_av_info(info: *mut RetroSystemAvInfo) 
             .map(|presentation| presentation.geometry())
             .unwrap_or_else(presentation::fallback_geometry);
         #[cfg(target_os = "emscripten")]
-        let geometry = RetroGameGeometry {
-            base_width: 159,
-            base_height: 96,
-            max_width: 159,
-            max_height: 96,
-            aspect_ratio: 0.0,
+        let geometry = {
+            let (width, height) = match EMULATOR.as_ref() {
+                Some(machine) if machine.is_7980() => (240, 120),
+                _ => (159, 96),
+            };
+            RetroGameGeometry {
+                base_width: width,
+                base_height: height,
+                max_width: width,
+                max_height: height,
+                aspect_ratio: 0.0,
+            }
         };
         (*info).geometry = geometry;
         (*info).timing.fps = 60.0;
@@ -842,12 +887,6 @@ pub unsafe extern "C" fn retro_load_game(info: *const RetroGameInfo) -> bool {
         if info.is_null() || (*info).path.is_null() {
             return fail(MISSING_CONTENT_PATH);
         }
-        let content_path = match CStr::from_ptr((*info).path).to_str() {
-            Ok(path) => Some(PathBuf::from(path)),
-            Err(_) => {
-                return fail("BBKEmu: the content path is not valid UTF-8.");
-            }
-        };
         // Frames are emitted as u16 RGB565 samples; the frontend has to know
         // that before it receives the first frame. Declare it before any
         // content is read so an unsupported format fails without doing I/O.
@@ -863,14 +902,9 @@ pub unsafe extern "C" fn retro_load_game(info: *const RetroGameInfo) -> bool {
             return fail("BBKEmu: this frontend does not support RGB565 video.");
         }
 
-        let game_data = match read_content(content_path.as_deref()) {
-            Ok(data) => data,
-            Err(message) => return fail(&message),
-        };
-
-        // The model decides which firmware directory is used, so it has to be
-        // applied before the ROMs are read. The emulator is rebuilt only when
-        // the frontend selected another model than the default.
+        // The model decides what the content file means, so it has to be known
+        // before the file is interpreted: a `.gam` card for the A-series, a
+        // NAND image (or nothing at all) for the 7980.
         #[cfg(target_os = "emscripten")]
         let bbk_model = match model_in_root(Path::new("/")) {
             Ok(Some(model)) => model,
@@ -879,13 +913,60 @@ pub unsafe extern "C" fn retro_load_game(info: *const RetroGameInfo) -> bool {
         };
         #[cfg(not(target_os = "emscripten"))]
         let bbk_model = selected_model();
+        let is_7980 = bbk_model.id == model::MODEL_7980.id;
+
+        let content_path = if info.is_null() || (*info).path.is_null() {
+            None
+        } else {
+            match CStr::from_ptr((*info).path).to_str() {
+                Ok(path) => Some(PathBuf::from(path)),
+                Err(_) => return fail("BBKEmu: the content path is not valid UTF-8."),
+            }
+        };
+
+        // The 7980 boots its own firmware and can be started without content;
+        // every A-series machine needs a game card to boot from.
+        if !is_7980 && content_path.is_none() {
+            return fail(MISSING_CONTENT_PATH);
+        }
+        let content = match content_path.as_deref() {
+            Some(path) => match read_content(Some(path)) {
+                Ok(data) => Some(data),
+                Err(message) => return fail(&message),
+            },
+            None => None,
+        };
+
+        // Rebuild the board when the frontend selected another model than the
+        // one already running. A 7980 is rebuilt on every load because its
+        // content *is* the NAND image.
         let needs_model = EMULATOR
             .as_ref()
-            .is_none_or(|emu| emu.model().id != bbk_model.id);
-        if needs_model {
-            let mut emu = Emulator::new(bbk_model);
-            apply_core_options(&mut emu);
-            EMULATOR = Some(emu);
+            .is_none_or(|machine| machine.model().id != bbk_model.id);
+        if needs_model || is_7980 {
+            let machine = if is_7980 {
+                // Content is the NAND image. Anything else — a `.gam` card,
+                // a stray file — would be silently padded or cut into the
+                // chip, so it is refused instead.
+                if let Some(image) = content.as_deref() {
+                    if image.len() != bbk7980::nand::IMAGE_SIZE {
+                        return fail(&format!(
+                            "BBKEmu: the 7980 takes a {}-byte NAND image, not {} bytes.\n\
+                             Start the core without content to boot from a blank chip.",
+                            bbk7980::nand::IMAGE_SIZE,
+                            image.len()
+                        ));
+                    }
+                }
+                let firmware = match load_firmware_7980() {
+                    Ok(firmware) => firmware,
+                    Err(message) => return fail(&format!("BBKEmu: {message}")),
+                };
+                Machine::new_7980(&firmware.nor, content.as_deref())
+            } else {
+                Machine::new_emulator(bbk_model)
+            };
+            EMULATOR = Some(machine);
         }
 
         // The shell is drawn per model, so it has to follow the selection made
@@ -896,14 +977,10 @@ pub unsafe extern "C" fn retro_load_game(info: *const RetroGameInfo) -> bool {
             presentation.sync_model(bbk_model);
         }
 
-        let Some(ref mut emu) = EMULATOR else {
+        let Some(ref mut machine) = EMULATOR else {
             return fail("BBKEmu: the core was not initialized by the frontend.");
         };
-
-        // Load the firmware ROMs before loading the game.
-        if let Err(message) = load_firmware(emu, bbk_model) {
-            return fail(&format!("BBKEmu: {message}"));
-        }
+        apply_core_options(machine);
 
         // Set input descriptors
         let inputs = [
@@ -1007,7 +1084,27 @@ pub unsafe extern "C" fn retro_load_game(info: *const RetroGameInfo) -> bool {
             );
         }
 
-        match emu.load_gam(&game_data) {
+        if is_7980 {
+            apply_joypad_remapping_for_model(bbk_model);
+            log_message(
+                RETRO_LOG_INFO,
+                "BBKEmu: 7980 firmware booted (content is the NAND image)",
+            );
+            return true;
+        }
+
+        // The A-series loads its ROMs and then the game card.
+        let Some(emu) = machine.emulator_mut() else {
+            return fail("BBKEmu: the machine is not an A-series emulator.");
+        };
+        if let Err(message) = load_firmware(emu, bbk_model) {
+            return fail(&format!("BBKEmu: {message}"));
+        }
+        let Some(game_data) = content.as_deref() else {
+            return fail(MISSING_CONTENT_PATH);
+        };
+
+        match emu.load_gam(game_data) {
             Ok(()) => {
                 // Apply model-specific joypad remapping after game is loaded
                 apply_joypad_remapping_for_model(emu.model());
@@ -1040,7 +1137,7 @@ pub extern "C" fn retro_unload_game() {
 }
 
 /// Default joypad button to BBK key mapping (A4980)
-static mut JOYK: [BbkKey; 16] = [
+const DEFAULT_JOYK: [BbkKey; 16] = [
     BbkKey::Exit,   // RETRO_DEVICE_ID_JOYPAD_B (0) -> EXIT
     BbkKey::Help,   // RETRO_DEVICE_ID_JOYPAD_Y (1) -> HELP
     BbkKey::Insert, // RETRO_DEVICE_ID_JOYPAD_SELECT (2) -> INSERT
@@ -1059,8 +1156,16 @@ static mut JOYK: [BbkKey; 16] = [
     BbkKey::Z,      // RETRO_DEVICE_ID_JOYPAD_R3 (15) -> Z
 ];
 
-/// Apply A4988-specific joypad remapping
+static mut JOYK: [BbkKey; 16] = DEFAULT_JOYK;
+
+/// Rebind the joypad for the model that is being loaded.
+///
+/// The table always starts from the A4980 defaults, so switching models in one
+/// session cannot leave the previous model's bindings in place. The 7980 is
+/// bound only to keys its shell actually carries; the rest of the A-series
+/// legends (insert, search, modify, the maths keys) have no contact there.
 unsafe fn apply_joypad_remapping_for_model(model: &BbkModel) {
+    JOYK = DEFAULT_JOYK;
     if model.bank_sys_d == 0x0E88 {
         // A4988 has a different keyboard layout
         JOYK[1] = BbkKey::Z; // Y -> Z
@@ -1069,6 +1174,12 @@ unsafe fn apply_joypad_remapping_for_model(model: &BbkModel) {
         JOYK[12] = BbkKey::Space; // L2 -> SPACE
         JOYK[13] = BbkKey::X; // R2 -> X
         JOYK[15] = BbkKey::S; // R3 -> S
+    } else if model.id == model::MODEL_7980.id {
+        JOYK[2] = BbkKey::Del; // SELECT -> DEL
+        JOYK[3] = BbkKey::HomeMenu; // START -> 目录
+        JOYK[9] = BbkKey::Space; // X -> SPACE
+        JOYK[12] = BbkKey::Input; // L2 -> 输入法
+        JOYK[13] = BbkKey::Zy; // R2 -> 中英
     }
 }
 
@@ -1081,7 +1192,7 @@ static mut JOYPAD_REPEAT: i32 = 0;
 pub extern "C" fn retro_run() {
     guard((), || {
         unsafe {
-            if let Some(ref mut emu) = EMULATOR {
+            if let Some(ref mut machine) = EMULATOR {
                 // 0. Check for core option updates
                 let mut updated = false;
                 if let Some(cb) = ENVIRONMENT_CB {
@@ -1090,7 +1201,7 @@ pub extern "C" fn retro_run() {
                         &mut updated as *mut _ as *mut c_void,
                     ) && updated
                     {
-                        apply_core_options(emu);
+                        apply_core_options(machine);
                     }
                 }
 
@@ -1110,15 +1221,19 @@ pub extern "C" fn retro_run() {
                     // Check if previously pressed button is still held
                     if JOYPAD_PRESSED >= 0 {
                         if input_cb(0, RETRO_DEVICE_JOYPAD, 0, JOYPAD_PRESSED as u32) == 0 {
-                            // Button released
+                            // Button released. The release has to reach the
+                            // machine: the 7980 latches a matrix contact and
+                            // would otherwise keep it held forever.
                             JOYPAD_PRESSED = -1;
                             JOYPAD_REPEAT = 0;
+                            machine.key_up();
                         } else {
                             // Button still held - handle repeat
                             JOYPAD_REPEAT += 1;
                             if JOYPAD_REPEAT > 20 {
                                 JOYPAD_REPEAT -= 5;
-                                emu.key_down(JOYK[JOYPAD_PRESSED as usize]);
+                                machine.key_up();
+                                machine.key_down(JOYK[JOYPAD_PRESSED as usize]);
                             }
                         }
                     }
@@ -1136,7 +1251,7 @@ pub extern "C" fn retro_run() {
                                 // New button pressed
                                 JOYPAD_PRESSED = i as i32;
                                 JOYPAD_REPEAT = 0;
-                                emu.key_down(JOYK[i as usize]);
+                                machine.key_down(JOYK[i as usize]);
                                 break;
                             }
                         }
@@ -1144,20 +1259,21 @@ pub extern "C" fn retro_run() {
                 }
 
                 // 3. Run emulation frame
-                emu.run_frame();
+                machine.run_frame();
 
                 // 4 & 5. Render and send video frame to frontend.
+                let panel = machine.frame();
+                let pressed_code = if JOYPAD_PRESSED >= 0 {
+                    machine.key_code(JOYK[JOYPAD_PRESSED as usize])
+                } else {
+                    None
+                };
+
                 #[cfg(not(target_os = "emscripten"))]
                 {
-                    let lcd = emu.render_lcd_buffer();
-                    let pressed = if JOYPAD_PRESSED >= 0 {
-                        Some(JOYK[JOYPAD_PRESSED as usize])
-                    } else {
-                        None
-                    };
                     let (frame, width, height) = PRESENTATION
                         .as_mut()
-                        .map(|presentation| presentation.render(&lcd, pressed))
+                        .map(|presentation| presentation.render(&panel, pressed_code))
                         .unwrap_or((&[][..], 0, 0));
                     if width > 0 {
                         let pixels = (width * height).min(MAX_FRAME_PIXELS);
@@ -1165,14 +1281,21 @@ pub extern "C" fn retro_run() {
                         for (slot, color) in FRAMEBUFFER.iter_mut().zip(&frame[..pixels]) {
                             *slot = rgb565(*color);
                         }
-                    } else {
+                    } else if let Some(emu) = machine.emulator_mut() {
+                        // No shell to composite into: show the bare LCD the
+                        // way the A-series always did.
                         #[allow(static_mut_refs)]
                         emu.render_lcd_with_orientation(&mut FRAMEBUFFER, false);
+                    } else {
+                        #[allow(static_mut_refs)]
+                        blit_panel(&panel, machine.model().panel_shades, &mut FRAMEBUFFER);
                     }
                     let (w, h) = if width > 0 {
                         (width, height)
-                    } else {
+                    } else if let Some(emu) = machine.emulator() {
                         (emu.display_width(), emu.display_height())
+                    } else {
+                        (panel.width(), panel.height())
                     };
                     if let Some(video_cb) = VIDEO_CB {
                         video_cb(
@@ -1186,22 +1309,32 @@ pub extern "C" fn retro_run() {
 
                 #[cfg(target_os = "emscripten")]
                 {
-                    #[allow(static_mut_refs)]
-                    emu.render_lcd_with_orientation(&mut FRAMEBUFFER, false);
+                    let (w, h) = match machine.emulator_mut() {
+                        Some(emu) => {
+                            #[allow(static_mut_refs)]
+                            emu.render_lcd_with_orientation(&mut FRAMEBUFFER, false);
+                            (emu.display_width(), emu.display_height())
+                        }
+                        None =>
+                        {
+                            #[allow(static_mut_refs)]
+                            blit_panel(&panel, machine.model().panel_shades, &mut FRAMEBUFFER)
+                        }
+                    };
                     if let Some(video_cb) = VIDEO_CB {
-                        let display_width = emu.display_width() as u32;
-                        let display_height = emu.display_height() as u32;
                         video_cb(
                             FRAMEBUFFER.as_ptr() as *const c_void,
-                            display_width,
-                            display_height,
-                            (display_width * 2) as usize,
+                            w as u32,
+                            h as u32,
+                            w * 2,
                         );
                     }
                 }
 
-                // 6. Send one frame of signed 16-bit stereo audio
-                if let Some(batch_cb) = AUDIO_BATCH_CB {
+                // 6. Send one frame of signed 16-bit stereo audio. Only the
+                // A-series has a sound chip wired up; the 7980's PSG is not
+                // emulated yet, so it stays silent rather than emitting noise.
+                if let (Some(batch_cb), Some(emu)) = (AUDIO_BATCH_CB, machine.emulator_mut()) {
                     let mut mono = [0.0f32; AUDIO_FRAMES_PER_VIDEO_FRAME];
                     emu.audio.mix_samples(&mut mono);
                     let mut stereo = [0i16; AUDIO_FRAMES_PER_VIDEO_FRAME * 2];
@@ -1247,15 +1380,27 @@ fn read_save_state_payload(data: &[u8]) -> Option<&[u8]> {
     (version == SAVE_STATE_FORMAT).then(|| &data[SAVE_STATE_HEADER_LEN..])
 }
 
+#[allow(static_mut_refs)]
 #[no_mangle]
 pub extern "C" fn retro_serialize_size() -> usize {
-    guard(0, || SAVE_STATE_CAPACITY + SAVE_STATE_HEADER_LEN)
+    guard(0, || unsafe {
+        // Only the A-series serializes. The 7980's 65C02 state is not part of
+        // the save payload yet, so advertising a size would let a frontend
+        // write a state that cannot be restored.
+        match EMULATOR.as_ref() {
+            Some(machine) if machine.emulator().is_some() => {
+                SAVE_STATE_CAPACITY + SAVE_STATE_HEADER_LEN
+            }
+            _ => 0,
+        }
+    })
 }
 
+#[allow(static_mut_refs)]
 #[no_mangle]
 pub extern "C" fn retro_serialize(data: *mut c_void, size: usize) -> bool {
     guard(false, || unsafe {
-        let Some(ref emu) = EMULATOR else {
+        let Some(emu) = EMULATOR.as_ref().and_then(Machine::emulator) else {
             return false;
         };
         if data.is_null() || size < SAVE_STATE_CAPACITY + SAVE_STATE_HEADER_LEN {
@@ -1277,10 +1422,11 @@ pub extern "C" fn retro_serialize(data: *mut c_void, size: usize) -> bool {
     })
 }
 
+#[allow(static_mut_refs)]
 #[no_mangle]
 pub extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> bool {
     guard(false, || unsafe {
-        let Some(ref mut emu) = EMULATOR else {
+        let Some(emu) = EMULATOR.as_mut().and_then(Machine::emulator_mut) else {
             return false;
         };
         if data.is_null() {
@@ -1310,10 +1456,11 @@ pub extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> bool {
 #[no_mangle]
 pub extern "C" fn retro_reset() {}
 
+#[allow(static_mut_refs)]
 #[no_mangle]
 pub extern "C" fn retro_cheat_reset() {
     guard((), || unsafe {
-        if let Some(ref mut emu) = EMULATOR {
+        if let Some(emu) = EMULATOR.as_mut().and_then(Machine::emulator_mut) {
             emu.cheat.clear();
         }
     });
@@ -1322,6 +1469,7 @@ pub extern "C" fn retro_cheat_reset() {
 /// # Safety
 ///
 /// `code` must be a valid pointer to a null-terminated C string, or null.
+#[allow(static_mut_refs)]
 #[no_mangle]
 pub unsafe extern "C" fn retro_cheat_set(index: u32, enabled: bool, code: *const c_char) {
     guard((), || {
@@ -1329,7 +1477,7 @@ pub unsafe extern "C" fn retro_cheat_set(index: u32, enabled: bool, code: *const
             return;
         }
 
-        if let Some(ref mut emu) = EMULATOR {
+        if let Some(emu) = EMULATOR.as_mut().and_then(Machine::emulator_mut) {
             let code_str = CStr::from_ptr(code);
             if let Ok(code_str) = code_str.to_str() {
                 // If the code string is empty, disable the cheat at this index
@@ -1367,10 +1515,11 @@ pub extern "C" fn retro_get_region() -> u32 {
     RETRO_REGION_NTSC
 }
 
+#[allow(static_mut_refs)]
 #[no_mangle]
 pub extern "C" fn retro_get_memory_data(id: u32) -> *mut c_void {
     guard(std::ptr::null_mut(), || unsafe {
-        if let Some(ref mut emu) = EMULATOR {
+        if let Some(emu) = EMULATOR.as_mut().and_then(Machine::emulator_mut) {
             match id {
                 RETRO_MEMORY_SAVE_RAM => {
                     // Return flash memory pointer for save RAM
@@ -1388,12 +1537,16 @@ pub extern "C" fn retro_get_memory_data(id: u32) -> *mut c_void {
     })
 }
 
+#[allow(static_mut_refs)]
 #[no_mangle]
 pub extern "C" fn retro_get_memory_size(id: u32) -> usize {
     guard(0, || {
         #[allow(static_mut_refs)]
         unsafe {
-            if EMULATOR.is_some() {
+            if EMULATOR
+                .as_ref()
+                .is_some_and(|machine| machine.emulator().is_some())
+            {
                 match id {
                     RETRO_MEMORY_SAVE_RAM => {
                         // Save area: first 0x14000 bytes of flash

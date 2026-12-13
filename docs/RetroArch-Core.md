@@ -27,8 +27,8 @@ RetroArch's `cores/` directory, and copy `bbkemu_libretro.info` to its
 3. Choose a `.gam` file.
 
 ROM files (`8.BIN` and `E.BIN`) should be placed in RetroArch's
-`system/bbkemu/<model>/` directory (`system/bbkemu/4980/` or
-`system/bbkemu/4988/`). Select the matching model in
+`system/bbkemu/<model>/` directory (`system/bbkemu/4980/`,
+`system/bbkemu/4988/`, or `system/bbkemu/7980/` for the study machine). Select the matching model in
 **Quick Menu > Core Options > BBK Model**. File names are case-sensitive.
 
 ## Mobile Platforms
@@ -77,11 +77,29 @@ without reloading the game.
 
 | Option | Values | Default | Effect |
 |---|---|---|---|
-| Display Mode | device, lcd | device | Show the whole A4980 device or only the 159×96 LCD (L3 toggles live) |
+| BBK Model | 4980, 4988, 7980 | 4980 | Machine to emulate; selects the `bbkemu/<model>/` firmware folder |
+| Display Mode | device, lcd | device | Show the whole device or only the bare LCD (L3 toggles live) |
 | Swap LCD Width/Height | portrait, landscape | portrait | Swap display dimensions for landscape orientation |
 | CPU Clock Rate | 0.25, 0.50, 0.75, 1.00, 1.50, 2.00, 3.00, 4.00, 8.00 | 1.00 | CPU speed multiplier |
 | Timer Clock Rate | 0.25, 0.50, 0.75, 1.00, 1.50, 2.00, 3.00, 4.00, 8.00 | 1.00 | Timer speed multiplier |
 | Key Repeat Interval | 0, 50, 100, 150, 200, 250, 300, 400, 500 | 0 | Minimum interval between repeated key presses (ms); 0 = no limit |
+
+### BBK Model
+
+Selects the machine and, with it, the firmware folder. The A-series models load
+`8.BIN` and `E.BIN` and run a `.gam` card. The 7980 loads `syscode.bin` from
+`system/bbkemu/7980/`, boots its own firmware, and takes the content file as a
+NAND image when one is supplied — start it without content, or with a NAND
+dump, rather than with a `.gam`.
+
+Only video and input are wired up for the 7980 so far: save states, cheats,
+audio and the CPU/timer rate options apply to the A-series only.
+
+Which 7980 titles exist is decided by the NAND image. A stock chip carries the
+built-in programs but not the dictionaries, so the dictionary entries answer
+`open file error` and the 背诵 category answers 您需要下载字典数据 — the firmware's
+own response to a chip without downloaded dictionary data, not an emulation
+fault.
 
 ### Swap LCD Width/Height
 

@@ -2,16 +2,17 @@
 //!
 //! The skin is rendered entirely from raster primitives and embedded glyph
 //! data — no image assets are loaded at runtime. A frontend copies its static
-//! shell pixels, overlays the current 159x96 LCD framebuffer into the screen
+//! shell pixels, overlays the current panel framebuffer into the screen
 //! rectangle, and optionally dims the key that is currently pressed.
 //!
-//! Both models of the family are supported: the A4980 and the A4988 each get
-//! their own shell, drawn in the pixel space of their own reference photo.
+//! Every supported model gets its own shell, drawn in the pixel space of its
+//! own reference photo: the monochrome A4980 and A4988, and the four-shade
+//! 7980.
 
 use anyhow::{Context, Result};
 use bbkemu_core::input::BbkKey;
-use bbkemu_core::lcd::{LCD_HEIGHT, LCD_WIDTH};
-use bbkemu_core::model::{BbkModel, MODEL_4988};
+use bbkemu_core::lcd::{Frame, Geometry};
+use bbkemu_core::model::{BbkModel, MODEL_4988, MODEL_7980};
 
 mod code_skin;
 
@@ -20,7 +21,7 @@ const HEIGHT_PER_SCALE: usize = 150;
 pub const DEFAULT_DEVICE_SCALE: u32 = 4;
 
 /// Largest device shell at the default scale. Frontends that allocate one
-/// buffer for either model use this upper bound.
+/// buffer for any model use this upper bound.
 pub const MAX_DEVICE_SIZE: (usize, usize) = (619, 600);
 
 #[derive(Clone, Copy, Debug)]
@@ -54,10 +55,11 @@ struct SkinSpec {
     /// the empty backdrop of the photograph and is cropped away, so the shell
     /// fills the window edge to edge like a real device photo.
     device: Rect,
-    /// Source-space rectangle of the monochrome LCD glass.
+    /// Source-space rectangle of the LCD glass.
     screen: Rect,
-    lcd_background: u32,
-    lcd_foreground: u32,
+    /// Panel shades, darkest index is the ink. The A-series drives two shades
+    /// (light paper, dark ink); the 7980 drives four grey steps.
+    lcd_shades: [u32; 4],
 }
 
 fn spec(model: &BbkModel) -> SkinSpec {
@@ -82,8 +84,31 @@ fn spec(model: &BbkModel) -> SkinSpec {
                 width: 884,
                 height: 314,
             },
-            lcd_background: 0x0073_897C,
-            lcd_foreground: 0x0014_1814,
+            lcd_shades: model.panel_shades,
+        }
+    } else if model.id == MODEL_7980.id {
+        // Measured on res/7980.png (1088x1445): a taller, slimmer body than the
+        // A-series, with a 240x120 four-shade panel.
+        SkinSpec {
+            source: Rect {
+                x: 0,
+                y: 0,
+                width: 1088,
+                height: 1445,
+            },
+            device: Rect {
+                x: 14,
+                y: 14,
+                width: 1062,
+                height: 1385,
+            },
+            screen: Rect {
+                x: 172,
+                y: 148,
+                width: 744,
+                height: 407,
+            },
+            lcd_shades: model.panel_shades,
         }
     } else {
         // Measured on res/4980.png (1297x1212), device from (58,42); the LCD
@@ -107,10 +132,19 @@ fn spec(model: &BbkModel) -> SkinSpec {
                 width: 697,
                 height: 316,
             },
-            // Sampled from the unpowered glass in the photograph: ~#718677.
-            lcd_background: 0x0076_897A,
-            lcd_foreground: 0x0010_1410,
+            lcd_shades: model.panel_shades,
         }
+    }
+}
+
+/// The panel a model drives, in its own pixel space: monochrome 159x96 for the
+/// A-series, four shades at 240x120 for the 7980. Frontends that show the bare
+/// LCD size their buffer and geometry from this.
+pub fn panel_geometry(model: &BbkModel) -> Geometry {
+    if model.id == MODEL_7980.id {
+        bbkemu_core::bbk7980::lcd::geometry()
+    } else {
+        Geometry::monochrome(usize::from(model.lcd_width), usize::from(model.lcd_height))
     }
 }
 
@@ -137,6 +171,9 @@ pub fn device_size(model: &BbkModel, display_scale: u32) -> Result<(usize, usize
 #[derive(Clone, Copy, Debug)]
 struct KeyRegion {
     key: BbkKey,
+    /// Device key code: the `BbkKey` discriminant for the A-series, or the
+    /// 64-contact matrix position for the 7980.
+    code: u8,
     rect: Rect,
 }
 
@@ -147,6 +184,7 @@ pub struct DeviceSkin {
     height: usize,
     pixels: Vec<u32>,
     spec: SkinSpec,
+    panel: Geometry,
     keys: Vec<KeyRegion>,
 }
 
@@ -175,6 +213,7 @@ impl DeviceSkin {
             height,
             pixels,
             spec,
+            panel: panel_geometry(model),
             keys,
         })
     }
@@ -192,25 +231,47 @@ impl DeviceSkin {
         self.height
     }
 
-    /// Draw the shell, live LCD and pressed-key feedback into `output`.
-    pub fn render_into(
-        &self,
-        lcd: &[bool; LCD_WIDTH * LCD_HEIGHT],
-        pressed: Option<BbkKey>,
-        output: &mut Vec<u32>,
-    ) {
+    /// The panel shades this model draws with, lightest first. LCD-only
+    /// frontends use the same palette as the glass in the shell.
+    pub fn lcd_shades(&self) -> [u32; 4] {
+        self.spec.lcd_shades
+    }
+
+    /// The panel this shell surrounds.
+    pub fn panel(&self) -> Geometry {
+        self.panel
+    }
+
+    /// Draw the shell, live LCD and pressed-key feedback into `output`. The
+    /// pressed key is a `BbkKey`; use [`Self::render_into_code`] for the 7980,
+    /// whose keys are matrix contacts.
+    pub fn render_into(&self, lcd: &Frame, pressed: Option<BbkKey>, output: &mut Vec<u32>) {
+        self.render_into_code(lcd, pressed.map(|key| key as u8), output);
+    }
+
+    /// Draw the shell, live LCD and pressed-key feedback, addressed by the
+    /// device key code (a matrix position on the 7980).
+    pub fn render_into_code(&self, lcd: &Frame, pressed: Option<u8>, output: &mut Vec<u32>) {
         output.clear();
         output.extend_from_slice(&self.pixels);
         self.render_lcd(output, lcd);
-        if let Some(key) = pressed {
-            if let Some(region) = self.keys.iter().find(|region| region.key == key) {
-                self.darken(output, region.rect);
-            }
+        if let Some(code) = pressed {
+            self.darken(output, code);
         }
     }
 
     /// Translate a window-buffer coordinate into a BBK key press.
     pub fn hit_test(&self, x: usize, y: usize) -> Option<BbkKey> {
+        self.region_at(x, y).map(|region| region.key)
+    }
+
+    /// Translate a window-buffer coordinate into a device key code. For the
+    /// 7980 this is the matrix position the frontend feeds to the board.
+    pub fn hit_test_code(&self, x: usize, y: usize) -> Option<u8> {
+        self.region_at(x, y).map(|region| region.code)
+    }
+
+    fn region_at(&self, x: usize, y: usize) -> Option<&KeyRegion> {
         if x >= self.width || y >= self.height {
             return None;
         }
@@ -224,10 +285,9 @@ impl DeviceSkin {
         self.keys
             .iter()
             .find(|region| region.rect.contains(source_x, source_y))
-            .map(|region| region.key)
     }
 
-    fn render_lcd(&self, output: &mut [u32], lcd: &[bool; LCD_WIDTH * LCD_HEIGHT]) {
+    fn render_lcd(&self, output: &mut [u32], frame: &Frame) {
         let screen = self.spec.screen;
         let x0 = self.scale_x(screen.x);
         let y0 = self.scale_y(screen.y);
@@ -235,24 +295,24 @@ impl DeviceSkin {
         let y1 = self.scale_y(screen.y + screen.height);
 
         for y in y0..y1 {
-            let source_y = (y - y0) * LCD_HEIGHT / (y1 - y0);
+            let source_y = (y - y0) * frame.height() / (y1 - y0);
             for x in x0..x1 {
-                let source_x = (x - x0) * LCD_WIDTH / (x1 - x0);
-                let pixel = lcd[source_y * LCD_WIDTH + source_x];
-                output[y * self.width + x] = if pixel {
-                    self.spec.lcd_foreground
-                } else {
-                    self.spec.lcd_background
-                };
+                let source_x = (x - x0) * frame.width() / (x1 - x0);
+                let shade = frame.shade(source_x, source_y) as usize;
+                output[y * self.width + x] = self.spec.lcd_shades[shade.min(3)];
             }
         }
     }
 
-    fn darken(&self, output: &mut [u32], region: Rect) {
-        let x0 = self.scale_x(region.x);
-        let y0 = self.scale_y(region.y);
-        let x1 = self.scale_x(region.x + region.width).min(self.width);
-        let y1 = self.scale_y(region.y + region.height).min(self.height);
+    fn darken(&self, output: &mut [u32], code: u8) {
+        let Some(region) = self.keys.iter().find(|region| region.code == code) else {
+            return;
+        };
+        let rect = region.rect;
+        let x0 = self.scale_x(rect.x);
+        let y0 = self.scale_y(rect.y);
+        let x1 = self.scale_x(rect.x + rect.width).min(self.width);
+        let y1 = self.scale_y(rect.y + rect.height).min(self.height);
         for y in y0..y1 {
             for x in x0..x1 {
                 let pixel = output[y * self.width + x];
@@ -289,9 +349,29 @@ pub fn render_rgb(output: &[u32]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bbkemu_core::model::{MODEL_4980, MODEL_4988};
+    use bbkemu_core::model::{MODEL_4980, MODEL_4988, MODEL_7980};
 
-    const MODELS: [&BbkModel; 2] = [&MODEL_4980, &MODEL_4988];
+    const MODELS: [&BbkModel; 3] = [&MODEL_4980, &MODEL_4988, &MODEL_7980];
+
+    /// Every model draws the panel its own hardware drives, and the shell
+    /// reports the same geometry a bare-LCD frontend would use.
+    #[test]
+    fn the_shell_reports_the_panel_of_its_model() {
+        for model in MODELS {
+            let skin = DeviceSkin::code(model, 2).expect("skin must render");
+            assert_eq!(skin.panel(), panel_geometry(model));
+            assert_eq!(skin.lcd_shades(), model.panel_shades);
+        }
+        assert_eq!(panel_geometry(&MODEL_7980).levels, 4);
+        assert_eq!(panel_geometry(&MODEL_4980).levels, 2);
+        assert_eq!(
+            (
+                panel_geometry(&MODEL_7980).width,
+                panel_geometry(&MODEL_7980).height
+            ),
+            (240, 120)
+        );
+    }
 
     /// FNV-1a over the rendered pixels. The shell is redrawn from code, so any
     /// accidental change to a coordinate or a colour shows up here even when
@@ -319,22 +399,30 @@ mod tests {
         );
     }
 
+    /// Every model is drawn from its own measurements, so no two shells may
+    /// share a drawing.
     #[test]
-    fn both_models_render_and_differ_from_each_other() {
-        let a4980 = DeviceSkin::code(&MODEL_4980, 2).expect("skin must render");
-        let a4988 = DeviceSkin::code(&MODEL_4988, 2).expect("skin must render");
-        assert_eq!(a4988.model_id(), "4988");
-        assert_ne!(
-            fingerprint(&a4980.pixels),
-            fingerprint(&a4988.pixels),
-            "the two models must not share one drawing"
-        );
-        // Both crops are tight to their own body, so the two shells are close
-        // in aspect but never identical in size.
-        assert_ne!(
-            (a4980.width(), a4980.height()),
-            (a4988.width(), a4988.height())
-        );
+    fn every_model_renders_a_distinct_shell() {
+        let skins: Vec<DeviceSkin> = MODELS
+            .iter()
+            .map(|model| DeviceSkin::code(model, 2).expect("skin must render"))
+            .collect();
+        for (index, skin) in skins.iter().enumerate() {
+            assert_eq!(skin.model_id(), MODELS[index].id);
+            for other in &skins[index + 1..] {
+                assert_ne!(
+                    fingerprint(&skin.pixels),
+                    fingerprint(&other.pixels),
+                    "{} and {} must not share one drawing",
+                    skin.model_id(),
+                    other.model_id()
+                );
+                assert_ne!(
+                    (skin.width(), skin.height()),
+                    (other.width(), other.height())
+                );
+            }
+        }
     }
 
     #[test]
@@ -441,8 +529,8 @@ mod tests {
     }
 
     #[test]
-    fn every_letter_key_of_both_models_is_reachable() {
-        let wants: [(u8, &[BbkKey]); 2] = [
+    fn every_letter_key_of_every_model_is_reachable() {
+        let wants: [(u8, &[BbkKey]); 3] = [
             (
                 0,
                 &[
@@ -468,6 +556,31 @@ mod tests {
                     BbkKey::Enter,
                 ],
             ),
+            (
+                2,
+                &[
+                    BbkKey::Q,
+                    BbkKey::P,
+                    BbkKey::A,
+                    BbkKey::M,
+                    BbkKey::Key1,
+                    BbkKey::Key0,
+                    BbkKey::Space,
+                    BbkKey::Enter,
+                    BbkKey::Exit,
+                    BbkKey::Help,
+                    BbkKey::Del,
+                    BbkKey::HomeMenu,
+                    BbkKey::Input,
+                    BbkKey::Zy,
+                    BbkKey::PgUp,
+                    BbkKey::PgDn,
+                    BbkKey::Up,
+                    BbkKey::Down,
+                    BbkKey::Left,
+                    BbkKey::Right,
+                ],
+            ),
         ];
         for (index, model) in MODELS.iter().enumerate() {
             let skin = DeviceSkin::code(model, 2).expect("skin must render");
@@ -486,17 +599,18 @@ mod tests {
     fn skin_renders_and_lcd_overlay_is_visible() {
         for model in MODELS {
             let skin = DeviceSkin::code(model, 1).expect("skin must render");
-            assert_eq!(skin.width(), if model.id == "4988" { 150 } else { 154 });
+            assert_eq!(skin.width(), device_size(model, 1).expect("size").0);
             assert_eq!(skin.height(), 150);
 
+            let geometry = panel_geometry(model);
             let mut output = Vec::new();
-            let blank = [false; LCD_WIDTH * LCD_HEIGHT];
+            let blank = Frame::blank(geometry);
             skin.render_into(&blank, None, &mut output);
             let blank_buffer = output.clone();
 
             // At small scales the LCD is downsampled, so compare whole buffers
             // instead of probing a single pixel.
-            let filled = [true; LCD_WIDTH * LCD_HEIGHT];
+            let filled = Frame::new(geometry, vec![geometry.levels - 1; geometry.pixels()]);
             skin.render_into(&filled, None, &mut output);
             assert_ne!(
                 blank_buffer, output,

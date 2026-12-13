@@ -1,4 +1,5 @@
-//! LCD display emulation (159x96 monochrome)
+//! LCD display emulation (159x96 monochrome), plus the model-neutral frame
+//! that frontends render from.
 
 pub const LCD_WIDTH: usize = 159;
 pub const LCD_HEIGHT: usize = 96;
@@ -284,6 +285,12 @@ impl Lcd {
         &self.pixels
     }
 
+    /// The current display as a model-neutral frame. Lit pixels map to the
+    /// darkest shade, exactly as the panel draws them.
+    pub fn frame(&self) -> Frame {
+        Frame::from_mono(&self.pixels, LCD_WIDTH, LCD_HEIGHT)
+    }
+
     /// Check if display has been updated
     pub fn is_dirty(&self) -> bool {
         self.dirty
@@ -292,6 +299,107 @@ impl Lcd {
     /// Clear dirty flag
     pub fn clear_dirty(&mut self) {
         self.dirty = false;
+    }
+}
+
+/// The size and shading of a panel, independent of the machine driving it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Geometry {
+    /// Panel width in pixels.
+    pub width: usize,
+    /// Panel height in pixels.
+    pub height: usize,
+    /// Distinct shades per pixel: 2 for the monochrome A-series, 4 for the
+    /// 7980's two-bit grey panel.
+    pub levels: u8,
+}
+
+impl Geometry {
+    /// A monochrome panel of the given size.
+    pub const fn monochrome(width: usize, height: usize) -> Self {
+        Self {
+            width,
+            height,
+            levels: 2,
+        }
+    }
+
+    /// Number of pixels in one frame.
+    pub const fn pixels(self) -> usize {
+        self.width * self.height
+    }
+}
+
+/// One decoded panel frame.
+///
+/// Pixels are row-major, one byte per pixel, and each value is in `0..levels`.
+/// Shade `0` is the lightest (the paper of a reflective LCD) and
+/// `levels - 1` the darkest (the ink). The A-series maps its unlit pixels to
+/// `0` and its lit pixels to `1`; the 7980's two-bit framebuffer already
+/// stores `0` for a cleared pixel, so a blank panel is all zeroes.
+pub struct Frame {
+    geometry: Geometry,
+    /// Pixels, row-major.
+    pub pixels: Vec<u8>,
+}
+
+impl Frame {
+    /// Build a frame from its geometry and a full row-major pixel buffer. The
+    /// pixel values are trusted to stay in `0..levels`.
+    pub fn new(geometry: Geometry, pixels: Vec<u8>) -> Self {
+        Self { geometry, pixels }
+    }
+
+    /// A blank (all-light) frame of the given geometry.
+    pub fn blank(geometry: Geometry) -> Self {
+        Self {
+            pixels: vec![0; geometry.pixels()],
+            geometry,
+        }
+    }
+
+    /// A monochrome frame from an A-series bit plane: `true` means lit, which
+    /// is the darkest shade, so it maps to `levels - 1`.
+    pub fn from_mono(pixels: &[bool], width: usize, height: usize) -> Self {
+        let mut frame = Self::blank(Geometry::monochrome(width, height));
+        for (index, &lit) in pixels.iter().enumerate() {
+            frame.pixels[index] = if lit { 1 } else { 0 };
+        }
+        frame
+    }
+
+    /// Panel width in pixels.
+    pub fn width(&self) -> usize {
+        self.geometry.width
+    }
+
+    /// Panel height in pixels.
+    pub fn height(&self) -> usize {
+        self.geometry.height
+    }
+
+    /// Number of distinct shades per pixel.
+    pub fn levels(&self) -> u8 {
+        self.geometry.levels
+    }
+
+    /// The frame's geometry.
+    pub fn geometry(&self) -> Geometry {
+        self.geometry
+    }
+
+    /// Shade at a pixel; out-of-range points read as the lightest shade.
+    pub fn shade(&self, x: usize, y: usize) -> u8 {
+        if x < self.geometry.width && y < self.geometry.height {
+            self.pixels[y * self.geometry.width + x]
+        } else {
+            0
+        }
+    }
+
+    /// Whether nothing at all is drawn: every pixel is at the lightest shade.
+    pub fn is_blank(&self) -> bool {
+        self.pixels.iter().all(|&level| level == 0)
     }
 }
 
@@ -349,5 +457,29 @@ impl<'a> GlyphView<'a> {
         } else {
             false
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The neutral shade order is light-first: `0` is the paper, `levels - 1`
+    /// the ink. The A-series lit pixel is ink, so it maps to the darker shade.
+    #[test]
+    fn a_monochrome_frame_maps_lit_pixels_to_the_dark_shade() {
+        let frame = Frame::from_mono(&[false, true, false], 3, 1);
+        assert_eq!(frame.levels(), 2);
+        assert_eq!(&frame.pixels, &[0, 1, 0]);
+        assert!(!frame.is_blank());
+    }
+
+    /// A cleared panel reads all `0`, the lightest shade, and counts as blank.
+    #[test]
+    fn a_blank_frame_is_all_light() {
+        let frame = Frame::blank(Geometry::monochrome(4, 2));
+        assert!(frame.is_blank());
+        assert_eq!(frame.shade(0, 0), 0);
+        assert_eq!(frame.shade(3, 1), 0);
     }
 }
