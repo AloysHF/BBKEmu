@@ -1,13 +1,12 @@
 //! Device/LCD display mode management for the libretro core.
 //!
-//! Encapsulates the code-drawn A4980/A4988 shell, the core option that selects
-//! the display mode, the L3 toggle, and geometry updates sent to the frontend.
+//! Encapsulates the code-drawn product shell, the core option that selects the
+//! display mode, the L3 toggle, and geometry updates sent to the frontend.
 
 use std::ffi::CStr;
 use std::ptr;
 
-use bbkemu_core::input::BbkKey;
-use bbkemu_core::lcd::{LCD_HEIGHT, LCD_WIDTH};
+use bbkemu_core::lcd::{Frame, Geometry};
 use bbkemu_core::model::BbkModel;
 use bbkemu_ui::{DeviceSkin, DEFAULT_DEVICE_SCALE, MAX_DEVICE_SIZE};
 
@@ -71,6 +70,9 @@ unsafe fn selected_mode() -> DisplayMode {
 /// Owns the skin and the composited frame, and tracks display-mode changes.
 pub(super) struct Presentation {
     skin: DeviceSkin,
+    /// Panel geometry of the model the skin was drawn for; LCD-only mode sizes
+    /// its buffer from this instead of assuming the A-series panel.
+    panel: Geometry,
     frame: Vec<u32>,
     mode: DisplayMode,
     configured_mode: DisplayMode,
@@ -95,6 +97,7 @@ impl Presentation {
         }
         match DeviceSkin::code(model, DEFAULT_DEVICE_SCALE) {
             Ok(skin) => {
+                self.panel = skin.panel();
                 self.skin = skin;
                 true
             }
@@ -108,7 +111,7 @@ impl Presentation {
     fn size_for(&self, mode: DisplayMode) -> (usize, usize) {
         match mode {
             DisplayMode::Device => (self.skin.width(), self.skin.height()),
-            DisplayMode::Lcd => (LCD_WIDTH, LCD_HEIGHT),
+            DisplayMode::Lcd => (self.panel.width, self.panel.height),
         }
     }
 
@@ -125,6 +128,7 @@ impl Presentation {
 
     fn with_skin(skin: DeviceSkin, mode: DisplayMode) -> Self {
         Self {
+            panel: skin.panel(),
             skin,
             frame: Vec::new(),
             mode,
@@ -183,27 +187,23 @@ impl Presentation {
         toggle_down
     }
 
-    /// Composite the device shell with the live LCD framebuffer.
-    pub(super) fn render(
-        &mut self,
-        lcd: &[bool; LCD_WIDTH * LCD_HEIGHT],
-        pressed: Option<BbkKey>,
-    ) -> (&[u32], usize, usize) {
+    /// Composite the device shell with the live panel frame.
+    ///
+    /// `pressed` is a device key code: the `BbkKey` discriminant on the
+    /// A-series, the key-matrix position on the 7980.
+    pub(super) fn render(&mut self, lcd: &Frame, pressed: Option<u8>) -> (&[u32], usize, usize) {
         let (width, height) = self.size_for(self.mode);
         if self.mode == DisplayMode::Device {
-            self.skin.render_into(lcd, pressed, &mut self.frame);
+            self.skin.render_into_code(lcd, pressed, &mut self.frame);
         } else {
             // Keep a valid frame for frontends that reuse the last buffer.
             self.frame.clear();
-            self.frame.resize(width * height, 0x00A8_B8A0);
-            for y in 0..LCD_HEIGHT {
-                for x in 0..LCD_WIDTH {
-                    let color = if lcd[y * LCD_WIDTH + x] {
-                        0x0014_1814
-                    } else {
-                        0x00A8_B8A0
-                    };
-                    self.frame[y * width + x] = color;
+            self.frame.resize(width * height, self.skin.lcd_shades()[0]);
+            let shades = self.skin.lcd_shades();
+            for y in 0..height {
+                for x in 0..width {
+                    let shade = lcd.shade(x, y) as usize;
+                    self.frame[y * width + x] = shades[shade.min(shades.len() - 1)];
                 }
             }
         }
@@ -214,13 +214,14 @@ impl Presentation {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bbkemu_core::model::{MODEL_4980, MODEL_4988, MODEL_7980};
+    use bbkemu_ui::panel_geometry;
 
     #[test]
     fn mode_geometry_matches_rendered_frame() {
-        let skin = DeviceSkin::code(&bbkemu_core::model::MODEL_4980, DEFAULT_DEVICE_SCALE)
-            .expect("skin must render");
+        let skin = DeviceSkin::code(&MODEL_4980, DEFAULT_DEVICE_SCALE).expect("skin must render");
         let mut presentation = Presentation::with_skin(skin, DisplayMode::Device);
-        let lcd = [false; LCD_WIDTH * LCD_HEIGHT];
+        let lcd = Frame::blank(panel_geometry(&MODEL_4980));
         for mode in [DisplayMode::Device, DisplayMode::Lcd] {
             presentation.mode = mode;
             let geometry = presentation.geometry();
@@ -233,25 +234,41 @@ mod tests {
         }
     }
 
+    /// Each model's LCD-only view is its own panel, and the 7980's four shades
+    /// survive into the composited buffer.
+    #[test]
+    fn lcd_mode_uses_the_panel_of_the_loaded_model() {
+        for model in [&MODEL_4980, &MODEL_4988, &MODEL_7980] {
+            let skin = DeviceSkin::code(model, DEFAULT_DEVICE_SCALE).expect("skin must render");
+            let mut presentation = Presentation::with_skin(skin, DisplayMode::Lcd);
+            let geometry = panel_geometry(model);
+            let deepest = Frame::new(geometry, vec![geometry.levels - 1; geometry.pixels()]);
+            let (frame, width, height) = presentation.render(&deepest, None);
+            assert_eq!((width, height), (geometry.width, geometry.height));
+            assert_eq!(
+                frame[0],
+                model.panel_shades[usize::from(geometry.levels) - 1]
+            );
+        }
+    }
+
     #[test]
     fn geometry_max_holds_every_shell() {
         let geometry = fallback_geometry();
         assert_eq!(geometry.max_width as usize, MAX_DEVICE_SIZE.0);
         assert_eq!(geometry.max_height as usize, MAX_DEVICE_SIZE.1);
-        for model in [
-            &bbkemu_core::model::MODEL_4980,
-            &bbkemu_core::model::MODEL_4988,
-        ] {
+        for model in [&MODEL_4980, &MODEL_4988, &MODEL_7980] {
             let skin = DeviceSkin::code(model, DEFAULT_DEVICE_SCALE).expect("skin must render");
             let mut presentation = Presentation::with_skin(skin, DisplayMode::Device);
             let device = presentation.geometry();
             assert!(device.base_width as usize <= geometry.max_width as usize);
             assert!(device.base_height as usize <= geometry.max_height as usize);
-            // Switching models re-cuts the shell, so the geometry follows it.
+            // Switching models re-cuts the shell and the panel, so the geometry
+            // follows both.
             let other = if model.id == "4980" {
-                &bbkemu_core::model::MODEL_4988
+                &MODEL_7980
             } else {
-                &bbkemu_core::model::MODEL_4980
+                &MODEL_4980
             };
             assert!(presentation.sync_model(other));
             assert!(!presentation.sync_model(other));
@@ -262,6 +279,7 @@ mod tests {
                 (width as u32, height as u32)
             );
             assert_eq!(presentation.skin.model_id(), other.id);
+            assert_eq!(presentation.panel, panel_geometry(other));
         }
     }
 }

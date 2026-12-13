@@ -11,10 +11,10 @@ use anyhow::Result;
 use clap::Parser;
 
 use bbkemu_core::input::BbkKey;
-use bbkemu_core::lcd::LcdOrientation;
+use bbkemu_core::lcd::{Frame, LcdOrientation};
 use bbkemu_core::save::SaveState;
-use bbkemu_core::{model, BbkModel, Emulator};
-use bbkemu_ui::DeviceSkin;
+use bbkemu_core::{firmware, model, BbkModel, Machine};
+use bbkemu_ui::{panel_geometry, DeviceSkin};
 use softbuffer::{Context, Surface};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
@@ -48,7 +48,7 @@ struct Cli {
     #[arg(short, long)]
     fullscreen: bool,
 
-    /// BBK model: 4980 or 4988
+    /// BBK model: 4980, 4988 or 7980
     #[arg(short, long, default_value = "4980")]
     model: String,
 
@@ -68,7 +68,7 @@ struct Cli {
     #[arg(long)]
     swap_lcd: bool,
 
-    /// Show only the 159x96 LCD instead of the whole device
+    /// Show only the LCD instead of the whole device
     #[arg(long = "lcd-only")]
     lcd_only: bool,
 
@@ -139,80 +139,125 @@ fn main() -> Result<()> {
     log::info!("BBKEmu starting...");
 
     // Select model
-    let bbk_model: &'static BbkModel = model::from_id(&cli.model)
-        .ok_or_else(|| anyhow::anyhow!("unknown model '{}': expected 4980 or 4988", cli.model))?;
+    let bbk_model: &'static BbkModel = model::from_id(&cli.model).ok_or_else(|| {
+        anyhow::anyhow!("unknown model '{}': expected 4980, 4988 or 7980", cli.model)
+    })?;
+    let is_7980 = bbk_model.id == model::MODEL_7980.id;
 
     log::info!("Creating emulator...");
-    let mut emu = Emulator::new(bbk_model);
-    if cli.swap_lcd {
-        emu.set_lcd_orientation(LcdOrientation::Landscape);
-        log::info!("LCD orientation: Landscape (swapped)");
-    }
-    emu.set_cpu_rate(cli.cpu_rate);
-    emu.set_timer_rate(cli.timer_rate);
-    emu.set_key_repeat_interval(cli.key_repeat_interval);
-    log::info!(
-        "CPU rate: {}x, Timer rate: {}x, Key repeat interval: {}ms",
-        emu.cpu_rate(),
-        emu.timer_rate(),
-        emu.key_repeat_interval()
-    );
-
-    // Add cheat codes
-    for cheat_code in &cli.cheat {
-        if let Some(id) = emu.cheat.add_cheat(cheat_code) {
-            log::info!("Added cheat {}: {}", id, cheat_code);
-        } else {
-            log::warn!("Invalid cheat code: {}", cheat_code);
+    let (mut machine, save_path, flash_path) = if is_7980 {
+        if cli.game.is_some() {
+            anyhow::bail!(
+                "the 7980 runs its own firmware and has no game-card slot; \
+                 run it without a GAME argument"
+            );
         }
-    }
-
-    log::info!("Emulator created");
-
-    // Load the firmware from the fixed per-model directory.
-    let firmware = bbkemu_core::firmware::load(&cli.system_dir, bbk_model)
-        .map_err(|error| anyhow::anyhow!("{}: {error}", bbk_model.name))?;
-    emu.load_rom_8(&firmware.font);
-    emu.load_rom_e(&firmware.os);
-
-    // Load the game, or boot the firmware on its own when no game is given:
-    // without a card the OS comes up as the dictionary it is.
-    let (save_path, flash_path) = match &cli.game {
-        Some(game) => {
-            let game_data = fs::read(game)?;
-            emu.load_gam(&game_data)?;
-            log::info!("Game: {}", game.display());
-            (game.with_extension("sav"), None)
+        // The 7980 boots from NOR flash, with the NAND image (when one was
+        // dumped next to it) standing in for its internal storage.
+        let loaded = firmware::load_7980(&cli.system_dir)
+            .map_err(|error| anyhow::anyhow!("{}: {error}", bbk_model.name))?;
+        log::info!(
+            "Firmware: {} bytes NOR, NAND {}",
+            loaded.nor.len(),
+            match loaded.nand.as_ref() {
+                Some(nand) => format!("{} bytes", nand.len()),
+                None => "blank".to_owned(),
+            }
+        );
+        (
+            Machine::new_7980(&loaded.nor, loaded.nand.as_deref()),
+            PathBuf::new(),
+            None,
+        )
+    } else {
+        let mut emu = bbkemu_core::Emulator::new(bbk_model);
+        if cli.swap_lcd {
+            emu.set_lcd_orientation(LcdOrientation::Landscape);
+            log::info!("LCD orientation: Landscape (swapped)");
         }
-        None => {
-            let model_dir = bbkemu_core::firmware::firmware_dir(&cli.system_dir, bbk_model)
-                .ok_or_else(|| {
-                    anyhow::anyhow!("{}: firmware directory not found", bbk_model.name)
-                })?;
-            let flash_path = model_dir.join(FLASH_IMAGE);
-            // The chip keeps whatever the last session left in it; a machine
-            // that has never run boots from a blank, erased chip and formats
-            // it itself.
-            let image = match fs::read(&flash_path) {
-                Ok(image) => {
-                    log::info!("Flash image: {}", flash_path.display());
-                    Some(image)
-                }
-                Err(error) if error.kind() == ErrorKind::NotFound => None,
-                Err(error) => return Err(error.into()),
-            };
-            emu.boot(image.as_deref());
-            log::info!("Dictionary mode: no game card");
-            (model_dir.join(STATE_FILE), Some(flash_path))
+        emu.set_cpu_rate(cli.cpu_rate);
+        emu.set_timer_rate(cli.timer_rate);
+        emu.set_key_repeat_interval(cli.key_repeat_interval);
+        log::info!(
+            "CPU rate: {}x, Timer rate: {}x, Key repeat interval: {}ms",
+            emu.cpu_rate(),
+            emu.timer_rate(),
+            emu.key_repeat_interval()
+        );
+
+        // Add cheat codes
+        for cheat_code in &cli.cheat {
+            if let Some(id) = emu.cheat.add_cheat(cheat_code) {
+                log::info!("Added cheat {}: {}", id, cheat_code);
+            } else {
+                log::warn!("Invalid cheat code: {}", cheat_code);
+            }
         }
+
+        // Load the firmware from the fixed per-model directory.
+        let loaded = firmware::load(&cli.system_dir, bbk_model)
+            .map_err(|error| anyhow::anyhow!("{}: {error}", bbk_model.name))?;
+        emu.load_rom_8(&loaded.font);
+        emu.load_rom_e(&loaded.os);
+
+        // Load the game, or boot the firmware on its own when no game is
+        // given: without a card the OS comes up as the dictionary it is.
+        let paths = match &cli.game {
+            Some(game) => {
+                let game_data = fs::read(game)?;
+                emu.load_gam(&game_data)?;
+                log::info!("Game: {}", game.display());
+                (game.with_extension("sav"), None)
+            }
+            None => {
+                let model_dir =
+                    firmware::firmware_dir(&cli.system_dir, bbk_model).ok_or_else(|| {
+                        anyhow::anyhow!("{}: firmware directory not found", bbk_model.name)
+                    })?;
+                let flash_path = model_dir.join(FLASH_IMAGE);
+                // The chip keeps whatever the last session left in it; a
+                // machine that has never run boots from a blank, erased chip
+                // and formats it itself.
+                let image = match fs::read(&flash_path) {
+                    Ok(image) => {
+                        log::info!("Flash image: {}", flash_path.display());
+                        Some(image)
+                    }
+                    Err(error) if error.kind() == ErrorKind::NotFound => None,
+                    Err(error) => return Err(error.into()),
+                };
+                emu.boot(image.as_deref());
+                log::info!("Dictionary mode: no game card");
+                (model_dir.join(STATE_FILE), Some(flash_path))
+            }
+        };
+        (Machine::from_emulator(emu), paths.0, paths.1)
     };
 
+    log::info!("Emulator created");
     log::info!("Starting BBKEmu with model {}", bbk_model.name);
     log::info!("Scale: {}x", cli.scale);
 
+    let shades = bbk_model.panel_shades;
+
     if let Some(frames) = cli.frames {
-        run_headless(&mut emu, frames, &cli.output, cli.scale)?;
-        write_flash_image(&emu, flash_path.as_deref());
+        for _ in 0..frames {
+            machine.run_frame();
+        }
+        let frame = machine.frame();
+        save_png(
+            &cli.output,
+            &frame,
+            shades,
+            cli.scale,
+            orientation_of(&machine),
+        )?;
+        log::info!(
+            "Emulation complete after {frames} frames ({} cycles)",
+            machine.cycles()
+        );
+        log::info!("Output saved to {}", cli.output.display());
+        write_flash_image(&machine, flash_path.as_deref());
         return Ok(());
     }
 
@@ -223,25 +268,33 @@ fn main() -> Result<()> {
             cli.screenshot_frames
         );
         for _ in 0..cli.screenshot_frames {
-            emu.run_frame();
+            machine.run_frame();
         }
-        let lcd_buffer = emu.render_lcd_buffer();
+        let frame = machine.frame();
         save_png(
             screenshot_path,
-            &lcd_buffer,
+            &frame,
+            shades,
             cli.scale,
-            emu.lcd_orientation(),
+            orientation_of(&machine),
         )?;
         log::info!("Screenshot saved to {}", screenshot_path.display());
-        write_flash_image(&emu, flash_path.as_deref());
+        write_flash_image(&machine, flash_path.as_deref());
         return Ok(());
     }
 
-    log::info!("Save file: {}", save_path.display());
+    if !is_7980 {
+        log::info!("Save file: {}", save_path.display());
+    }
 
     // Build the code-drawn device skin unless --lcd-only was requested.
     let skin = if cli.lcd_only {
-        log::info!("LCD-only mode: showing the 159x96 display");
+        let panel = panel_geometry(bbk_model);
+        log::info!(
+            "LCD-only mode: showing the {}x{} display",
+            panel.width,
+            panel.height
+        );
         None
     } else {
         Some(DeviceSkin::code(bbk_model, cli.scale)?)
@@ -249,15 +302,26 @@ fn main() -> Result<()> {
 
     let event_loop = EventLoop::new()?;
     event_loop.set_control_flow(ControlFlow::Wait);
-    let mut app = App::new(emu, skin, cli.scale, cli.fullscreen, save_path, flash_path);
+    let mut app = App::new(
+        machine,
+        bbk_model,
+        skin,
+        cli.scale,
+        cli.fullscreen,
+        save_path,
+        flash_path,
+    );
     event_loop.run_app(&mut app)?;
     Ok(())
 }
 
 /// Write the flash chip back to disk, so the next session resumes the
-/// dictionary instead of formatting a blank one.
-fn write_flash_image(emu: &Emulator, path: Option<&Path>) {
+/// dictionary instead of formatting a blank one. Only the A-series has one.
+fn write_flash_image(machine: &Machine, path: Option<&Path>) {
     let Some(path) = path else {
+        return;
+    };
+    let Some(emu) = machine.emulator() else {
         return;
     };
     match fs::write(path, emu.flash()) {
@@ -266,27 +330,20 @@ fn write_flash_image(emu: &Emulator, path: Option<&Path>) {
     }
 }
 
-fn run_headless(emu: &mut Emulator, frames: u64, output: &PathBuf, scale: u32) -> Result<()> {
-    for _ in 0..frames {
-        emu.run_frame();
-    }
-    let lcd_buffer = emu.render_lcd_buffer();
-    save_png(output, &lcd_buffer, scale, emu.lcd_orientation())?;
-    log::info!(
-        "Emulation complete after {} frames at PC=0x{:04X} ({} cycles)",
-        emu.frame_count(),
-        emu.cpu.pc(),
-        emu.cpu.cycles()
-    );
-    log::info!("Output saved to {}", output.display());
-    Ok(())
+/// LCD orientation of the running machine. The 7980 panel is fixed landscape.
+fn orientation_of(machine: &Machine) -> LcdOrientation {
+    machine
+        .emulator()
+        .map(bbkemu_core::Emulator::lcd_orientation)
+        .unwrap_or(LcdOrientation::Portrait)
 }
 
 struct App {
-    emu: Emulator,
+    machine: Machine,
+    model: &'static BbkModel,
     skin: Option<DeviceSkin>,
     skin_buffer: Vec<u32>,
-    pressed_key: Option<BbkKey>,
+    pressed_code: Option<u8>,
     cursor_position: Option<(f64, f64)>,
     scale: u32,
     fullscreen: bool,
@@ -300,8 +357,10 @@ struct App {
 }
 
 impl App {
+    #[allow(clippy::too_many_arguments)]
     fn new(
-        emu: Emulator,
+        machine: Machine,
+        model: &'static BbkModel,
         skin: Option<DeviceSkin>,
         scale: u32,
         fullscreen: bool,
@@ -309,10 +368,11 @@ impl App {
         flash_path: Option<PathBuf>,
     ) -> Self {
         Self {
-            emu,
+            machine,
+            model,
             skin,
             skin_buffer: Vec::new(),
-            pressed_key: None,
+            pressed_code: None,
             cursor_position: None,
             scale,
             fullscreen,
@@ -339,12 +399,12 @@ impl App {
             .map_err(|error| error.to_string())?;
 
         let mut buffer = surface.buffer_mut().map_err(|error| error.to_string())?;
+        let frame = self.machine.frame();
 
         if let Some(skin) = &self.skin {
-            // Whole-device mode: composite the live LCD into the code-drawn
+            // Whole-device mode: composite the live panel into the code-drawn
             // shell, then map the skin buffer onto the surface.
-            let pixels = self.emu.render_lcd_buffer();
-            skin.render_into(&pixels, self.pressed_key, &mut self.skin_buffer);
+            skin.render_into_code(&frame, self.pressed_code, &mut self.skin_buffer);
             let skin_width = skin.width();
             let skin_height = skin.height();
             for y in 0..height as usize {
@@ -356,28 +416,25 @@ impl App {
                 }
             }
         } else {
-            // LCD-only mode: preserve the existing direct LCD rendering.
-            let pixels = self.emu.render_lcd_buffer();
-            let display_width = self.emu.display_width();
-            let display_height = self.emu.display_height();
-            let orientation = self.emu.lcd_orientation();
+            // LCD-only mode: draw the panel itself, honouring the A-series
+            // landscape swap.
+            let shades = self.model.panel_shades;
+            let (lcd_width, lcd_height) = (frame.width(), frame.height());
+            let landscape = orientation_of(&self.machine) == LcdOrientation::Landscape;
             for y in 0..height as usize {
                 for x in 0..width as usize {
-                    let (source_x, source_y) = match orientation {
-                        LcdOrientation::Portrait => {
-                            (x * 159 / width as usize, y * 96 / height as usize)
-                        }
-                        LcdOrientation::Landscape => {
-                            let orig_x = display_width - 1 - x * display_width / width as usize;
-                            let orig_y = y * display_height / height as usize;
-                            (orig_y.min(158), orig_x.min(95))
-                        }
-                    };
-                    buffer[y * width as usize + x] = if pixels[source_y * 159 + source_x] {
-                        0x0014_1814
+                    let (source_x, source_y) = if landscape {
+                        let orig_x = lcd_width - 1 - x * lcd_width / width as usize;
+                        let orig_y = y * lcd_height / height as usize;
+                        (orig_y.min(lcd_width - 1), orig_x.min(lcd_height - 1))
                     } else {
-                        0x00a8_b8a0
+                        (
+                            x * lcd_width / width as usize,
+                            y * lcd_height / height as usize,
+                        )
                     };
+                    let shade = frame.shade(source_x, source_y) as usize;
+                    buffer[y * width as usize + x] = shades[shade.min(shades.len() - 1)];
                 }
             }
         }
@@ -390,16 +447,76 @@ impl App {
         let Some(skin) = &self.skin else {
             return;
         };
-        if let Some(key) = skin.hit_test(x as usize, y as usize) {
-            log::debug!("virtual key press: {}", key.name());
-            self.emu.key_down(key);
-            self.pressed_key = Some(key);
+        if let Some(code) = skin.hit_test_code(x as usize, y as usize) {
+            log::debug!("virtual key press: code {code}");
+            self.machine.key_down_code(code);
+            self.pressed_code = Some(code);
         }
     }
 
     fn release_key(&mut self) {
-        self.emu.key_up();
-        self.pressed_key = None;
+        match self.pressed_code.take() {
+            Some(code) => self.machine.key_up_code(code),
+            None => self.machine.key_up(),
+        }
+    }
+
+    fn save_state(&self) {
+        let Some(emu) = self.machine.emulator() else {
+            log::warn!("The {} has no save-state support yet", self.model.name);
+            return;
+        };
+        match fs::write(&self.save_path, emu.save_state().to_bytes()) {
+            Ok(()) => log::info!("State saved to {}", self.save_path.display()),
+            Err(error) => log::error!("Failed to save state: {error}"),
+        }
+    }
+
+    fn load_state(&mut self) {
+        if self.machine.emulator().is_none() {
+            log::warn!("The {} has no save-state support yet", self.model.name);
+            return;
+        }
+        if !self.save_path.exists() {
+            log::warn!("No save file found at {}", self.save_path.display());
+            return;
+        }
+        let bytes = match fs::read(&self.save_path) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                log::error!("Failed to read save file: {error}");
+                return;
+            }
+        };
+        let state = match SaveState::from_bytes(&bytes) {
+            Ok(state) => state,
+            Err(error) => {
+                log::error!("Failed to parse state: {error}");
+                return;
+            }
+        };
+        let Some(emu) = self.machine.emulator_mut() else {
+            return;
+        };
+        match emu.load_save_state(&state) {
+            Ok(()) => log::info!("State loaded from {}", self.save_path.display()),
+            Err(error) => log::error!("Failed to load state: {error}"),
+        }
+    }
+
+    fn screenshot(&mut self) {
+        let frame = self.machine.frame();
+        let path = PathBuf::from("bbkemu-screenshot.png");
+        match save_png(
+            &path,
+            &frame,
+            self.model.panel_shades,
+            1,
+            orientation_of(&self.machine),
+        ) {
+            Ok(()) => log::info!("Screenshot saved to {}", path.display()),
+            Err(error) => log::error!("Failed to save screenshot: {error}"),
+        }
     }
 }
 
@@ -415,13 +532,17 @@ impl ApplicationHandler for App {
                 skin.height() as u32,
             ),
             None => {
-                let width = self.emu.display_width() as u32;
-                (width * self.scale, width, self.emu.display_height() as u32)
+                let panel = panel_geometry(self.model);
+                (
+                    panel.width as u32 * self.scale,
+                    panel.width as u32,
+                    panel.height as u32,
+                )
             }
         };
         let window_height = match &self.skin {
             Some(skin) => skin.height() as u32,
-            None => self.emu.display_height() as u32 * self.scale,
+            None => panel_geometry(self.model).height as u32 * self.scale,
         };
         let mut attributes = Window::default_attributes()
             .with_title("BBKEmu")
@@ -498,41 +619,15 @@ impl ApplicationHandler for App {
                     return;
                 };
                 if code == KeyCode::F5 && event.state == ElementState::Pressed {
-                    // Save state
-                    let state = self.emu.save_state();
-                    match std::fs::write(&self.save_path, state.to_bytes()) {
-                        Ok(()) => log::info!("State saved to {}", self.save_path.display()),
-                        Err(error) => log::error!("Failed to save state: {error}"),
-                    }
+                    self.save_state();
                     return;
                 }
                 if code == KeyCode::F8 && event.state == ElementState::Pressed {
-                    // Load state
-                    if self.save_path.exists() {
-                        match std::fs::read(&self.save_path) {
-                            Ok(bytes) => match SaveState::from_bytes(&bytes) {
-                                Ok(state) => match self.emu.load_save_state(&state) {
-                                    Ok(()) => {
-                                        log::info!("State loaded from {}", self.save_path.display())
-                                    }
-                                    Err(error) => log::error!("Failed to load state: {error}"),
-                                },
-                                Err(error) => log::error!("Failed to parse state: {error}"),
-                            },
-                            Err(error) => log::error!("Failed to read save file: {error}"),
-                        }
-                    } else {
-                        log::warn!("No save file found at {}", self.save_path.display());
-                    }
+                    self.load_state();
                     return;
                 }
                 if code == KeyCode::F12 && event.state == ElementState::Pressed {
-                    let pixels = self.emu.render_lcd_buffer();
-                    let path = PathBuf::from("bbkemu-screenshot.png");
-                    match save_png(&path, &pixels, 1, self.emu.lcd_orientation()) {
-                        Ok(()) => log::info!("Screenshot saved to {}", path.display()),
-                        Err(error) => log::error!("Failed to save screenshot: {error}"),
-                    }
+                    self.screenshot();
                     return;
                 }
                 if code == KeyCode::Escape && event.state == ElementState::Pressed {
@@ -547,8 +642,8 @@ impl ApplicationHandler for App {
                     }
                     match event.state {
                         ElementState::Pressed => {
-                            self.emu.key_down(key);
-                            self.pressed_key = Some(key);
+                            self.machine.key_down(key);
+                            self.pressed_code = self.machine.key_code(key);
                         }
                         ElementState::Released => self.release_key(),
                     }
@@ -561,7 +656,7 @@ impl ApplicationHandler for App {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let now = Instant::now();
         if now >= self.next_frame {
-            self.emu.run_frame();
+            self.machine.run_frame();
             if let Some(window) = &self.window {
                 window.request_redraw();
             }
@@ -573,7 +668,7 @@ impl ApplicationHandler for App {
     /// The dictionary keeps its memory in the flash chip, so the image has to
     /// go back to disk when the window closes.
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
-        write_flash_image(&self.emu, self.flash_path.as_deref());
+        write_flash_image(&self.machine, self.flash_path.as_deref());
     }
 }
 
@@ -632,48 +727,42 @@ fn map_key(code: KeyCode) -> Option<BbkKey> {
 
 fn save_png(
     path: &PathBuf,
-    pixels: &[bool; 159 * 96],
+    frame: &Frame,
+    shades: [u32; 4],
     scale: u32,
     orientation: LcdOrientation,
 ) -> Result<()> {
+    let levels = usize::from(frame.levels()).max(2);
+    let (panel_width, panel_height) = (frame.width(), frame.height());
     let (img_width, img_height) = match orientation {
-        LcdOrientation::Portrait => (159 * scale, 96 * scale),
-        LcdOrientation::Landscape => (96 * scale, 159 * scale),
+        LcdOrientation::Portrait => (panel_width as u32 * scale, panel_height as u32 * scale),
+        LcdOrientation::Landscape => (panel_height as u32 * scale, panel_width as u32 * scale),
     };
 
     let mut img = image::RgbImage::new(img_width, img_height);
-
-    // Colors (RGB format)
-    let bg_color = image::Rgb([0xDA, 0xD6, 0x00]); // Grey background
-    let fg_color = image::Rgb([0x00, 0x00, 0x00]); // Black foreground
-
-    match orientation {
-        LcdOrientation::Portrait => {
-            for y in 0..96u32 {
-                for dy in 0..scale {
-                    for x in 0..159u32 {
-                        let pixel = pixels[(y * 159 + x) as usize];
-                        let color = if pixel { fg_color } else { bg_color };
-                        for dx in 0..scale {
-                            img.put_pixel(x * scale + dx, y * scale + dy, color);
-                        }
-                    }
-                }
-            }
-        }
-        LcdOrientation::Landscape => {
-            // Rotated 90 degrees clockwise
-            for x in 0..159u32 {
-                for dx in 0..scale {
-                    for y in (0..96u32).rev() {
-                        let pixel = pixels[(y * 159 + x) as usize];
-                        let color = if pixel { fg_color } else { bg_color };
-                        for dy in 0..scale {
-                            img.put_pixel((95 - y) * scale + dy, x * scale + dx, color);
-                        }
-                    }
-                }
-            }
+    for y in 0..img_height {
+        for x in 0..img_width {
+            let (source_x, source_y) = match orientation {
+                LcdOrientation::Portrait => ((x / scale) as usize, (y / scale) as usize),
+                // Rotated 90 degrees clockwise.
+                LcdOrientation::Landscape => (
+                    ((img_height - 1 - y) / scale) as usize,
+                    (x / scale) as usize,
+                ),
+            };
+            let shade = usize::from(frame.shade(source_x, source_y));
+            // Shade 0 is the paper and `levels - 1` the ink; the palette runs
+            // from light to dark, so the index is used as-is.
+            let color = shades[shade.min(levels - 1).min(shades.len() - 1)];
+            img.put_pixel(
+                x,
+                y,
+                image::Rgb([
+                    ((color >> 16) & 0xFF) as u8,
+                    ((color >> 8) & 0xFF) as u8,
+                    (color & 0xFF) as u8,
+                ]),
+            );
         }
     }
 
@@ -760,5 +849,43 @@ mod tests {
         let cli = Cli::try_parse_from(["bbk-emu", "game.gam", "--lcd-only"])
             .expect("lcd-only CLI must parse");
         assert!(cli.lcd_only);
+    }
+
+    #[test]
+    fn a_screenshot_of_the_7980_panel_keeps_all_four_shades() {
+        // A deep-to-light ramp across the 240x120 panel: every shade must map
+        // to its own palette entry, at 1:1 and without the A-series sizes.
+        let geometry = panel_geometry(&model::MODEL_7980);
+        let mut pixels = Vec::with_capacity(geometry.pixels());
+        for y in 0..geometry.height {
+            for x in 0..geometry.width {
+                pixels.push(((x + y) % 4) as u8);
+            }
+        }
+        let frame = Frame::new(geometry, pixels);
+        let path =
+            std::env::temp_dir().join(format!("bbkemu-7980-ramp-{}.png", std::process::id()));
+        save_png(
+            &path,
+            &frame,
+            model::MODEL_7980.panel_shades,
+            1,
+            LcdOrientation::Portrait,
+        )
+        .expect("panel must render");
+        let image = image::open(&path).expect("png must read back").to_rgb8();
+        assert_eq!(image.dimensions(), (240, 120));
+        for (index, shade) in model::MODEL_7980.panel_shades.iter().enumerate() {
+            let color = image::Rgb([
+                ((shade >> 16) & 0xFF) as u8,
+                ((shade >> 8) & 0xFF) as u8,
+                (shade & 0xFF) as u8,
+            ]);
+            assert!(
+                image.pixels().any(|pixel| *pixel == color),
+                "shade {index} is missing from the screenshot"
+            );
+        }
+        let _ = std::fs::remove_file(path);
     }
 }

@@ -19,16 +19,18 @@ The binary is produced at `target/release/bbk-emu` (`.exe` on Windows).
 
 ## Loading Games
 
-The standalone emulator accepts `.gam` files. ROM files (`8.BIN` and `E.BIN`)
-are required and read from a fixed, case-sensitive location below the system
-directory:
+The standalone emulator accepts `.gam` files. Firmware is required and read
+from a fixed, case-sensitive location below the system directory:
 
 ```
 <system-dir>/
 └── bbkemu/
-    └── <model>/          # 4980 or 4988
-        ├── 8.BIN
-        └── E.BIN
+    ├── <model>/          # 4980 or 4988
+    │   ├── 8.BIN
+    │   └── E.BIN
+    └── 7980/
+        ├── syscode.bin
+        └── nand.bin      # optional
 ```
 
 `--system-dir` defaults to `system`, so the layout above relative to the
@@ -41,6 +43,25 @@ bbk-emu path/to/game.gam
 # Another firmware root and model
 bbk-emu path/to/game.gam --system-dir /path/to/system --model 4988
 ```
+
+### The 7980 study machine
+
+The 7980 has no game-card slot: it boots its own firmware and runs the
+applications stored in NAND. Start it without a `GAME` argument, and select it
+with `--model 7980`:
+
+```bash
+bbk-emu --system-dir /path/to/system --model 7980
+```
+
+`syscode.bin` (512 KiB) is the NOR firmware and is required. `nand.bin` is
+optional — leave it out and the firmware formats the blank chip itself. If the
+argument is given, the emulator stops with an error rather than pretending the
+7980 could read a `.gam` card.
+
+The 7980 has no save state, no cheat engine and no audio output yet, so `F5`,
+`F8` and `--cheat` do not apply to it; the `--swap-lcd`, `--cpu-rate` and
+`--timer-rate` options are A-series only as well.
 
 ### Dictionary mode
 
@@ -83,12 +104,12 @@ bbk-emu [OPTIONS] [GAME_PATH]
 | `--system-dir <DIR>` | path | `system` | Root directory of the firmware tree (`<DIR>/bbkemu/<model>/`). |
 | `-s, --scale <N>` | `1`–`16` | `4` | Integer scaling factor for the window. |
 | `-f, --fullscreen` | flag | off | Run in borderless fullscreen at the desktop resolution. |
-| `-m, --model <MODEL>` | `4980`, `4988` | `4980` | BBK model to emulate; also selects the firmware folder. |
+| `-m, --model <MODEL>` | `4980`, `4988`, `7980` | `4980` | BBK model to emulate; also selects the firmware folder. |
 | `-d, --debug` | flag | off | Enable debug logging output. |
 | `-o, --output <PATH>` | path | `output.png` | Output file path for headless mode screenshots. |
 | `--frames <N>` | integer | — | Run headless for N frames, save screenshot, then exit. |
 | `--swap-lcd` | flag | off | Swap LCD width and height for landscape display. |
-| `--lcd-only` | flag | off | Show only the 159×96 LCD instead of the whole A4980 device. |
+| `--lcd-only` | flag | off | Show only the LCD (159×96, or 240×120 for the 7980) instead of the whole device. |
 | `--cpu-rate <N>` | `0.25`–`8.0` | `1.0` | CPU clock rate multiplier. |
 | `--timer-rate <N>` | `0.25`–`8.0` | `1.0` | Timer clock rate multiplier. |
 | `--key-repeat-interval <N>` | integer (ms) | `0` | Minimum key repeat interval in milliseconds (0 = no limit). |
