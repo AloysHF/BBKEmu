@@ -22,6 +22,7 @@ pub mod irq {
     pub const UDC: u32 = 24;
     pub const GPIO0: u32 = 28;
     pub const LCD: u32 = 30;
+    pub const SADC: u32 = 17;
 }
 
 /// Physical MMIO bases (KSEG1 addresses 0xb000_0000 / 0xb300_0000 with the
@@ -35,21 +36,187 @@ pub const GPIO_BASE: u32 = 0x1001_0000;
 pub const AIC_BASE: u32 = 0x1002_0000;
 pub const MSC_BASE: u32 = 0x1002_1000;
 pub const UART_BASE: u32 = 0x1003_0000;
+/// Board-specific panel/status block. It is not the JZ4740 LCD controller:
+/// the firmware uses it as a ready/frame handshake around scanout.
+pub const PANEL_BASE: u32 = 0x1004_3000;
+
+/// SADC (battery + touch) register offsets.
+pub mod sadc {
+    pub const ENABLE: u32 = 0x00;
+    pub const CONFIG: u32 = 0x04;
+    pub const CONTROL: u32 = 0x08;
+    pub const STATE: u32 = 0x0c;
+    pub const SAME: u32 = 0x10;
+    pub const WAIT: u32 = 0x14;
+    pub const TOUCH: u32 = 0x18;
+    pub const BATTERY: u32 = 0x1c;
+    /// Battery channel enable and its "data ready" status.
+    pub const ENABLE_PBAT: u32 = 0x02;
+    pub const STATE_DRDY: u32 = 0x02;
+    /// Battery sample the firmware treats as a healthy pack.
+    pub const BATTERY_RAW: u32 = 0x0e68;
+    /// Default conversion configuration register value.
+    pub const CONFIG_RESET: u32 = 0x0002_002c;
+    /// Touch channels and pen status bits.
+    pub const ENABLE_TCH: u32 = 0x04;
+    pub const STATE_PEND: u32 = 0x10;
+    pub const STATE_PENU: u32 = 0x08;
+    /// Pen-down raw coordinates, matching the panel's calibrated centre.
+    pub const TOUCH_X: u32 = 0x0e74;
+    pub const TOUCH_Y: u32 = 0x0dde;
+}
+
+/// Physical front-panel keys, wired to GPIO input pins. All of them are
+/// active low: pressing a key pulls its pin down.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Key {
+    /// Power / on-off key on port D bit 29.
+    Power,
+    /// Left shoulder key on port B bit 30.
+    Left,
+    /// Right shoulder key on port B bit 28.
+    Right,
+    /// "Return" key on port B bit 27.
+    Back,
+    /// "Enter" key on port B bit 29.
+    Enter,
+    /// Centre of the directional pad on port C bit 27.
+    Center,
+    /// Directional pad on port D bit 21.
+    Up,
+}
+
+impl Key {
+    /// GPIO port and bit mask this key is wired to.
+    pub const fn wiring(self) -> (usize, u32) {
+        match self {
+            Key::Power => (3, 0x2000_0000),
+            Key::Left => (1, 0x4000_0000),
+            Key::Right => (1, 0x1000_0000),
+            Key::Back => (1, 0x0800_0000),
+            Key::Enter => (1, 0x2000_0000),
+            Key::Center => (2, 0x0800_0000),
+            Key::Up => (3, 0x0020_0000),
+        }
+    }
+}
+
+/// Status bits of the panel block.
+pub const PANEL_STATUS: u32 = 0x0c;
+pub const PANEL_FRAME_DONE: u32 = 0x0000_0001;
+pub const PANEL_READY: u32 = 0x0000_0080;
+/// CPU cycles between panel frames (~60 Hz at the 84 MHz core clock).
+pub const PANEL_FRAME_CYCLES: u64 = 1_400_000;
+
+/// Cycles an SADC conversion takes (~1 ms at the 84 MHz core clock).
+pub const SADC_CONVERSION_CYCLES: u64 = 84_000;
 pub const SADC_BASE: u32 = 0x1007_0000;
 pub const EMC_BASE: u32 = 0x1301_0000;
 pub const DMAC_BASE: u32 = 0x1302_0000;
 pub const LCD_BASE: u32 = 0x1305_0000;
 pub const NAND_BASE: u32 = 0x1800_0000;
 
+/// TCU register offsets. The timer block is not laid out channel-first: the
+/// control/flag registers live at 0x10..0x3c and the eight channels start at
+/// 0x40 with a 0x10 stride.
+pub mod tcu {
+    /// TER: enabled channels (read-only mirror of TESR/TECR).
+    pub const TER: u32 = 0x10;
+    /// TESR: enable a channel.
+    pub const TESR: u32 = 0x14;
+    /// TECR: disable a channel.
+    pub const TECR: u32 = 0x18;
+    /// TSR: stopped channels.
+    pub const TSR: u32 = 0x1c;
+    /// TFR: pending full/half match flags (low byte full, high byte half).
+    pub const TFR: u32 = 0x20;
+    pub const TFSR: u32 = 0x24;
+    pub const TFCR: u32 = 0x28;
+    /// TSSR: stop a running channel without clearing its enable bit.
+    pub const TSSR: u32 = 0x2c;
+    /// TMR: interrupt mask (a set bit suppresses the flag).
+    pub const TMR: u32 = 0x30;
+    pub const TMSR: u32 = 0x34;
+    pub const TMCR: u32 = 0x38;
+    pub const TSCR: u32 = 0x3c;
+    /// Channel 0 counter alias used by the firmware's delay loops.
+    pub const TCNT0: u32 = 0x08;
+    pub const CHANNEL_BASE: u32 = 0x40;
+    pub const CHANNEL_STRIDE: u32 = 0x10;
+    /// TDFR: full compare value, also the counter period.
+    pub const TDFR: u32 = 0x00;
+    /// TDHR: half compare value.
+    pub const TDHR: u32 = 0x04;
+    /// TCNT: live counter.
+    pub const TCNT: u32 = 0x08;
+    /// TCSR: clock select and prescaler.
+    pub const TCSR: u32 = 0x0c;
+
+    /// TCSR clock select bits.
+    pub const TCSR_PCK_EN: u32 = 0x0001;
+    pub const TCSR_RTC_EN: u32 = 0x0002;
+    pub const TCSR_EXT_EN: u32 = 0x0004;
+    pub const TCSR_PRESCALE_SHIFT: u32 = 3;
+    pub const TCSR_PRESCALE_MASK: u32 = 0x7 << TCSR_PRESCALE_SHIFT;
+    /// Writable TCSR bits.
+    pub const TCSR_WRITE_MASK: u32 = 0x03bf;
+    /// Counter is 16 bits wide.
+    pub const COUNTER_MASK: u32 = 0xffff;
+
+    /// Source clock rates in Hz.
+    pub const PCLK_HZ: u32 = 84_000_000;
+    pub const EXTAL_HZ: u32 = 12_000_000;
+    pub const RTCCLK_HZ: u32 = 32_768;
+}
+
 /// One JZ4740 timer channel.
+///
+/// The counter free-runs modulo [`Timer::tdfr`]; each wrap raises the full
+/// match flag, and passing [`Timer::tdhr`] raises the half match flag.
 #[derive(Clone, Copy, Default)]
-struct Timer {
-    control: u32,
-    preload: u32,
-    counter: u32,
-    compare: u32,
-    /// Accumulated fractional cycles.
-    fraction: u64,
+pub struct Timer {
+    /// TDFR: full compare value and counter period.
+    pub tdfr: u32,
+    /// TDHR: half compare value.
+    pub tdhr: u32,
+    /// TCNT: live counter.
+    pub counter: u32,
+    /// TCSR: clock select and prescaler.
+    pub control: u32,
+    /// Sub-tick remainder, in source-clock cycles.
+    pub fraction: u64,
+}
+
+impl Timer {
+    /// Source clock in Hz selected by TCSR, before the prescaler.
+    fn source_hz(&self) -> u32 {
+        match self.control & (tcu::TCSR_PCK_EN | tcu::TCSR_RTC_EN | tcu::TCSR_EXT_EN) {
+            tcu::TCSR_PCK_EN => tcu::PCLK_HZ,
+            tcu::TCSR_RTC_EN => tcu::RTCCLK_HZ,
+            tcu::TCSR_EXT_EN => tcu::EXTAL_HZ,
+            _ => 0,
+        }
+    }
+
+    /// Effective tick rate after the prescaler, or zero when the channel is
+    /// not clocked at all.
+    fn tick_hz(&self) -> u32 {
+        let source = self.source_hz();
+        let divisor = match (self.control & tcu::TCSR_PRESCALE_MASK) >> tcu::TCSR_PRESCALE_SHIFT {
+            0 => 1,
+            1 => 4,
+            2 => 16,
+            3 => 64,
+            4 => 256,
+            5 => 1024,
+            _ => return 0,
+        };
+        if source == 0 {
+            0
+        } else {
+            source / divisor
+        }
+    }
 }
 
 /// The combined South/North bridge register state.
@@ -57,22 +224,26 @@ pub struct Soc {
     /// Latched interrupt lines pending for CP0 (bit index = INTC source).
     pub irq: u32,
     /// INTC interrupt mask.
-    intc_mask: u32,
+    pub intc_mask: u32,
     /// CPM clock control.
     cpccr: u32,
     /// Clock gate register.
     clkgr: u32,
-    /// TCU global timer enable / flag registers.
-    tcu_ter: u32,
-    tcu_tfr: u32,
-    tcu_tfsr: u32,
-    tcu_tmsr: u32,
-    timers: [Timer; 8],
+    /// TCU global state: enabled channels, stopped channels, pending match
+    /// flags (low byte full / high byte half) and the interrupt mask.
+    pub tcu_ter: u32,
+    pub tcu_tsr: u32,
+    pub tcu_tfr: u32,
+    pub tcu_tmr: u32,
+    pub timers: [Timer; 8],
     /// GPIO sampled input levels. Port C bit 30 carries NAND ready/busy.
     gpio_pin: [u32; 4],
     /// One-shot NAND busy indication consumed by the next GPIO PIN read.
     pub nand_busy: bool,
     /// Diagnostics: last NAND page/column prepared by the controller.
+    /// Ring buffer of recent NAND (command, page, column) triples, kept small
+    /// so a long boot does not grow without bound.
+    pub nand_ops: Vec<(u8, u32, u32)>,
     pub nand_last_page: u32,
     pub nand_last_column: u32,
     /// GPIO per-port registers: pin, dat, dir, func.
@@ -89,6 +260,31 @@ pub struct Soc {
     uart_lsr: u8,
     /// Bytes the firmware wrote to the UART, for diagnostics.
     pub uart_log: Vec<u8>,
+    /// Board panel block: three control registers plus a status register.
+    panel_regs: [u32; 64],
+    panel_ready: bool,
+    panel_frame_done: bool,
+    /// Cycles remaining until the panel reports the next finished frame.
+    panel_frame_countdown: u64,
+    /// Emulated cycle count, used for time-based peripherals.
+    cycles: u64,
+    /// SADC (battery/touch) registers and pending conversion.
+    sadc_enable: u32,
+    sadc_config: u32,
+    sadc_control: u32,
+    sadc_status: u32,
+    sadc_battery: u32,
+    sadc_same: u32,
+    sadc_wait: u32,
+    /// Channel bits still waiting for a conversion to finish.
+    sadc_pending: u32,
+    sadc_countdown: u64,
+    /// Touch sample pushed to the firmware as (x, y) raw codes.
+    sadc_touch: [u32; 2],
+    sadc_touch_head: usize,
+    sadc_touch_count: usize,
+    /// Whether the panel currently reports a finger down.
+    pub touch_down: bool,
 }
 
 impl Default for Soc {
@@ -107,12 +303,13 @@ impl Soc {
             cpccr: 0x0000_1007,
             clkgr: 0xffff_ffff,
             tcu_ter: 0,
+            tcu_tsr: 0,
             tcu_tfr: 0,
-            tcu_tfsr: 0,
-            tcu_tmsr: 0,
+            tcu_tmr: 0,
             timers: [Timer::default(); 8],
-            gpio_pin: [0, 0x7804_0000, 0x4800_0000, 0x2020_0000],
+            gpio_pin: [0, 0x7800_0000, 0x4800_0000, 0x2020_0000],
             nand_busy: false,
+            nand_ops: Vec::new(),
             nand_last_page: 0,
             nand_last_column: 0,
             gpio_dat: [0; 4],
@@ -123,6 +320,24 @@ impl Soc {
             uart_rx: 0,
             uart_lsr: 0x60, // THRE + TSRE
             uart_log: Vec::new(),
+            panel_regs: [0; 64],
+            panel_ready: false,
+            panel_frame_done: false,
+            panel_frame_countdown: PANEL_FRAME_CYCLES,
+            cycles: 0,
+            sadc_enable: 0,
+            sadc_config: sadc::CONFIG_RESET,
+            sadc_control: 0,
+            sadc_status: 0,
+            sadc_battery: 0,
+            sadc_same: 0,
+            sadc_wait: 0,
+            sadc_pending: 0,
+            sadc_countdown: 0,
+            sadc_touch: [0; 2],
+            sadc_touch_head: 0,
+            sadc_touch_count: 0,
+            touch_down: false,
         }
     }
 
@@ -138,37 +353,99 @@ impl Soc {
     /// Advance timers by `cycles` CPU clocks. Called each frame by the
     /// machine; timer compare events raise TCU IRQs.
     pub fn advance(&mut self, cycles: u64) {
-        let mut fired = 0u32;
-        for (i, timer) in self.timers.iter_mut().enumerate() {
-            if self.tcu_ter & (1 << i) == 0 {
-                continue;
-            }
-            // Prescaler 1 for now; U-Boot uses timer 0 with a simple divisor.
-            timer.fraction += cycles;
-            let ticks = timer.fraction;
-            timer.fraction = 0;
-            let before = timer.counter;
-            timer.counter = timer.counter.wrapping_add(ticks as u32);
-            if timer.control & (1 << 5) != 0 {
-                // Periodic: reload from TDFR on overflow/compare.
-                if timer.counter >= timer.compare || timer.counter < before {
-                    timer.counter = timer.preload;
-                    fired |= 1 << i;
+        self.cycles = self.cycles.wrapping_add(cycles);
+        if self.sadc_pending != 0 {
+            if self.sadc_countdown <= cycles {
+                self.sadc_countdown = 0;
+                if self.sadc_pending & sadc::ENABLE_PBAT != 0 {
+                    self.sadc_battery = sadc::BATTERY_RAW & 0x0fff;
+                    self.sadc_status |= sadc::STATE_DRDY;
                 }
+                self.sadc_pending = 0;
+                self.sadc_enable = 0;
+            } else {
+                self.sadc_countdown -= cycles;
             }
         }
-        self.tcu_tfr |= fired;
-        for i in 0..3 {
-            if fired & (1 << i) != 0 && self.tcu_tmsr & (1 << i) == 0 {
-                self.set_irq(
-                    match i {
-                        0 => irq::TCU0,
-                        1 => irq::TCU1,
-                        _ => irq::TCU2,
-                    },
-                    true,
-                );
+        if self.panel_frame_countdown <= cycles {
+            self.panel_frame_done = true;
+            self.panel_frame_countdown = PANEL_FRAME_CYCLES;
+        } else {
+            self.panel_frame_countdown -= cycles;
+        }
+        self.advance_tcu(cycles);
+    }
+
+    /// Advance every clocked timer channel by `cycles` PCLK cycles.
+    ///
+    /// Each channel counts at `source / prescaler`; the counter is 16 bits and
+    /// wraps at `TDFR`. A wrap raises the channel's full-match flag, and
+    /// crossing `TDHR` raises the half-match flag. Pending flags are what the
+    /// TCU interrupt outputs report, gated by the TMR mask.
+    fn advance_tcu(&mut self, cycles: u64) {
+        let mut fired = 0u32;
+        for channel in 0..self.timers.len() {
+            let bit = 1u32 << channel;
+            if self.tcu_ter & bit == 0 || self.tcu_tsr & bit != 0 {
+                continue;
             }
+            let tick_hz = self.timers[channel].tick_hz() as u64;
+            if tick_hz == 0 {
+                continue;
+            }
+            let timer = &mut self.timers[channel];
+            // Accumulate in source-clock cycles so a slow channel keeps its
+            // remainder across calls instead of drifting.
+            timer.fraction += cycles * tick_hz;
+            let ticks = timer.fraction / tcu::PCLK_HZ as u64;
+            if ticks == 0 {
+                continue;
+            }
+            timer.fraction -= ticks * tcu::PCLK_HZ as u64;
+
+            let full = timer.tdfr & tcu::COUNTER_MASK;
+            let half = timer.tdhr & tcu::COUNTER_MASK;
+            let start = timer.counter & tcu::COUNTER_MASK;
+            if full == 0 {
+                // No period programmed: the counter is free-running and
+                // never matches.
+                timer.counter = ((start as u64 + ticks) & tcu::COUNTER_MASK as u64) as u32;
+                continue;
+            }
+            let advance = start as u64 + ticks;
+            if advance / full as u64 > 0 {
+                fired |= bit;
+            }
+            if half != 0 && half <= full {
+                let to_half = ((half as u64 + full as u64) - start as u64) % full as u64;
+                if to_half != 0 && ticks >= to_half {
+                    fired |= bit << 16;
+                }
+            }
+            timer.counter = (advance % full as u64) as u32;
+        }
+        if fired != 0 {
+            // Only newly raised flags wake the CPU; a flag already pending
+            // stays asserted until firmware clears it through TFCR.
+            self.tcu_tfr |= fired;
+        }
+        self.sync_tcu_irq();
+    }
+
+    /// Push the pending TCU flags onto the three aggregated interrupt lines.
+    ///
+    /// TCU0 carries channel 0, TCU1 channel 1, TCU2 channels 2..7; the half
+    /// match flags ride the same lines.
+    fn sync_tcu_irq(&mut self) {
+        let active = self.tcu_tfr & !self.tcu_tmr;
+        for (output, source) in [(0u32, irq::TCU0), (1, irq::TCU1), (2, irq::TCU2)] {
+            let channels: u32 = match output {
+                0 => 0x0000_0001,
+                1 => 0x0000_0002,
+                _ => 0x0000_00fc,
+            };
+            let flags = channels | (channels << 16);
+            self.set_irq(source, active & flags != 0);
         }
     }
 
@@ -213,6 +490,8 @@ impl Soc {
             TCU_BASE => self.tcu_read(offset),
             GPIO_BASE => self.gpio_read(offset),
             UART_BASE => self.uart_read(offset),
+            PANEL_BASE => self.panel_read(offset),
+            SADC_BASE => self.sadc_read(offset),
             EMC_BASE => self.emc_read(offset),
             // Unmodelled peripherals read as zero rather than all-ones: a
             // floating 0xffff_ffff makes firmware spin forever on status bits.
@@ -232,6 +511,8 @@ impl Soc {
             TCU_BASE => self.tcu_write(offset, size, value),
             GPIO_BASE => self.gpio_write(offset, size, value),
             UART_BASE => self.uart_write(offset, size, value),
+            PANEL_BASE => self.panel_write(offset, value),
+            SADC_BASE => self.sadc_write(offset, value),
             EMC_BASE => self.emc_write(offset, value),
             _ => {}
         }
@@ -256,52 +537,74 @@ impl Soc {
 
     fn tcu_read(&self, offset: u32) -> u32 {
         match offset {
-            0x00 => self.tcu_ter,
-            0x10 => self.tcu_tfr,
-            0x14 => self.tcu_tfsr,
-            0x2c => self.tcu_tmsr,
-            _ => {
-                let channel = (offset / 0x10) as usize;
-                let reg = offset % 0x10;
-                if channel < 8 {
-                    let t = &self.timers[channel];
-                    match reg {
-                        0x00 => t.control,
-                        0x04 => t.preload,
-                        0x08 => t.counter,
-                        0x0c => t.compare,
+            tcu::TER => self.tcu_ter,
+            tcu::TSR => self.tcu_tsr,
+            tcu::TMR => self.tcu_tmr,
+            tcu::TFR => self.tcu_tfr,
+            // Channel 0's counter is mirrored at 0x08 for the firmware's
+            // short delay loops, which read it without the 0x40 base.
+            tcu::TCNT0 => self.timers[0].counter & tcu::COUNTER_MASK,
+            tcu::TESR
+            | tcu::TECR
+            | tcu::TFSR
+            | tcu::TFCR
+            | tcu::TSSR
+            | tcu::TMSR
+            | tcu::TMCR
+            | tcu::TSCR => 0,
+            0x04 | 0x0c => 1,
+            _ if offset >= tcu::CHANNEL_BASE => {
+                let relative = offset - tcu::CHANNEL_BASE;
+                let channel = (relative / tcu::CHANNEL_STRIDE) as usize;
+                let reg = relative % tcu::CHANNEL_STRIDE;
+                match self.timers.get(channel) {
+                    Some(timer) => match reg {
+                        tcu::TDFR => timer.tdfr & tcu::COUNTER_MASK,
+                        tcu::TDHR => timer.tdhr & tcu::COUNTER_MASK,
+                        tcu::TCNT => timer.counter & tcu::COUNTER_MASK,
+                        tcu::TCSR => timer.control & tcu::TCSR_WRITE_MASK,
                         _ => 0,
-                    }
-                } else {
-                    0
+                    },
+                    None => 0,
                 }
             }
+            _ => 0,
         }
     }
 
     fn tcu_write(&mut self, offset: u32, _size: u32, value: u32) {
         match offset {
-            0x04 => self.tcu_ter |= value,  // TESR: enable
-            0x08 => self.tcu_ter &= !value, // TECR: disable
-            0x10 => self.tcu_tfr &= !value, // TFCR: clear flags (W0C)
-            0x20 => self.tcu_tfsr |= value,
-            0x24 => self.tcu_tfsr &= !value,
-            0x28 => self.tcu_tmsr |= value,
-            0x2c => self.tcu_tmsr &= !value,
-            _ => {
-                let channel = (offset / 0x10) as usize;
-                let reg = offset % 0x10;
-                if channel < 8 {
-                    let t = &mut self.timers[channel];
+            tcu::TESR => self.tcu_ter |= value & 0xff,
+            tcu::TECR => self.tcu_ter &= !(value & 0xff),
+            tcu::TSSR => self.tcu_tsr |= value & 0xff,
+            tcu::TSCR => self.tcu_tsr &= !(value & 0xff),
+            tcu::TFSR => self.tcu_tfr |= value & 0x00ff_00ff,
+            tcu::TFCR => self.tcu_tfr &= !(value & 0x00ff_00ff),
+            tcu::TMSR => self.tcu_tmr |= value & 0x00ff_00ff,
+            tcu::TMCR => self.tcu_tmr &= !(value & 0x00ff_00ff),
+            _ if offset >= tcu::CHANNEL_BASE => {
+                let relative = offset - tcu::CHANNEL_BASE;
+                let channel = (relative / tcu::CHANNEL_STRIDE) as usize;
+                let reg = relative % tcu::CHANNEL_STRIDE;
+                if let Some(timer) = self.timers.get_mut(channel) {
                     match reg {
-                        0x00 => t.control = value,
-                        0x04 => t.preload = value,
-                        0x0c => t.compare = value,
+                        tcu::TDFR => timer.tdfr = value & tcu::COUNTER_MASK,
+                        tcu::TDHR => timer.tdhr = value & tcu::COUNTER_MASK,
+                        tcu::TCNT => timer.counter = value & tcu::COUNTER_MASK,
+                        tcu::TCSR => {
+                            // Keep the fractional remainder when the clock
+                            // source changes: it belongs to the old rate, so
+                            // drop it instead of carrying a stale phase.
+                            timer.fraction = 0;
+                            timer.control = value & tcu::TCSR_WRITE_MASK;
+                        }
                         _ => {}
                     }
                 }
             }
+            _ => {}
         }
+        self.sync_tcu_irq();
     }
 
     fn gpio_read(&mut self, offset: u32) -> u32 {
@@ -356,6 +659,125 @@ impl Soc {
         }
     }
 
+    /// The panel block: control writes latch a "ready" status, and the status
+    /// register also reports frame completion the host would generate.
+    fn panel_read(&self, offset: u32) -> u32 {
+        if offset & !3 == 0x0c {
+            let mut status = 0;
+            if self.panel_ready {
+                status |= PANEL_READY;
+            }
+            if self.panel_frame_done {
+                status |= PANEL_FRAME_DONE;
+            }
+            return status;
+        }
+        let index = (offset / 4) as usize;
+        self.panel_regs.get(index).copied().unwrap_or(0)
+    }
+
+    fn panel_write(&mut self, offset: u32, value: u32) {
+        if offset & !3 == 0x0c {
+            if value & PANEL_FRAME_DONE != 0 {
+                self.panel_frame_done = false;
+            }
+            return;
+        }
+        let index = (offset / 4) as usize;
+        if let Some(reg) = self.panel_regs.get_mut(index) {
+            *reg = value;
+        }
+        // Any control write means the panel accepted the previous command.
+        if offset < 0x0c {
+            self.panel_ready = true;
+        }
+    }
+
+    /// SADC: a battery channel the firmware polls for pack voltage and a
+    /// two-sample touch FIFO. Conversions complete after a short delay, like
+    /// the real 1 ms ADC cycle.
+    fn sadc_read(&mut self, offset: u32) -> u32 {
+        match offset {
+            sadc::ENABLE => self.sadc_enable,
+            sadc::CONFIG => self.sadc_config,
+            sadc::CONTROL => self.sadc_control,
+            sadc::STATE => {
+                let mut status = self.sadc_status;
+                if self.touch_down {
+                    status |= sadc::STATE_PEND;
+                }
+                status
+            }
+            sadc::SAME => self.sadc_same,
+            sadc::WAIT => self.sadc_wait,
+            sadc::TOUCH => self.sadc_touch_pop(),
+            sadc::BATTERY => self.sadc_battery,
+            _ => 0,
+        }
+    }
+
+    fn sadc_write(&mut self, offset: u32, value: u32) {
+        match offset {
+            sadc::ENABLE => {
+                self.sadc_enable = value & 0x07;
+                self.sadc_pending |= self.sadc_enable;
+                if self.sadc_pending != 0 && self.sadc_countdown == 0 {
+                    self.sadc_countdown = SADC_CONVERSION_CYCLES;
+                }
+            }
+            sadc::CONFIG => self.sadc_config = value,
+            sadc::CONTROL => self.sadc_control = value & 0x1f,
+            sadc::STATE => self.sadc_status &= !(value & 0x1f),
+            sadc::SAME => self.sadc_same = value,
+            sadc::WAIT => self.sadc_wait = value,
+            sadc::TOUCH => {
+                self.sadc_touch_count = 0;
+                self.sadc_touch_head = 0;
+            }
+            sadc::BATTERY => self.sadc_battery = 0,
+            _ => {}
+        }
+    }
+
+    fn sadc_touch_pop(&mut self) -> u32 {
+        if self.sadc_touch_count == 0 {
+            return 0;
+        }
+        let value = self.sadc_touch[self.sadc_touch_head % 2];
+        self.sadc_touch_head += 1;
+        self.sadc_touch_count -= 1;
+        value
+    }
+
+    /// Drive a front-panel key line. Keys are active low, so `down` clears the
+    /// pin and releasing it restores the pull-up level.
+    pub fn set_key(&mut self, key: Key, down: bool) {
+        let (port, mask) = key.wiring();
+        if port >= self.gpio_pin.len() {
+            return;
+        }
+        if down {
+            self.gpio_pin[port] &= !mask;
+        } else {
+            self.gpio_pin[port] |= mask;
+        }
+    }
+
+    /// Report a pen position (raw SADC codes) or a pen-up event.
+    pub fn set_touch(&mut self, x: u32, y: u32, down: bool) {
+        self.touch_down = down;
+        if down {
+            self.sadc_touch = [x & 0x0fff, y & 0x0fff];
+            self.sadc_touch_head = 0;
+            self.sadc_touch_count = 2;
+            self.sadc_status |= sadc::STATE_PEND | sadc::STATE_PENU;
+            self.set_irq(irq::SADC, true);
+        } else {
+            self.sadc_touch_count = 0;
+            self.sadc_status &= !(sadc::STATE_PEND | sadc::STATE_PENU);
+        }
+    }
+
     fn emc_read(&self, offset: u32) -> u32 {
         let index = (offset / 4) as usize;
         self.emc_regs.get(index).copied().unwrap_or(0)
@@ -403,5 +825,104 @@ impl Device for SocWindow {
         self.soc
             .borrow_mut()
             .write_at(self.base, offset, size, value)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Program channel 0 to tick at PCLK/64 and period 100, then run it.
+    fn timer_period_100() -> Soc {
+        let mut soc = Soc::new();
+        // TCSR: PCLK source (bit 0), prescaler 64 (field 3).
+        soc.write_at(TCU_BASE, tcu::CHANNEL_BASE + tcu::TCSR, 4, 0x19);
+        soc.write_at(TCU_BASE, tcu::CHANNEL_BASE + tcu::TDFR, 4, 100);
+        soc.write_at(TCU_BASE, tcu::TESR, 4, 0x01);
+        soc
+    }
+
+    #[test]
+    fn tcu_registers_use_the_channel_first_layout() {
+        let mut soc = Soc::new();
+        // A write to the globals must not land in a channel register.
+        soc.write_at(TCU_BASE, tcu::TESR, 4, 0x01);
+        assert_eq!(
+            soc.read_at(TCU_BASE, tcu::CHANNEL_BASE + tcu::TCSR, 4),
+            0,
+            "TESR must not alias channel 0 TCSR"
+        );
+        assert_eq!(soc.read_at(TCU_BASE, tcu::TER, 4), 0x01);
+
+        // Channel 5 TCSR is 0x40 + 5 * 0x10 + 0x0c.
+        soc.write_at(TCU_BASE, 0x9c, 4, 0x19);
+        assert_eq!(soc.read_at(TCU_BASE, 0x9c, 4), 0x19);
+    }
+
+    #[test]
+    fn tcu_count_rate_follows_the_prescaler() {
+        let mut soc = timer_period_100();
+        // 64 PCLK cycles == one timer tick at prescaler 64.
+        soc.advance(64);
+        assert_eq!(soc.timers[0].counter, 1);
+        // 64 * 99 more ticks wrap the counter exactly once.
+        soc.advance(64 * 99);
+        assert_eq!(soc.timers[0].counter, 0);
+        assert_eq!(soc.tcu_tfr & 0x01, 0x01, "wrap raises the full match flag");
+    }
+
+    #[test]
+    fn tcu_reports_the_full_match_on_tcu0_only() {
+        let mut soc = timer_period_100();
+        soc.advance(64 * 100);
+        assert!(soc.intc_pending(), "TCU0 must be pending");
+        assert_eq!(soc.irq & (1 << irq::TCU0), 1 << irq::TCU0);
+        assert_eq!(soc.irq & (1 << irq::TCU1), 0);
+    }
+
+    #[test]
+    fn tcu_mask_and_flag_clear_drop_the_line() {
+        let mut soc = timer_period_100();
+        soc.advance(64 * 100);
+        assert_eq!(soc.irq & (1 << irq::TCU0), 1 << irq::TCU0);
+
+        soc.write_at(TCU_BASE, tcu::TMSR, 4, 0x01);
+        assert_eq!(soc.irq & (1 << irq::TCU0), 0, "TMR masks the flag");
+
+        soc.write_at(TCU_BASE, tcu::TMCR, 4, 0x01);
+        assert_eq!(soc.irq & (1 << irq::TCU0), 1 << irq::TCU0);
+
+        soc.write_at(TCU_BASE, tcu::TFCR, 4, 0x01);
+        assert!(!soc.intc_pending(), "clearing the flag drops the line");
+    }
+
+    #[test]
+    fn tcu_half_match_raises_the_upper_flag() {
+        let mut soc = timer_period_100();
+        soc.write_at(TCU_BASE, tcu::CHANNEL_BASE + tcu::TDHR, 4, 50);
+        soc.advance(64 * 50);
+        assert_eq!(soc.tcu_tfr, 0x0001_0000, "only the half flag is up");
+        assert_eq!(soc.irq & (1 << irq::TCU0), 1 << irq::TCU0);
+    }
+
+    #[test]
+    fn tcu_stopped_channel_does_not_count() {
+        let mut soc = timer_period_100();
+        soc.write_at(TCU_BASE, tcu::TSSR, 4, 0x01);
+        soc.advance(64 * 100);
+        assert_eq!(soc.timers[0].counter, 0);
+        assert_eq!(soc.tcu_tfr, 0);
+    }
+
+    #[test]
+    fn tcu_channel_zero_counter_alias_reads_through() {
+        let mut soc = timer_period_100();
+        soc.advance(64 * 7);
+        assert_eq!(soc.read_at(TCU_BASE, tcu::TCNT0, 4), 7);
+        assert_eq!(
+            soc.read_at(TCU_BASE, tcu::CHANNEL_BASE + tcu::TCNT, 4),
+            7,
+            "alias and channel register must agree"
+        );
     }
 }
