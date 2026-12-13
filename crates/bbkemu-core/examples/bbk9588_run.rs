@@ -254,6 +254,7 @@ fn main() {
             println!("wait blocks {}", machine.cpu.cp0.wait_blocks());
             println!("soc irq     {:#010x}", soc.irq);
             println!("intc mask   {:#010x}", soc.intc_mask);
+            println!("intc deliv  {}", soc.intc_pending());
             println!(
                 "lcd         enabled {} frames {} fb {:#010x} valid {} irq {}",
                 soc.lcd.enabled(),
