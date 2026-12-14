@@ -17,17 +17,52 @@ use super::msc::Msc;
 
 /// INTC source numbers (from the JZ4740 interrupt map).
 pub mod irq {
+    pub const I2C: u32 = 2;
+    pub const EMC: u32 = 3;
     pub const UART0: u32 = 9;
+    pub const SADC: u32 = 12;
+    pub const MSC: u32 = 14;
     pub const RTC: u32 = 15;
+    pub const CIM: u32 = 17;
     pub const AIC: u32 = 18;
     pub const DMA: u32 = 20;
-    pub const TCU0: u32 = 23;
-    pub const TCU1: u32 = 22;
     pub const TCU2: u32 = 21;
+    pub const TCU1: u32 = 22;
+    pub const TCU0: u32 = 23;
     pub const UDC: u32 = 24;
+    pub const GPIO3: u32 = 25;
+    pub const GPIO2: u32 = 26;
+    pub const GPIO1: u32 = 27;
     pub const GPIO0: u32 = 28;
+    pub const IPU: u32 = 29;
     pub const LCD: u32 = 30;
-    pub const SADC: u32 = 17;
+}
+
+/// GPIO register offsets, identical in every port; ports are 0x100 apart.
+pub mod gpio {
+    pub const PIN: u32 = 0x00;
+    pub const DAT: u32 = 0x10;
+    pub const DATS: u32 = 0x14;
+    pub const DATC: u32 = 0x18;
+    pub const IM: u32 = 0x20;
+    pub const IMS: u32 = 0x24;
+    pub const IMC: u32 = 0x28;
+    pub const PE: u32 = 0x30;
+    pub const PES: u32 = 0x34;
+    pub const PEC: u32 = 0x38;
+    pub const FUN: u32 = 0x40;
+    pub const FUNS: u32 = 0x44;
+    pub const FUNC: u32 = 0x48;
+    pub const SEL: u32 = 0x50;
+    pub const SELS: u32 = 0x54;
+    pub const SELC: u32 = 0x58;
+    pub const DIR: u32 = 0x60;
+    pub const DIRS: u32 = 0x64;
+    pub const DIRC: u32 = 0x68;
+    pub const TRG: u32 = 0x70;
+    pub const TRGS: u32 = 0x74;
+    pub const TRGC: u32 = 0x78;
+    pub const FLG: u32 = 0x80;
 }
 
 /// Physical MMIO bases (KSEG1 addresses 0xb000_0000 / 0xb300_0000 with the
@@ -251,10 +286,20 @@ pub struct Soc {
     pub nand_ops: Vec<(u8, u32, u32)>,
     pub nand_last_page: u32,
     pub nand_last_column: u32,
-    /// GPIO per-port registers: pin, dat, dir, func.
+    /// GPIO per-port registers. Offsets are the JZ4740 ones, so a write to
+    /// `PES`/`PEC` lands on the pin-enable register and not on a data port.
     gpio_dat: [u32; 4],
+    gpio_pe: [u32; 4],
+    gpio_fun: [u32; 4],
+    gpio_sel: [u32; 4],
     gpio_dir: [u32; 4],
-    gpio_func: [u32; 4],
+    gpio_trg: [u32; 4],
+    /// Port interrupt enable. A set bit enables its pin, matching the
+    /// all-ones reset value the controller comes up with.
+    gpio_im: [u32; 4],
+    /// Port interrupt latch. Any level change on an input pin sets its bit,
+    /// and a write of one through `FLG` clears it again.
+    gpio_flg: [u32; 4],
     /// EMC/NAND controller registers.
     emc_regs: [u32; 128],
     /// RTC registers. Bit 7 of RCR reports the oscillator as ready, which the
@@ -326,8 +371,13 @@ impl Soc {
             nand_last_page: 0,
             nand_last_column: 0,
             gpio_dat: [0; 4],
+            gpio_pe: [0xffff_ffff; 4],
+            gpio_fun: [0; 4],
+            gpio_sel: [0; 4],
             gpio_dir: [0; 4],
-            gpio_func: [0; 4],
+            gpio_trg: [0; 4],
+            gpio_im: [0xffff_ffff; 4],
+            gpio_flg: [0; 4],
             emc_regs: [0; 128],
             rtc_regs: [0; 16],
             uart_rx: 0,
@@ -684,7 +734,7 @@ impl Soc {
             return 0;
         }
         match reg {
-            0x00 => {
+            gpio::PIN => {
                 let mut level = self.gpio_pin[port];
                 if port == 2 && self.nand_busy {
                     level &= !(1 << 30);
@@ -692,9 +742,14 @@ impl Soc {
                 }
                 level
             }
-            0x04 => self.gpio_dat[port],
-            0x20 => self.gpio_func[port],
-            0x30 => self.gpio_dir[port],
+            gpio::DAT => self.gpio_dat[port],
+            gpio::PE => self.gpio_pe[port],
+            gpio::FUN => self.gpio_fun[port],
+            gpio::SEL => self.gpio_sel[port],
+            gpio::DIR => self.gpio_dir[port],
+            gpio::TRG => self.gpio_trg[port],
+            gpio::IM => self.gpio_im[port],
+            gpio::FLG => self.gpio_flg[port],
             _ => 0,
         }
     }
@@ -706,10 +761,80 @@ impl Soc {
             return;
         }
         match reg {
-            0x04 => self.gpio_dat[port] = value,
-            0x20 => self.gpio_func[port] = value,
-            0x30 => self.gpio_dir[port] = value,
+            gpio::DAT => self.gpio_dat[port] = value,
+            // Driving the output latch set is also how this firmware
+            // acknowledges port interrupts: the bits it writes drop out of the
+            // latch, and the port line follows.
+            gpio::DATS => {
+                self.gpio_dat[port] |= value;
+                self.gpio_flg[port] &= !value;
+            }
+            gpio::DATC => self.gpio_dat[port] &= !value,
+            gpio::PE => self.gpio_pe[port] = value,
+            gpio::PES => self.gpio_pe[port] |= value,
+            gpio::PEC => self.gpio_pe[port] &= !value,
+            gpio::FUN => self.gpio_fun[port] = value,
+            gpio::FUNS => self.gpio_fun[port] |= value,
+            gpio::FUNC => self.gpio_fun[port] &= !value,
+            gpio::SEL => self.gpio_sel[port] = value,
+            gpio::SELS => self.gpio_sel[port] |= value,
+            gpio::SELC => self.gpio_sel[port] &= !value,
+            gpio::DIR => self.gpio_dir[port] = value,
+            gpio::DIRS => self.gpio_dir[port] |= value,
+            gpio::DIRC => self.gpio_dir[port] &= !value,
+            gpio::TRG => self.gpio_trg[port] = value,
+            gpio::TRGS => self.gpio_trg[port] |= value,
+            gpio::TRGC => self.gpio_trg[port] &= !value,
+            gpio::IM => self.gpio_im[port] = value,
+            gpio::IMS => self.gpio_im[port] |= value,
+            gpio::IMC => self.gpio_im[port] &= !value,
+            // FLG is write-one-to-clear: the firmware acknowledges the pins it
+            // has handled and leaves the rest latched.
+            gpio::FLG => self.gpio_flg[port] &= !value,
             _ => {}
+        }
+        self.sync_gpio_irq(port);
+    }
+
+    /// Raise or drop one port's interrupt line from its latched flags.
+    ///
+    /// The JZ4740 groups the four ports onto four INTC sources, so a key on
+    /// port B arrives as GPIO1 rather than as some shared keyboard interrupt.
+    fn sync_gpio_irq(&mut self, port: usize) {
+        let source = match port {
+            0 => irq::GPIO0,
+            1 => irq::GPIO1,
+            2 => irq::GPIO2,
+            _ => irq::GPIO3,
+        };
+        let level = self.gpio_flg[port] & self.gpio_im[port] != 0;
+        self.set_irq(source, level);
+    }
+
+    /// Latch a level change on one port and refresh its interrupt line.
+    fn latch_gpio(&mut self, port: usize, changed: u32) {
+        if changed == 0 || port >= 4 {
+            return;
+        }
+        self.gpio_flg[port] |= changed;
+        self.sync_gpio_irq(port);
+    }
+
+    /// True while any port holds a latched interrupt the CPU has not taken.
+    pub fn gpio_pending(&self) -> bool {
+        (0..4).any(|port| self.gpio_flg[port] & self.gpio_im[port] != 0)
+    }
+
+    /// Drop every latched port flag once the CPU has taken the interrupt.
+    ///
+    /// The firmware acknowledges by sampling the port and by writing `DATS`,
+    /// never by writing `FLG`, so a latch held by an unacknowledged pin would
+    /// otherwise re-assert the level line forever and wedge the handler. The
+    /// key stays readable through `PIN` for as long as it is held.
+    pub fn acknowledge_gpio(&mut self) {
+        for port in 0..4 {
+            self.gpio_flg[port] = 0;
+            self.sync_gpio_irq(port);
         }
     }
 
@@ -820,30 +945,39 @@ impl Soc {
     }
 
     /// Drive a front-panel key line. Keys are active low, so `down` clears the
-    /// pin and releasing it restores the pull-up level.
+    /// pin and releasing it restores the pull-up level. Either direction
+    /// latches the port's flag, which is what raises the port interrupt the
+    /// firmware waits on.
     pub fn set_key(&mut self, key: Key, down: bool) {
         let (port, mask) = key.wiring();
         if port >= self.gpio_pin.len() {
             return;
         }
+        let before = self.gpio_pin[port];
         if down {
             self.gpio_pin[port] &= !mask;
         } else {
             self.gpio_pin[port] |= mask;
         }
+        let changed = before ^ self.gpio_pin[port];
+        self.latch_gpio(port, changed);
     }
 
     /// Drive the active-low PB18 USB/charger detect input.
     ///
     /// A connected charger pulls the pin low; the firmware reads it to decide
-    /// between its charging idle state and a normal boot.
+    /// between its charging idle state and a normal boot, and the level change
+    /// also latches the port so a plugged cable wakes the idle loop.
     pub fn set_usb_power(&mut self, connected: bool) {
         const USB_POWER_MASK: u32 = 0x0004_0000;
+        let before = self.gpio_pin[1];
         if connected {
             self.gpio_pin[1] &= !USB_POWER_MASK;
         } else {
             self.gpio_pin[1] |= USB_POWER_MASK;
         }
+        let changed = before ^ self.gpio_pin[1];
+        self.latch_gpio(1, changed);
     }
 
     /// Report a pen position (raw SADC codes) or a pen-up event.
@@ -990,6 +1124,79 @@ mod tests {
 
         soc.write_at(INTC_BASE, 0x08, 4, 1 << irq::LCD);
         assert!(!soc.intc_pending(), "masking again drops the line");
+    }
+
+    /// A key press latches the port and lights the port's own INTC source, so
+    /// the firmware wakes on `GPIO1` rather than on a shared keyboard line.
+    #[test]
+    fn a_key_press_latches_its_port_and_raises_gpio1() {
+        let mut soc = Soc::new();
+        assert!(!soc.gpio_pending());
+
+        soc.set_key(Key::Enter, true);
+        assert!(soc.gpio_pending(), "the press must latch port B");
+        assert_eq!(soc.irq & (1 << irq::GPIO1), 1 << irq::GPIO1);
+        assert_eq!(soc.irq & (1 << irq::GPIO0), 0, "port A stays quiet");
+
+        // The pin itself stays readable while the key is held.
+        assert_eq!(
+            soc.read_at(GPIO_BASE, 0x100, 4) & (1 << 29),
+            0,
+            "B29 must read low while Enter is down"
+        );
+
+        soc.set_key(Key::Enter, false);
+        assert!(soc.gpio_pending(), "the release latches as well");
+        soc.acknowledge_gpio();
+        assert!(!soc.gpio_pending());
+        assert_eq!(soc.irq & (1 << irq::GPIO1), 0);
+        assert_eq!(
+            soc.read_at(GPIO_BASE, 0x100, 4) & (1 << 29),
+            1 << 29,
+            "the release pulls the pin back up"
+        );
+    }
+
+    /// Writing `DATS` drives the output latch and acknowledges the same pin,
+    /// which is how this firmware clears a port interrupt.
+    #[test]
+    fn writing_dats_acknowledges_the_ported_pin() {
+        let mut soc = Soc::new();
+        soc.set_key(Key::Enter, true);
+        assert!(soc.gpio_pending());
+
+        // B27 is not the pressed pin, so acknowledging it leaves the latch.
+        soc.write_at(GPIO_BASE, 0x114, 4, 1 << 27);
+        assert!(soc.gpio_pending(), "an unrelated pin cannot ack the press");
+
+        soc.write_at(GPIO_BASE, 0x114, 4, 1 << 29);
+        assert!(!soc.gpio_pending());
+        assert_eq!(
+            soc.read_at(GPIO_BASE, 0x110, 4) & (1 << 29),
+            1 << 29,
+            "the write also drives the output latch"
+        );
+    }
+
+    /// The port register file must answer at the JZ4740 offsets: `DAT` is
+    /// 0x10, not 0x04, or firmware writes land on the wrong register.
+    #[test]
+    fn port_registers_answer_at_the_jz4740_offsets() {
+        let mut soc = Soc::new();
+        soc.write_at(GPIO_BASE, 0x100 + gpio::DATS, 4, 0x0000_0001);
+        assert_eq!(soc.read_at(GPIO_BASE, 0x100 + gpio::DAT, 4), 1);
+        soc.write_at(GPIO_BASE, 0x100 + gpio::DATC, 4, 0x0000_0001);
+        assert_eq!(soc.read_at(GPIO_BASE, 0x100 + gpio::DAT, 4), 0);
+
+        soc.write_at(GPIO_BASE, 0x100 + gpio::IMC, 4, 1 << 29);
+        soc.set_key(Key::Enter, true);
+        assert_eq!(
+            soc.irq & (1 << irq::GPIO1),
+            0,
+            "a masked pin cannot raise the port line"
+        );
+        soc.write_at(GPIO_BASE, 0x100 + gpio::IMS, 4, 1 << 29);
+        assert_eq!(soc.irq & (1 << irq::GPIO1), 1 << irq::GPIO1);
     }
 
     #[test]

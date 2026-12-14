@@ -325,9 +325,44 @@ fn main() {
             dump(&machine, addr, len);
             return;
         }
+        "count" => {
+            // How often does one PC run inside the window? Unlike `watch`,
+            // which stops after its first few hits, this reports the whole
+            // window plus a per-tenth breakdown so a periodic re-entry cannot
+            // hide behind a total.
+            let target = parse_u32(&arg);
+            let mut hits = 0u64;
+            let mut buckets = [0u64; 10];
+            let mut first = None;
+            let mut last = 0u64;
+            for _ in 0..steps {
+                if machine.cpu.pc == target {
+                    if first.is_none() {
+                        first = Some(machine.steps);
+                    }
+                    last = machine.steps;
+                    hits += 1;
+                    let bucket =
+                        ((machine.steps - first.unwrap_or(0)) * 10 / steps.max(1)) as usize;
+                    buckets[bucket.min(9)] += 1;
+                }
+                machine.step();
+            }
+            println!(
+                "{hits} hits at {target:#010x} in {steps} instructions, first {:?} last {last}, pc {:#010x}",
+                first,
+                machine.cpu.pc
+            );
+            println!("  per tenth: {buckets:?}");
+            return;
+        }
         "watch" => {
             let target = parse_u32(&arg);
             let mut hits = 0;
+            let limit: u64 = std::env::var("BBK9588_WATCH_LIMIT")
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(32);
             for _ in 0..steps {
                 if machine.cpu.pc == target {
                     println!(
@@ -340,7 +375,8 @@ fn main() {
                         machine.cpu.gpr[2]
                     );
                     hits += 1;
-                    if hits >= 32 {
+                    if hits >= limit {
+                        println!("stopped after {limit} hits (BBK9588_WATCH_LIMIT)");
                         return;
                     }
                 }
