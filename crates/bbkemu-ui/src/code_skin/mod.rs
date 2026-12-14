@@ -14,6 +14,7 @@ use super::{KeyRegion, Rect};
 mod bbk4980;
 mod bbk4988;
 mod bbk7980;
+mod bbk9588;
 mod font;
 
 /// Letter, suffix and superscript sizes shared by the key caps of both models.
@@ -786,6 +787,17 @@ pub(super) fn draw(model: &BbkModel, canvas: &mut Canvas, screen: Rect) -> Vec<K
         bbk4980::draw(canvas, screen)
     }
 }
+
+/// Draw the 9588 shell. It is not part of the `BbkModel` table — it runs its
+/// own JZ4740 machine — so it has its own entry point.
+pub(super) fn draw_9588(canvas: &mut Canvas) -> Vec<KeyRegion> {
+    bbk9588::draw(canvas)
+}
+
+/// The 9588's silhouette and panel glass, in its own 1086x1448 source space.
+pub(super) const BODY_9588: Rect = bbk9588::BODY;
+pub(super) const GLASS_9588: Rect = bbk9588::GLASS;
+pub(super) const MODEL_ID_9588: &str = bbk9588::MODEL_ID;
 
 #[cfg(test)]
 mod tests {
