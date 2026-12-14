@@ -63,9 +63,14 @@ virtual-controller preset, firmware requirements and orientation.
 Rules the core follows for any Android host:
 
 - Firmware is read from `RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY` as
-  `bbkemu/<model>/` (`4980` or `4988`) with the exact case-sensitive names
-  `8.BIN` and `E.BIN`. RetroDroid fills that folder from its user-visible
-  `BIOS/bbk/<model>/` tree; no other location is searched.
+  `bbkemu/<model>/` with the exact case-sensitive names: `8.BIN` and `E.BIN`
+  for `4980` or `4988`, and `syscode.bin` plus an optional `nand.bin` for
+  `7980`. RetroDroid fills that folder from its user-visible `BIOS/bbk/<model>/`
+  tree; no other location is searched. Every model boots without content
+  (`retro_load_game(NULL)`): 4980 and 4988 open the built-in dictionary UI
+  (their flash image is kept in the save directory as `bbkemu_<model>.flash`),
+  and 7980 boots `syscode.bin`. Supplying a `.gam` file on the A-series loads
+  the game instead.
 - Saves and in-game files go to the directory answered by
   `RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY`; the content path itself may be a
   disposable copy in the app cache.
@@ -93,5 +98,9 @@ BBKEmu on Android supports the same core options as the desktop libretro core. S
 - Ensure ROM files (`8.BIN`, `E.BIN`) are placed in the model directory the
   frontend uses (`system/bbkemu/4980/` for the default A4980 model,
   `system/bbkemu/4988/` for A4988)
+- Any model can start without content: select the model and start the core
+  with no game. The A-series opens the firmware's dictionary UI (the flash
+  image is saved under the frontend's save directory), and the 7980 boots from
+  `system/bbkemu/7980/syscode.bin` (optionally with `nand.bin`)
 - Check that the game file is a valid `.gam` format
 - Enable debug logging via core options to see detailed error messages

@@ -15,7 +15,7 @@ systemid = "bbk"
 
 # Libretro Features
 database = "BBK"
-supports_no_game = "false"
+supports_no_game = "true"
 firmware_count = 6
 savestate = "true"
 cheats = "true"
