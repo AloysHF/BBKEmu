@@ -113,24 +113,26 @@ pub mod sadc {
 /// them together, while `确定`, `退出` and the power key each live on their own
 /// port: that is what lets the firmware unmask exactly the three interrupt
 /// lines it needs instead of polling the whole keypad.
+///
+/// The discriminants are the key codes a shell hands back from a click, so
+/// they stay fixed even if the variants are reordered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
 pub enum Key {
     /// Power / on-off key on port D bit 29.
-    Power,
+    Power = 0,
     /// `确定` key beside the pad on port B bit 30.
-    Ok,
+    Ok = 1,
     /// `退出` key beside the pad on port C bit 27.
-    Cancel,
-    /// Centre of the directional pad on port D bit 23.
-    Centre,
+    Cancel = 2,
     /// Directional pad, left, on port B bit 29.
-    Left,
+    Left = 3,
     /// Directional pad, down, on port B bit 28.
-    Down,
+    Down = 4,
     /// Directional pad, right, on port B bit 27.
-    Right,
+    Right = 5,
     /// Directional pad, up, on port D bit 21.
-    Up,
+    Up = 6,
 }
 
 impl Key {
@@ -140,12 +142,31 @@ impl Key {
             Key::Power => (3, 0x2000_0000),
             Key::Ok => (1, 0x4000_0000),
             Key::Cancel => (2, 0x0800_0000),
-            Key::Centre => (3, 0x0080_0000),
             Key::Left => (1, 0x2000_0000),
             Key::Down => (1, 0x1000_0000),
             Key::Right => (1, 0x0800_0000),
             Key::Up => (3, 0x0020_0000),
         }
+    }
+
+    /// The key a shell's click code stands for; `None` for a code that is not
+    /// a key on this panel.
+    pub const fn from_code(code: u8) -> Option<Self> {
+        match code {
+            0 => Some(Key::Power),
+            1 => Some(Key::Ok),
+            2 => Some(Key::Cancel),
+            3 => Some(Key::Left),
+            4 => Some(Key::Down),
+            5 => Some(Key::Right),
+            6 => Some(Key::Up),
+            _ => None,
+        }
+    }
+
+    /// The code a shell hands back for this key.
+    pub const fn code(self) -> u8 {
+        self as u8
     }
 }
 
@@ -446,6 +467,11 @@ impl Soc {
             tcu_tfr: 0,
             tcu_tmr: 0,
             timers: [Timer::default(); 8],
+            // Every front-panel key is an active-low input with a pull-up, so
+            // its pin idles high: PB27..PB30 (`右`, `下`, `左`, `确定`), PC27
+            // (`退出`), PD21 (`上`) and PD29 (power). PD23 idles low and is not
+            // a key: the firmware samples it while it boots and takes a
+            // different path when it reads high.
             gpio_pin: [0, 0x7800_0000, 0x4800_0000, 0x2020_0000],
             nand_busy: false,
             nand_ops: Vec::new(),
@@ -1305,6 +1331,41 @@ mod tests {
 
         soc.write_at(INTC_BASE, 0x08, 4, 1 << irq::LCD);
         assert!(!soc.intc_pending(), "masking again drops the line");
+    }
+
+    /// Every key has to idle released, or pressing it changes nothing on its
+    /// pin and the port never latches: a key whose pin starts low is a dead
+    /// key, not a stuck one.
+    #[test]
+    fn every_key_idles_released_and_round_trips_its_code() {
+        let soc = Soc::new();
+        let ports = soc.gpio_snapshot();
+        for key in [
+            Key::Power,
+            Key::Ok,
+            Key::Cancel,
+            Key::Left,
+            Key::Down,
+            Key::Right,
+            Key::Up,
+        ] {
+            let (port, mask) = key.wiring();
+            assert_eq!(
+                ports[port].0 & mask,
+                mask,
+                "{key:?} must idle high so that a press pulls its pin down"
+            );
+            assert_eq!(
+                Key::from_code(key.code()),
+                Some(key),
+                "{key:?} must round-trip through the code a shell hands back"
+            );
+        }
+        assert_eq!(
+            Key::from_code(7),
+            None,
+            "codes past the key table are not keys"
+        );
     }
 
     /// A key press latches the port and lights the port's own INTC source, so

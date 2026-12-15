@@ -641,7 +641,6 @@ fn parse_key(name: &str) -> Option<Key> {
         "power" => Some(Key::Power),
         "ok" | "enter" => Some(Key::Ok),
         "cancel" | "back" => Some(Key::Cancel),
-        "centre" | "center" => Some(Key::Centre),
         "left" => Some(Key::Left),
         "down" => Some(Key::Down),
         "right" => Some(Key::Right),
