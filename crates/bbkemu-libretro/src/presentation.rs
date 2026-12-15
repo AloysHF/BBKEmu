@@ -199,11 +199,22 @@ impl Presentation {
             // Keep a valid frame for frontends that reuse the last buffer.
             self.frame.clear();
             self.frame.resize(width * height, self.skin.lcd_shades()[0]);
-            let shades = self.skin.lcd_shades();
-            for y in 0..height {
-                for x in 0..width {
-                    let shade = lcd.shade(x, y) as usize;
-                    self.frame[y * width + x] = shades[shade.min(shades.len() - 1)];
+            if lcd.geometry().is_color() {
+                // A direct-colour panel carries its colour per pixel, so there
+                // is no palette to look a shade up in.
+                for y in 0..height {
+                    for x in 0..width {
+                        self.frame[y * width + x] =
+                            bbkemu_ui::rgb565_to_rgb(lcd.rgb(x, y).unwrap_or(0));
+                    }
+                }
+            } else {
+                let shades = self.skin.lcd_shades();
+                for y in 0..height {
+                    for x in 0..width {
+                        let shade = lcd.shade(x, y) as usize;
+                        self.frame[y * width + x] = shades[shade.min(shades.len() - 1)];
+                    }
                 }
             }
         }
@@ -250,6 +261,26 @@ mod tests {
                 model.panel_shades[usize::from(geometry.levels) - 1]
             );
         }
+    }
+
+    /// A direct-colour panel carries no shades: its RGB565 pixels have to
+    /// reach the frontend intact instead of being looked up in a palette.
+    #[test]
+    fn lcd_mode_expands_a_colour_panel() {
+        use bbkemu_core::model::MODEL_9588;
+
+        let skin = DeviceSkin::code(&MODEL_9588, DEFAULT_DEVICE_SCALE).expect("skin must render");
+        let mut presentation = Presentation::with_skin(skin, DisplayMode::Lcd);
+        let geometry = panel_geometry(&MODEL_9588);
+        let mut pixels = vec![0u8; geometry.bytes()];
+        pixels[0..2].copy_from_slice(&0xF800u16.to_le_bytes()); // pure red
+        pixels[2..4].copy_from_slice(&0x001Fu16.to_le_bytes()); // pure blue
+        let frame = Frame::new(geometry, pixels);
+
+        let (rendered, width, height) = presentation.render(&frame, None);
+        assert_eq!((width, height), (240, 320));
+        assert_eq!(rendered[0], 0x00FF_0000);
+        assert_eq!(rendered[1], 0x0000_00FF);
     }
 
     #[test]

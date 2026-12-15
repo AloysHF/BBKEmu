@@ -35,7 +35,7 @@ const RETRO_ENVIRONMENT_SET_PIXEL_FORMAT: u32 = 10;
 const RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS: u32 = 11;
 const RETRO_ENVIRONMENT_SET_KEYBOARD_CALLBACK: u32 = 12;
 const RETRO_ENVIRONMENT_SET_VARIABLES: u32 = 16;
-const RETRO_ENVIRONMENT_GET_VARIABLE: u32 = 17;
+const RETRO_ENVIRONMENT_GET_VARIABLE: u32 = 15;
 const RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE: u32 = 18;
 #[cfg(not(target_os = "emscripten"))]
 const RETRO_ENVIRONMENT_GET_LOG_INTERFACE: u32 = 27;
@@ -163,7 +163,7 @@ static mut EMULATOR: Option<Machine> = None;
 #[cfg(not(target_os = "emscripten"))]
 const MAX_FRAME_PIXELS: usize = MAX_DEVICE_SIZE.0 * MAX_DEVICE_SIZE.1;
 #[cfg(target_os = "emscripten")]
-const MAX_FRAME_PIXELS: usize = 240 * 120;
+const MAX_FRAME_PIXELS: usize = 240 * 320;
 static mut FRAMEBUFFER: [u16; MAX_FRAME_PIXELS] = [0; MAX_FRAME_PIXELS];
 
 /// Display presentation (device shell / LCD) for native builds.
@@ -233,31 +233,50 @@ struct RetroVariable {
     value: *const c_char,
 }
 
+// SAFETY: every pointer in a `RetroVariable` refers to a static C string and
+// is never mutated; the table is shared read-only with the frontend.
+unsafe impl Sync for RetroVariable {}
+
 /// Core options in the libretro `Label; choice1|choice2` format.
-static CORE_OPTIONS: &[(&str, &str)] = &[
-    ("bbkemu_model", "BBK Model; 4980|4988|7980"),
+///
+/// The strings must outlive the core: RetroArch keeps the `retro_variable`
+/// pointers it is handed in `retro_set_environment` and reads them again when
+/// it resolves `GET_VARIABLE` during `retro_load_game`, so a table built from
+/// temporary strings would leave it looking up freed memory.
+static CORE_OPTION_VARIABLES: &[RetroVariable] = &[
+    RetroVariable {
+        key: c"bbkemu_model".as_ptr(),
+        value: c"BBK Model; 4980|4988|7980|9588".as_ptr(),
+    },
     #[cfg(not(target_os = "emscripten"))]
-    ("bbkemu_display", "Display Mode; device|lcd"),
-    (
-        "bbkemu_lcd_color",
-        "LCD Color Theme; grey|green|blue|yellow|random",
-    ),
-    (
-        "bbkemu_swap_lcd",
-        "Swap LCD Width/Height (Restart); portrait|landscape",
-    ),
-    (
-        "bbkemu_cpu_rate",
-        "CPU Clock Rate; 0.25|0.50|0.75|1.00|1.50|2.00|3.00|4.00|8.00",
-    ),
-    (
-        "bbkemu_timer_rate",
-        "Timer Clock Rate; 0.25|0.50|0.75|1.00|1.50|2.00|3.00|4.00|8.00",
-    ),
-    (
-        "bbkemu_key_repeat_interval",
-        "Key Repeat Interval (ms); 0|50|100|150|200|250|300|400|500",
-    ),
+    RetroVariable {
+        key: c"bbkemu_display".as_ptr(),
+        value: c"Display Mode; device|lcd".as_ptr(),
+    },
+    RetroVariable {
+        key: c"bbkemu_lcd_color".as_ptr(),
+        value: c"LCD Color Theme; grey|green|blue|yellow|random".as_ptr(),
+    },
+    RetroVariable {
+        key: c"bbkemu_swap_lcd".as_ptr(),
+        value: c"Swap LCD Width/Height (Restart); portrait|landscape".as_ptr(),
+    },
+    RetroVariable {
+        key: c"bbkemu_cpu_rate".as_ptr(),
+        value: c"CPU Clock Rate; 0.25|0.50|0.75|1.00|1.50|2.00|3.00|4.00|8.00".as_ptr(),
+    },
+    RetroVariable {
+        key: c"bbkemu_timer_rate".as_ptr(),
+        value: c"Timer Clock Rate; 0.25|0.50|0.75|1.00|1.50|2.00|3.00|4.00|8.00".as_ptr(),
+    },
+    RetroVariable {
+        key: c"bbkemu_key_repeat_interval".as_ptr(),
+        value: c"Key Repeat Interval (ms); 0|50|100|150|200|250|300|400|500".as_ptr(),
+    },
+    RetroVariable {
+        key: std::ptr::null(),
+        value: std::ptr::null(),
+    },
 ];
 
 /// Get the system directory from RetroArch
@@ -471,6 +490,16 @@ fn load_firmware_7980() -> Result<bbkemu_core::firmware::Firmware7980, String> {
     firmware::load_7980(&root)
 }
 
+/// Load the 9588 firmware: the raw NAND image from the system directory.
+fn load_firmware_9588() -> Result<Vec<u8>, String> {
+    let root = firmware_root().ok_or_else(|| {
+        "the frontend did not report a system directory\n\
+         Copy nand.bin into <system>/bbkemu/9588."
+            .to_owned()
+    })?;
+    firmware::load_9588(&root)
+}
+
 /// Model selected by the frontend, defaulting to the A4980.
 unsafe fn selected_model() -> &'static BbkModel {
     get_variable_value(ENVIRONMENT_CB, "bbkemu_model")
@@ -562,10 +591,19 @@ fn rgb565(color: u32) -> u16 {
 }
 
 /// Blit a panel frame into the framebuffer at 1:1, mapping each shade through
-/// the model's palette. Used when no device shell is drawn (wasm builds and the
-/// native fallback before the shell exists).
+/// the model's palette. A direct-colour panel is copied as RGB565. Used when
+/// no device shell is drawn (wasm builds and the native fallback before the
+/// shell exists).
 fn blit_panel(frame: &Frame, shades: [u32; 4], out: &mut [u16]) -> (usize, usize) {
     let (width, height) = (frame.width(), frame.height());
+    if frame.geometry().is_color() {
+        for y in 0..height {
+            for x in 0..width {
+                out[y * width + x] = frame.rgb(x, y).unwrap_or(0);
+            }
+        }
+        return (width, height);
+    }
     for y in 0..height {
         for x in 0..width {
             let shade = usize::from(frame.shade(x, y)).min(shades.len() - 1);
@@ -707,29 +745,9 @@ pub extern "C" fn retro_set_environment(cb: RetroEnvironmentT) {
 
             // Register core options in the libretro `Label; choice1|choice2`
             // format; the array must hold `retro_variable` pairs, not strings.
-            let keys: Vec<std::ffi::CString> = CORE_OPTIONS
-                .iter()
-                .filter_map(|(key, _)| std::ffi::CString::new(*key).ok())
-                .collect();
-            let values: Vec<std::ffi::CString> = CORE_OPTIONS
-                .iter()
-                .filter_map(|(_, value)| std::ffi::CString::new(*value).ok())
-                .collect();
-            let mut variables: Vec<RetroVariable> = keys
-                .iter()
-                .zip(&values)
-                .map(|(key, value)| RetroVariable {
-                    key: key.as_ptr(),
-                    value: value.as_ptr(),
-                })
-                .collect();
-            variables.push(RetroVariable {
-                key: std::ptr::null(),
-                value: std::ptr::null(),
-            });
             env_cb(
                 RETRO_ENVIRONMENT_SET_VARIABLES,
-                variables.as_mut_ptr() as *mut c_void,
+                CORE_OPTION_VARIABLES.as_ptr() as *mut c_void,
             );
         }
     });
@@ -850,6 +868,7 @@ pub unsafe extern "C" fn retro_get_system_av_info(info: *mut RetroSystemAvInfo) 
         let geometry = {
             let (width, height) = match EMULATOR.as_ref() {
                 Some(machine) if machine.is_7980() => (240, 120),
+                Some(machine) if machine.is_9588() => (240, 320),
                 _ => (159, 96),
             };
             RetroGameGeometry {
@@ -914,6 +933,7 @@ pub unsafe extern "C" fn retro_load_game(info: *const RetroGameInfo) -> bool {
         #[cfg(not(target_os = "emscripten"))]
         let bbk_model = selected_model();
         let is_7980 = bbk_model.id == model::MODEL_7980.id;
+        let is_9588 = bbk_model.id == model::MODEL_9588.id;
 
         let content_path = if info.is_null() || (*info).path.is_null() {
             None
@@ -924,12 +944,13 @@ pub unsafe extern "C" fn retro_load_game(info: *const RetroGameInfo) -> bool {
             }
         };
 
-        // The 7980 boots its own firmware and can be started without content;
-        // every A-series machine needs a game card to boot from.
-        if !is_7980 && content_path.is_none() {
+        // The 7980 and the 9588 boot their own firmware and can be started
+        // without content; every A-series machine needs a game card to boot
+        // from.
+        if !is_7980 && !is_9588 && content_path.is_none() {
             return fail(MISSING_CONTENT_PATH);
         }
-        let content = match content_path.as_deref() {
+        let mut content = match content_path.as_deref() {
             Some(path) => match read_content(Some(path)) {
                 Ok(data) => Some(data),
                 Err(message) => return fail(&message),
@@ -938,13 +959,27 @@ pub unsafe extern "C" fn retro_load_game(info: *const RetroGameInfo) -> bool {
         };
 
         // Rebuild the board when the frontend selected another model than the
-        // one already running. A 7980 is rebuilt on every load because its
-        // content *is* the NAND image.
+        // one already running. A 7980 or 9588 is rebuilt on every load because
+        // its content *is* its storage image.
         let needs_model = EMULATOR
             .as_ref()
             .is_none_or(|machine| machine.model().id != bbk_model.id);
-        if needs_model || is_7980 {
-            let machine = if is_7980 {
+        if needs_model || is_7980 || is_9588 {
+            let machine = if is_9588 {
+                // The NAND image is the whole system: a content file is the
+                // dump itself, otherwise it is read from the system directory.
+                let image = match content.take() {
+                    Some(image) => image,
+                    None => match load_firmware_9588() {
+                        Ok(image) => image,
+                        Err(message) => return fail(&format!("BBKEmu: {message}")),
+                    },
+                };
+                match Machine::new_9588(image) {
+                    Ok(machine) => machine,
+                    Err(error) => return fail(&format!("BBKEmu: {error}")),
+                }
+            } else if is_7980 {
                 // Content is the NAND image. Anything else — a `.gam` card,
                 // a stray file — would be silently padded or cut into the
                 // chip, so it is refused instead.
@@ -1082,6 +1117,17 @@ pub unsafe extern "C" fn retro_load_game(info: *const RetroGameInfo) -> bool {
                 RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS,
                 inputs.as_ptr() as *mut c_void,
             );
+        }
+
+        if is_9588 {
+            // The joypad's directions, A and B land on the seven keys the
+            // 9588 panel carries; the rest of the A-series faces have no pin.
+            apply_joypad_remapping_for_model(bbk_model);
+            log_message(
+                RETRO_LOG_INFO,
+                "BBKEmu: 9588 firmware booted (content is the NAND image)",
+            );
+            return true;
         }
 
         if is_7980 {
