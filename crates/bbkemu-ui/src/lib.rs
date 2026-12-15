@@ -6,13 +6,13 @@
 //! rectangle, and optionally dims the key that is currently pressed.
 //!
 //! Every supported model gets its own shell, drawn in the pixel space of its
-//! own reference photo: the monochrome A4980 and A4988, and the four-shade
-//! 7980.
+//! own reference photo: the monochrome A4980 and A4988, the four-shade 7980
+//! and the colour 9588.
 
 use anyhow::{Context, Result};
 use bbkemu_core::input::BbkKey;
 use bbkemu_core::lcd::{Frame, Geometry};
-use bbkemu_core::model::{BbkModel, MODEL_4988, MODEL_7980};
+use bbkemu_core::model::{BbkModel, MODEL_4988, MODEL_7980, MODEL_9588};
 
 mod code_skin;
 
@@ -63,7 +63,9 @@ struct SkinSpec {
 }
 
 fn spec(model: &BbkModel) -> SkinSpec {
-    if model.id == MODEL_4988.id {
+    if model.id == MODEL_9588.id {
+        spec_9588()
+    } else if model.id == MODEL_4988.id {
         // Measured on res/4988.png (1295x1214), device from (51,16).
         SkinSpec {
             source: Rect {
@@ -143,14 +145,15 @@ fn spec(model: &BbkModel) -> SkinSpec {
 pub fn panel_geometry(model: &BbkModel) -> Geometry {
     if model.id == MODEL_7980.id {
         bbkemu_core::bbk7980::lcd::geometry()
+    } else if model.id == MODEL_9588.id {
+        bbkemu_core::bbk9588::lcd::geometry()
     } else {
         Geometry::monochrome(usize::from(model.lcd_width), usize::from(model.lcd_height))
     }
 }
 
-/// Source space and layout of the 9588 reference photo. The 9588 is not in the
-/// `BbkModel` table: it is a JZ4740 machine with a direct-colour panel, so its
-/// skin carries no shade palette.
+/// Source space and layout of the 9588 reference photo: a JZ4740 machine with
+/// a direct-colour panel, so its skin carries no shade palette.
 fn spec_9588() -> SkinSpec {
     SkinSpec {
         source: Rect {
@@ -214,6 +217,9 @@ impl DeviceSkin {
     /// Render the shell of `model` at `display_scale` (same scale meaning as
     /// the LCD window: 4 produces a 600px-tall device image by default).
     pub fn code(model: &'static BbkModel, display_scale: u32) -> Result<Self> {
+        if model.id == MODEL_9588.id {
+            return Self::shell_9588(display_scale);
+        }
         let spec = spec(model);
         let (width, height) = device_size(model, display_scale)?;
         let mut canvas = code_skin::Canvas::new(spec.source.width, spec.source.height, 0x00EF_F1F4);
@@ -247,9 +253,9 @@ impl DeviceSkin {
 
     /// Render the 9588 shell at `display_scale`.
     ///
-    /// The 9588 runs its own machine, so it has no `BbkModel` entry; the shell
-    /// is built from the same measured layout the other models use and its key
-    /// codes are `bbkemu_core::bbk9588::soc::Key` discriminants.
+    /// The 9588 runs its own machine, so its shell is built from the same
+    /// measured layout the other models use, and its key codes are
+    /// `bbkemu_core::bbk9588::soc::Key` discriminants.
     pub fn shell_9588(display_scale: u32) -> Result<Self> {
         anyhow::ensure!(
             display_scale > 0,
