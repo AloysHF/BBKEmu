@@ -2,9 +2,9 @@
 
 All 152 BBK games in the test suite load and run without fatal errors. Each game was tested by launching the emulator, loading the GAM file, running for 600 frames (~10 seconds), and checking for panics or crashes.
 
-This page covers the A-series `.gam` catalogue only. The BBK 7980 is a different
-machine with no game-card slot: it boots its own NOR firmware and runs the
-applications in its NAND, so it has no `.gam` entries here.
+This page covers the A-series `.gam` catalogue only. The BBK 7980 and 9588 are
+different machines with no game-card slot: each boots its own firmware and runs
+the applications in its NAND, so neither has `.gam` entries here.
 
 ## Test Results Summary
 

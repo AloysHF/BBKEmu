@@ -28,9 +28,11 @@ from a fixed, case-sensitive location below the system directory:
     ├── <model>/          # 4980 or 4988
     │   ├── 8.BIN
     │   └── E.BIN
-    └── 7980/
-        ├── syscode.bin
-        └── nand.bin      # optional
+    ├── 7980/
+    │   ├── syscode.bin
+    │   └── nand.bin      # optional
+    └── 9588/
+        └── nand.bin      # whole system; `bbk9588_nand.bin` also accepted
 ```
 
 `--system-dir` defaults to `system`, so the layout above relative to the
@@ -69,6 +71,24 @@ the serial download path that would fill the gap is not emulated.
 The 7980 has no save state, no cheat engine and no audio output yet, so `F5`,
 `F8` and `--cheat` do not apply to it; the `--swap-lcd`, `--cpu-rate` and
 `--timer-rate` options are A-series only as well.
+
+### The 9588 dictionary
+
+The 9588 is another board with no card slot: an Ingenic JZ4740 (MIPS32) boots
+its own firmware straight from a 528 MiB NAND image, which is both the
+firmware and the storage. Start it without a `GAME` argument and select it with
+`--model 9588`:
+
+```bash
+bbk-emu --system-dir /path/to/system --model 9588
+```
+
+`nand.bin` in `system/bbkemu/9588/` is required; a copy saved as
+`bbk9588_nand.bin` is accepted too. The machine runs its own MIPS interpreter
+and SoC and draws a 240×320 RGB565 colour panel inside the seven-key 9588
+shell (Power, Ok, Cancel, four directions). Save states, cheats, audio and the
+CPU/timer rate options do not apply to it yet; `--lcd-only` shows the bare
+240×320 panel.
 
 ### Dictionary mode
 
@@ -111,12 +131,12 @@ bbk-emu [OPTIONS] [GAME_PATH]
 | `--system-dir <DIR>` | path | `system` | Root directory of the firmware tree (`<DIR>/bbkemu/<model>/`). |
 | `-s, --scale <N>` | `1`–`16` | `4` | Integer scaling factor for the window. |
 | `-f, --fullscreen` | flag | off | Run in borderless fullscreen at the desktop resolution. |
-| `-m, --model <MODEL>` | `4980`, `4988`, `7980` | `4980` | BBK model to emulate; also selects the firmware folder. |
+| `-m, --model <MODEL>` | `4980`, `4988`, `7980`, `9588` | `4980` | BBK model to emulate; also selects the firmware folder. |
 | `-d, --debug` | flag | off | Enable debug logging output. |
 | `-o, --output <PATH>` | path | `output.png` | Output file path for headless mode screenshots. |
 | `--frames <N>` | integer | — | Run headless for N frames, save screenshot, then exit. |
 | `--swap-lcd` | flag | off | Swap LCD width and height for landscape display. |
-| `--lcd-only` | flag | off | Show only the LCD (159×96, or 240×120 for the 7980) instead of the whole device. |
+| `--lcd-only` | flag | off | Show only the LCD (159×96, 240×120 for the 7980, 240×320 for the 9588) instead of the whole device. |
 | `--cpu-rate <N>` | `0.25`–`8.0` | `1.0` | CPU clock rate multiplier. |
 | `--timer-rate <N>` | `0.25`–`8.0` | `1.0` | Timer clock rate multiplier. |
 | `--key-repeat-interval <N>` | integer (ms) | `0` | Minimum key repeat interval in milliseconds (0 = no limit). |
