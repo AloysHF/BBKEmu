@@ -87,9 +87,11 @@ impl Cpu {
         }
 
         // Deliver an enabled external interrupt before the next instruction,
-        // except inside a branch delay slot.
+        // except inside a branch delay slot. `in_delay_slot` still describes
+        // the instruction that just ran, so the interrupt is never taken with
+        // BD set: the return address is the instruction about to execute.
         if !self.branch_pending && !self.cp0.wait_blocks() && self.cp0.interrupt_pending() {
-            let vector = self.cp0.raise(exc::INT, self.pc, self.in_delay_slot);
+            let vector = self.cp0.raise(exc::INT, self.pc, false);
             self.pc = vector;
             self.branch_pending = false;
             self.in_delay_slot = false;
@@ -779,6 +781,39 @@ mod tests {
         // BEV=1 vector at 0xbfc0_0200; PC becomes that after the fault.
         assert_eq!(cpu.pc, 0xbfc0_0200);
         assert_eq!(cpu.cp0.epc(), 0x8000_0000);
+    }
+
+    /// An interrupt taken on the instruction after a delay slot has nothing
+    /// to do with that delay slot: `EPC` is the instruction about to run and
+    /// `Cause.BD` is clear, even though the delay slot was the instruction
+    /// executed last.
+    #[test]
+    fn an_interrupt_after_a_delay_slot_clears_bd_and_keeps_the_epc() {
+        let mut bus = Bus::new();
+        // BEQ $zero, $zero, +2: branch to 0x8000_000c through its delay slot.
+        bus.load_phys(0, &(0x04u32 << 26 | 2).to_le_bytes());
+        bus.load_phys(4, &0u32.to_le_bytes());
+        bus.load_phys(8, &0u32.to_le_bytes());
+        bus.load_phys(0xc, &0u32.to_le_bytes());
+        let mut cpu = Cpu::new(0x8000_0000);
+        // IE + IM2, EXL clear.
+        cpu.cp0.write(c0::STATUS, 0x0000_0401);
+
+        cpu.step(&mut bus);
+        cpu.step(&mut bus); // delay slot
+        assert_eq!(cpu.pc, 0x8000_000c);
+        cpu.cp0.set_irq(10);
+        cpu.step(&mut bus); // interrupt is taken before the target runs
+
+        assert_eq!(cpu.cp0.epc(), 0x8000_000c);
+        assert_eq!(
+            cpu.cp0.cause() & (1 << 31),
+            0,
+            "interrupt after a delay slot must not set Cause.BD"
+        );
+        // The step delivers the interrupt (BEV clear -> 0x8000_0180) and then
+        // runs the first instruction at the vector, leaving PC one word on.
+        assert_eq!(cpu.pc, 0x8000_0184);
     }
 
     #[test]
