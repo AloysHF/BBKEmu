@@ -108,21 +108,28 @@ pub mod sadc {
 
 /// Physical front-panel keys, wired to GPIO input pins. All of them are
 /// active low: pressing a key pulls its pin down.
+///
+/// The four directions sit next to each other on port B so one read samples
+/// them together, while `确定`, `退出` and the power key each live on their own
+/// port: that is what lets the firmware unmask exactly the three interrupt
+/// lines it needs instead of polling the whole keypad.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
     /// Power / on-off key on port D bit 29.
     Power,
-    /// Left shoulder key on port B bit 30.
+    /// `确定` key beside the pad on port B bit 30.
+    Ok,
+    /// `退出` key beside the pad on port C bit 27.
+    Cancel,
+    /// Centre of the directional pad on port D bit 23.
+    Centre,
+    /// Directional pad, left, on port B bit 29.
     Left,
-    /// Right shoulder key on port B bit 28.
+    /// Directional pad, down, on port B bit 28.
+    Down,
+    /// Directional pad, right, on port B bit 27.
     Right,
-    /// "Return" key on port B bit 27.
-    Back,
-    /// "Enter" key on port B bit 29.
-    Enter,
-    /// Centre of the directional pad on port C bit 27.
-    Center,
-    /// Directional pad on port D bit 21.
+    /// Directional pad, up, on port D bit 21.
     Up,
 }
 
@@ -131,11 +138,12 @@ impl Key {
     pub const fn wiring(self) -> (usize, u32) {
         match self {
             Key::Power => (3, 0x2000_0000),
-            Key::Left => (1, 0x4000_0000),
-            Key::Right => (1, 0x1000_0000),
-            Key::Back => (1, 0x0800_0000),
-            Key::Enter => (1, 0x2000_0000),
-            Key::Center => (2, 0x0800_0000),
+            Key::Ok => (1, 0x4000_0000),
+            Key::Cancel => (2, 0x0800_0000),
+            Key::Centre => (3, 0x0080_0000),
+            Key::Left => (1, 0x2000_0000),
+            Key::Down => (1, 0x1000_0000),
+            Key::Right => (1, 0x0800_0000),
             Key::Up => (3, 0x0020_0000),
         }
     }
@@ -800,6 +808,8 @@ impl Soc {
     ///
     /// The JZ4740 groups the four ports onto four INTC sources, so a key on
     /// port B arrives as GPIO1 rather than as some shared keyboard interrupt.
+    /// `IM` is a mask that resets set, so the firmware has to clear a pin's bit
+    /// (`IMC`) before that pin can interrupt.
     fn sync_gpio_irq(&mut self, port: usize) {
         let source = match port {
             0 => irq::GPIO0,
@@ -807,7 +817,7 @@ impl Soc {
             2 => irq::GPIO2,
             _ => irq::GPIO3,
         };
-        let level = self.gpio_flg[port] & self.gpio_im[port] != 0;
+        let level = self.gpio_flg[port] & !self.gpio_im[port] != 0;
         self.set_irq(source, level);
     }
 
@@ -822,7 +832,25 @@ impl Soc {
 
     /// True while any port holds a latched interrupt the CPU has not taken.
     pub fn gpio_pending(&self) -> bool {
-        (0..4).any(|port| self.gpio_flg[port] & self.gpio_im[port] != 0)
+        (0..4).any(|port| self.gpio_flg[port] & !self.gpio_im[port] != 0)
+    }
+
+    /// Read-only snapshot of the four ports as `(pin, dat, pe, im, flag)`.
+    ///
+    /// Sampling `pin` through [`Soc::read_at`] has side effects on port C, so
+    /// diagnostics use this instead.
+    pub fn gpio_snapshot(&self) -> [(u32, u32, u32, u32, u32); 4] {
+        let mut ports = [(0, 0, 0, 0, 0); 4];
+        for port in 0..4 {
+            ports[port] = (
+                self.gpio_pin[port],
+                self.gpio_dat[port],
+                self.gpio_pe[port],
+                self.gpio_im[port],
+                self.gpio_flg[port],
+            );
+        }
+        ports
     }
 
     /// Drop every latched port flag once the CPU has taken the interrupt.
@@ -1132,27 +1160,28 @@ mod tests {
     fn a_key_press_latches_its_port_and_raises_gpio1() {
         let mut soc = Soc::new();
         assert!(!soc.gpio_pending());
+        soc.write_at(GPIO_BASE, 0x100 + gpio::IMC, 4, 1 << 30);
 
-        soc.set_key(Key::Enter, true);
+        soc.set_key(Key::Ok, true);
         assert!(soc.gpio_pending(), "the press must latch port B");
         assert_eq!(soc.irq & (1 << irq::GPIO1), 1 << irq::GPIO1);
         assert_eq!(soc.irq & (1 << irq::GPIO0), 0, "port A stays quiet");
 
         // The pin itself stays readable while the key is held.
         assert_eq!(
-            soc.read_at(GPIO_BASE, 0x100, 4) & (1 << 29),
+            soc.read_at(GPIO_BASE, 0x100, 4) & (1 << 30),
             0,
-            "B29 must read low while Enter is down"
+            "B30 must read low while `确定` is down"
         );
 
-        soc.set_key(Key::Enter, false);
+        soc.set_key(Key::Ok, false);
         assert!(soc.gpio_pending(), "the release latches as well");
         soc.acknowledge_gpio();
         assert!(!soc.gpio_pending());
         assert_eq!(soc.irq & (1 << irq::GPIO1), 0);
         assert_eq!(
-            soc.read_at(GPIO_BASE, 0x100, 4) & (1 << 29),
-            1 << 29,
+            soc.read_at(GPIO_BASE, 0x100, 4) & (1 << 30),
+            1 << 30,
             "the release pulls the pin back up"
         );
     }
@@ -1162,18 +1191,19 @@ mod tests {
     #[test]
     fn writing_dats_acknowledges_the_ported_pin() {
         let mut soc = Soc::new();
-        soc.set_key(Key::Enter, true);
+        soc.write_at(GPIO_BASE, 0x100 + gpio::IMC, 4, 1 << 30);
+        soc.set_key(Key::Ok, true);
         assert!(soc.gpio_pending());
 
         // B27 is not the pressed pin, so acknowledging it leaves the latch.
         soc.write_at(GPIO_BASE, 0x114, 4, 1 << 27);
         assert!(soc.gpio_pending(), "an unrelated pin cannot ack the press");
 
-        soc.write_at(GPIO_BASE, 0x114, 4, 1 << 29);
+        soc.write_at(GPIO_BASE, 0x114, 4, 1 << 30);
         assert!(!soc.gpio_pending());
         assert_eq!(
-            soc.read_at(GPIO_BASE, 0x110, 4) & (1 << 29),
-            1 << 29,
+            soc.read_at(GPIO_BASE, 0x110, 4) & (1 << 30),
+            1 << 30,
             "the write also drives the output latch"
         );
     }
@@ -1188,15 +1218,18 @@ mod tests {
         soc.write_at(GPIO_BASE, 0x100 + gpio::DATC, 4, 0x0000_0001);
         assert_eq!(soc.read_at(GPIO_BASE, 0x100 + gpio::DAT, 4), 0);
 
-        soc.write_at(GPIO_BASE, 0x100 + gpio::IMC, 4, 1 << 29);
-        soc.set_key(Key::Enter, true);
+        // A fresh port masks every pin, so the press alone must not reach the
+        // INTC: the firmware clears the bit through `IMC` first.
+        soc.set_key(Key::Ok, true);
         assert_eq!(
             soc.irq & (1 << irq::GPIO1),
             0,
             "a masked pin cannot raise the port line"
         );
-        soc.write_at(GPIO_BASE, 0x100 + gpio::IMS, 4, 1 << 29);
+        soc.write_at(GPIO_BASE, 0x100 + gpio::IMC, 4, 1 << 30);
         assert_eq!(soc.irq & (1 << irq::GPIO1), 1 << irq::GPIO1);
+        soc.write_at(GPIO_BASE, 0x100 + gpio::IMS, 4, 1 << 30);
+        assert_eq!(soc.irq & (1 << irq::GPIO1), 0, "IMS masks it again");
     }
 
     #[test]

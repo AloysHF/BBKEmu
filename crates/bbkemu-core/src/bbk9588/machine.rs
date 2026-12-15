@@ -48,9 +48,6 @@ pub struct Machine {
     pub loader_size: usize,
     /// Instructions executed since reset.
     pub steps: u64,
-    /// True while the CPU is inside an exception, so the machine can see the
-    /// moment it enters one and acknowledge the GPIO latches then.
-    in_exception: bool,
 }
 
 impl Machine {
@@ -81,7 +78,6 @@ impl Machine {
             soc,
             loader_size: loader.len(),
             steps: 0,
-            in_exception: false,
         })
     }
 
@@ -109,18 +105,6 @@ impl Machine {
         } else {
             self.cpu.cp0.clear_irq(10);
         }
-
-        // A port latch is a one-shot wake-up for this firmware: it samples the
-        // port instead of clearing FLG, so the level line has to drop once the
-        // exception has been taken or the handler never returns.
-        let exception = self.cpu.cp0.status() & (1 << 1) != 0;
-        if exception && !self.in_exception {
-            let mut soc = self.soc.borrow_mut();
-            if soc.gpio_pending() {
-                soc.acknowledge_gpio();
-            }
-        }
-        self.in_exception = exception;
 
         self.steps += 1;
     }
