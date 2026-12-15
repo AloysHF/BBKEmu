@@ -159,6 +159,65 @@ pub const PANEL_FRAME_CYCLES: u64 = 1_400_000;
 /// Cycles an SADC conversion takes (~1 ms at the 84 MHz core clock).
 pub const SADC_CONVERSION_CYCLES: u64 = 84_000;
 pub const SADC_BASE: u32 = 0x1007_0000;
+
+/// Cycles per RTC second. The part counts a 32.768 kHz crystal, but the model
+/// drives it from the same guest clock as the rest of the SoC so a headless
+/// probe and a frontend agree on how fast the clock runs.
+pub const RTC_CYCLES_PER_SECOND: u64 = tcu::PCLK_HZ as u64;
+
+/// What the RTC reads before the host supplies a real time: 2018-04-21, the
+/// date the firmware's own factory image carries. A counter without a
+/// plausible date reads as "the backup battery went flat", and the firmware
+/// then stops to ask the user to set the clock instead of booting.
+pub const RTC_FACTORY_SECONDS: u32 = 0x5a99_773a;
+
+/// RTC register offsets.
+pub mod rtc {
+    /// RTCCR: control and status. Writing a flag back clears it.
+    pub const CONTROL: u32 = 0x00;
+    /// RTCSR: seconds counter.
+    pub const SECONDS: u32 = 0x04;
+    /// RTCSAR: alarm seconds.
+    pub const ALARM: u32 = 0x08;
+    /// RTCGR: prescaler regulator.
+    pub const REGULATOR: u32 = 0x0c;
+    /// HCR: hibernate control.
+    pub const HOLD: u32 = 0x20;
+    /// HWFCR: hibernate wake-up frequency.
+    pub const WAKE_FREQ: u32 = 0x24;
+    /// HRCR: hibernate wake-up counter.
+    pub const WAKE_COUNT: u32 = 0x28;
+    /// HWCR: hibernate wake-up control.
+    pub const WAKE_CONTROL: u32 = 0x2c;
+    /// HWRSR: hibernate wake-up status, write one to clear.
+    pub const WAKE_STATUS: u32 = 0x30;
+    /// HSPR: scratch register, kept across a hibernate cycle.
+    pub const SCRATCH: u32 = 0x34;
+
+    /// Oscillator ready. The first-stage loader polls it before it starts.
+    pub const CONTROL_WRDY: u32 = 0x80;
+    /// One second elapsed.
+    pub const CONTROL_1HZ: u32 = 0x40;
+    /// Interrupt on the one second flag.
+    pub const CONTROL_1HZIE: u32 = 0x20;
+    /// Alarm matched.
+    pub const CONTROL_AF: u32 = 0x10;
+    /// Interrupt on the alarm flag.
+    pub const CONTROL_AIE: u32 = 0x08;
+    /// Alarm enabled.
+    pub const CONTROL_AE: u32 = 0x04;
+    /// Counter running.
+    pub const CONTROL_RTCE: u32 = 0x01;
+    /// Flags the firmware clears by writing them back.
+    pub const CONTROL_W1C: u32 = CONTROL_1HZ | CONTROL_AF;
+    /// Control bits a write can change.
+    pub const CONTROL_WRITABLE: u32 = CONTROL_1HZIE | CONTROL_AIE | CONTROL_AE | CONTROL_RTCE;
+    /// HCR.PD: power the part down.
+    pub const HOLD_PD: u32 = 0x01;
+    /// What the scratch register reads after reset.
+    pub const SCRATCH_MAGIC: u32 = 0x8765_4321;
+}
+
 pub const EMC_BASE: u32 = 0x1301_0000;
 pub const DMAC_BASE: u32 = 0x1302_0000;
 pub const LCD_BASE: u32 = 0x1305_0000;
@@ -310,9 +369,23 @@ pub struct Soc {
     gpio_flg: [u32; 4],
     /// EMC/NAND controller registers.
     emc_regs: [u32; 128],
-    /// RTC registers. Bit 7 of RCR reports the oscillator as ready, which the
+    /// RTC control and flags. Bit 7 reports the oscillator as ready, which the
     /// loader polls before it copies the NAND stage into SDRAM.
-    rtc_regs: [u32; 16],
+    rtc_control: u32,
+    /// RTC seconds counter.
+    pub rtc_seconds: u32,
+    /// Alarm seconds.
+    rtc_alarm: u32,
+    /// Prescaler regulator and the hibernate block.
+    rtc_regulator: u32,
+    rtc_hold: u32,
+    rtc_wake_freq: u32,
+    rtc_wake_count: u32,
+    rtc_wake_control: u32,
+    rtc_wake_status: u32,
+    rtc_scratch: u32,
+    /// Cycles counted into the next second.
+    rtc_fraction: u64,
     /// UART receive/transmit holding and line status.
     uart_rx: u8,
     uart_lsr: u8,
@@ -387,7 +460,17 @@ impl Soc {
             gpio_im: [0xffff_ffff; 4],
             gpio_flg: [0; 4],
             emc_regs: [0; 128],
-            rtc_regs: [0; 16],
+            rtc_control: rtc::CONTROL_WRDY | rtc::CONTROL_RTCE,
+            rtc_seconds: RTC_FACTORY_SECONDS,
+            rtc_alarm: 0,
+            rtc_regulator: 0,
+            rtc_hold: 0,
+            rtc_wake_freq: 0,
+            rtc_wake_count: 0,
+            rtc_wake_control: 0,
+            rtc_wake_status: 0,
+            rtc_scratch: rtc::SCRATCH_MAGIC,
+            rtc_fraction: 0,
             uart_rx: 0,
             uart_lsr: 0x60, // THRE + TSRE
             uart_log: Vec::new(),
@@ -449,6 +532,7 @@ impl Soc {
             self.panel_frame_countdown -= cycles;
         }
         self.advance_tcu(cycles);
+        self.advance_rtc(cycles);
         self.lcd.advance(cycles);
         self.sync_lcd_irq();
     }
@@ -647,20 +731,89 @@ impl Soc {
     }
 
     fn rtc_read(&self, offset: u32) -> u32 {
-        let index = (offset / 4) as usize;
-        let value = self.rtc_regs.get(index).copied().unwrap_or(0);
-        if index == 0 {
-            value | 0x80 // oscillator ready
-        } else {
-            value
+        match offset & !3 {
+            rtc::CONTROL => self.rtc_control | rtc::CONTROL_WRDY,
+            rtc::SECONDS => self.rtc_seconds,
+            rtc::ALARM => self.rtc_alarm,
+            rtc::REGULATOR => self.rtc_regulator,
+            rtc::HOLD => self.rtc_hold,
+            rtc::WAKE_FREQ => self.rtc_wake_freq,
+            rtc::WAKE_COUNT => self.rtc_wake_count,
+            rtc::WAKE_CONTROL => self.rtc_wake_control,
+            rtc::WAKE_STATUS => self.rtc_wake_status,
+            rtc::SCRATCH => self.rtc_scratch,
+            _ => 0,
         }
     }
 
     fn rtc_write(&mut self, offset: u32, value: u32) {
-        let index = (offset / 4) as usize;
-        if index < self.rtc_regs.len() {
-            self.rtc_regs[index] = value;
+        match offset & !3 {
+            rtc::CONTROL => {
+                // The flag bits are write-one-to-clear; the enables keep their
+                // previous value unless the write names them.
+                let kept = self.rtc_control & !(value & rtc::CONTROL_W1C);
+                self.rtc_control =
+                    (kept & !rtc::CONTROL_WRITABLE) | (value & rtc::CONTROL_WRITABLE);
+            }
+            rtc::SECONDS => {
+                // Reloading the counter restarts the second, so the fraction
+                // starts over with it.
+                self.rtc_seconds = value;
+                self.rtc_fraction = 0;
+                self.rtc_control &= !rtc::CONTROL_1HZ;
+            }
+            rtc::ALARM => {
+                self.rtc_alarm = value;
+                self.rtc_control &= !rtc::CONTROL_AF;
+            }
+            rtc::REGULATOR => self.rtc_regulator = value & 0x83ff_ffff,
+            rtc::HOLD => self.rtc_hold = value & rtc::HOLD_PD,
+            rtc::WAKE_FREQ => self.rtc_wake_freq = value & 0x0000_ffe0,
+            rtc::WAKE_COUNT => self.rtc_wake_count = value & 0x0000_0fe0,
+            rtc::WAKE_CONTROL => self.rtc_wake_control = value & 0x0000_0001,
+            rtc::WAKE_STATUS => self.rtc_wake_status &= !(value & 0x33),
+            rtc::SCRATCH => self.rtc_scratch = value,
+            _ => {}
         }
+        self.sync_rtc_irq();
+    }
+
+    /// Count the RTC's own clock and roll the seconds counter over.
+    fn advance_rtc(&mut self, cycles: u64) {
+        if self.rtc_control & rtc::CONTROL_RTCE == 0 {
+            return;
+        }
+        self.rtc_fraction += cycles;
+        if self.rtc_fraction < RTC_CYCLES_PER_SECOND {
+            return;
+        }
+        let seconds = self.rtc_fraction / RTC_CYCLES_PER_SECOND;
+        self.rtc_fraction -= seconds * RTC_CYCLES_PER_SECOND;
+        self.rtc_seconds = self.rtc_seconds.wrapping_add(seconds as u32);
+        self.rtc_control |= rtc::CONTROL_1HZ;
+        if self.rtc_control & rtc::CONTROL_AE != 0 && self.rtc_seconds == self.rtc_alarm {
+            self.rtc_control |= rtc::CONTROL_AF;
+        }
+        self.sync_rtc_irq();
+    }
+
+    /// Drive the RTC interrupt from its flags and their enables.
+    fn sync_rtc_irq(&mut self) {
+        let second =
+            self.rtc_control & rtc::CONTROL_1HZIE != 0 && self.rtc_control & rtc::CONTROL_1HZ != 0;
+        let alarm =
+            self.rtc_control & rtc::CONTROL_AIE != 0 && self.rtc_control & rtc::CONTROL_AF != 0;
+        self.set_irq(irq::RTC, second || alarm);
+    }
+
+    /// Set the wall clock the RTC reports at reset.
+    ///
+    /// A frontend passes the host time so the firmware does not conclude that
+    /// its backup battery went flat; a headless probe keeps the factory date
+    /// so runs stay reproducible.
+    pub fn set_rtc_seconds(&mut self, seconds: u32) {
+        self.rtc_seconds = seconds;
+        self.rtc_fraction = 0;
     }
 
     fn tcu_read(&self, offset: u32) -> u32 {
