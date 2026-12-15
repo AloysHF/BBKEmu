@@ -425,7 +425,10 @@ pub fn render_rgb(output: &[u32]) -> Vec<u8> {
 }
 
 /// Expand a panel's RGB565 word to an 8-bit-per-channel pixel.
-fn rgb565_to_rgb(color: u16) -> u32 {
+///
+/// Frontends share this so the colour a shell shows matches the colour a bare
+/// panel or a screenshot shows.
+pub fn rgb565_to_rgb(color: u16) -> u32 {
     let color = u32::from(color);
     let r = ((color >> 11) & 0x1F) * 255 / 31;
     let g = ((color >> 5) & 0x3F) * 255 / 63;

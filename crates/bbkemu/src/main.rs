@@ -453,8 +453,7 @@ impl App {
                         )
                     };
                     let pixel = if frame.geometry().is_color() {
-                        let [r, g, b] = rgb565(frame.rgb(source_x, source_y).unwrap_or(0));
-                        (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b)
+                        bbkemu_ui::rgb565_to_rgb(frame.rgb(source_x, source_y).unwrap_or(0))
                     } else {
                         let shade = frame.shade(source_x, source_y) as usize;
                         shades[shade.min(shades.len() - 1)]
@@ -776,7 +775,12 @@ fn save_png(
                 ),
             };
             let pixel = if frame.geometry().is_color() {
-                rgb565(frame.rgb(source_x, source_y).unwrap_or(0))
+                let color = bbkemu_ui::rgb565_to_rgb(frame.rgb(source_x, source_y).unwrap_or(0));
+                [
+                    ((color >> 16) & 0xFF) as u8,
+                    ((color >> 8) & 0xFF) as u8,
+                    (color & 0xFF) as u8,
+                ]
             } else {
                 let shade = usize::from(frame.shade(source_x, source_y));
                 // Shade 0 is the paper and `levels - 1` the ink; the palette
@@ -794,15 +798,6 @@ fn save_png(
 
     img.save(path)?;
     Ok(())
-}
-
-/// Expand an RGB565 word to 8 bits per channel.
-fn rgb565(color: u16) -> [u8; 3] {
-    let color = u32::from(color);
-    let r = ((color >> 11) & 0x1F) * 255 / 31;
-    let g = ((color >> 5) & 0x3F) * 255 / 63;
-    let b = (color & 0x1F) * 255 / 31;
-    [r as u8, g as u8, b as u8]
 }
 
 #[cfg(test)]
