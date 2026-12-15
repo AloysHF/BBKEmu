@@ -215,6 +215,13 @@ impl Machine {
         }
     }
 
+    /// Run one frame of the 60 Hz panel: the scan controller completes a frame
+    /// every [`soc::PANEL_FRAME_CYCLES`] CPU clocks, so that many instructions
+    /// is one displayed frame.
+    pub fn run_frame(&mut self) {
+        self.run(soc::PANEL_FRAME_CYCLES);
+    }
+
     /// Capture the panel as a model-neutral frame.
     ///
     /// The controller scans the RGB565 buffer straight out of SDRAM, and the
@@ -244,8 +251,9 @@ impl Machine {
         self.soc.borrow().lcd.frames
     }
 
-    /// Drive a front-panel key. The firmware polls the GPIO pins directly, so
-    /// input does not need an interrupt path.
+    /// Drive a front-panel key. The key pulls its GPIO pin low, which latches
+    /// the port and raises that port's INTC line; the firmware's interrupt
+    /// handler samples the pins and acknowledges through `DATS`.
     pub fn set_key(&mut self, key: Key, down: bool) {
         self.soc.borrow_mut().set_key(key, down);
     }

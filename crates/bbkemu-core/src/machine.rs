@@ -7,10 +7,12 @@
 //! saves, audio) matches on [`Machine::emulator_mut`].
 
 use crate::bbk7980::{self, Bbk7980};
+use crate::bbk9588::machine::Machine as Bbk9588;
+use crate::bbk9588::soc::Key as Key9588;
 use crate::emulator::Emulator;
 use crate::input::BbkKey;
 use crate::lcd::Frame;
-use crate::model::{BbkModel, MODEL_7980};
+use crate::model::{BbkModel, MODEL_7980, MODEL_9588};
 
 /// The board behind a [`Machine`].
 ///
@@ -20,6 +22,7 @@ use crate::model::{BbkModel, MODEL_7980};
 enum Board {
     A(Box<Emulator>),
     B7980(Box<Bbk7980>),
+    Jz9588(Box<Bbk9588>),
 }
 
 /// A running machine of either family.
@@ -28,6 +31,25 @@ pub struct Machine {
     /// Matrix position the 7980 is holding, so `key_up` releases the same
     /// contact the press selected.
     pressed_7980: Option<u8>,
+    /// Key the 9588 is holding, so `key_up` releases the same pin.
+    pressed_9588: Option<Key9588>,
+}
+
+/// Map a semantic key onto a 9588 front-panel key.
+///
+/// The 9588 panel has no letter keys, so only the navigation, confirm, exit
+/// and power keys exist; everything else is ignored.
+fn key_9588(key: BbkKey) -> Option<Key9588> {
+    Some(match key {
+        BbkKey::OnOff => Key9588::Power,
+        BbkKey::Enter => Key9588::Ok,
+        BbkKey::Exit => Key9588::Cancel,
+        BbkKey::Up => Key9588::Up,
+        BbkKey::Down => Key9588::Down,
+        BbkKey::Left => Key9588::Left,
+        BbkKey::Right => Key9588::Right,
+        _ => return None,
+    })
 }
 
 impl Machine {
@@ -42,6 +64,7 @@ impl Machine {
         Self {
             board: Board::A(Box::new(emulator)),
             pressed_7980: None,
+            pressed_9588: None,
         }
     }
 
@@ -50,13 +73,24 @@ impl Machine {
         Self {
             board: Board::B7980(Box::new(Bbk7980::new(nor, nand))),
             pressed_7980: None,
+            pressed_9588: None,
         }
+    }
+
+    /// A 9588 board booting a raw NAND image.
+    pub fn new_9588(image: Vec<u8>) -> Result<Self, crate::bbk9588::boot::BootError> {
+        Ok(Self {
+            board: Board::Jz9588(Box::new(Bbk9588::new(image)?)),
+            pressed_7980: None,
+            pressed_9588: None,
+        })
     }
 
     pub fn model(&self) -> &'static BbkModel {
         match &self.board {
             Board::A(emu) => emu.model(),
             Board::B7980(_) => &MODEL_7980,
+            Board::Jz9588(_) => &MODEL_9588,
         }
     }
 
@@ -64,31 +98,51 @@ impl Machine {
         matches!(self.board, Board::B7980(_))
     }
 
+    /// True for the JZ4740 board that runs the 9588 firmware.
+    pub fn is_9588(&self) -> bool {
+        matches!(self.board, Board::Jz9588(_))
+    }
+
     pub fn emulator(&self) -> Option<&Emulator> {
         match &self.board {
             Board::A(emu) => Some(emu),
-            Board::B7980(_) => None,
+            _ => None,
         }
     }
 
     pub fn emulator_mut(&mut self) -> Option<&mut Emulator> {
         match &mut self.board {
             Board::A(emu) => Some(emu),
-            Board::B7980(_) => None,
+            _ => None,
         }
     }
 
     pub fn board_7980(&self) -> Option<&Bbk7980> {
         match &self.board {
-            Board::A(_) => None,
             Board::B7980(board) => Some(board),
+            _ => None,
         }
     }
 
     pub fn board_7980_mut(&mut self) -> Option<&mut Bbk7980> {
         match &mut self.board {
-            Board::A(_) => None,
             Board::B7980(board) => Some(board),
+            _ => None,
+        }
+    }
+
+    /// The JZ4740 board behind a 9588, for its probe-only inputs.
+    pub fn board_9588(&self) -> Option<&Bbk9588> {
+        match &self.board {
+            Board::Jz9588(board) => Some(board),
+            _ => None,
+        }
+    }
+
+    pub fn board_9588_mut(&mut self) -> Option<&mut Bbk9588> {
+        match &mut self.board {
+            Board::Jz9588(board) => Some(board),
+            _ => None,
         }
     }
 
@@ -97,6 +151,7 @@ impl Machine {
         match &mut self.board {
             Board::A(emu) => emu.run_frame(),
             Board::B7980(board) => board.run_frame(),
+            Board::Jz9588(board) => board.run_frame(),
         }
     }
 
@@ -105,6 +160,7 @@ impl Machine {
         match &self.board {
             Board::A(emu) => emu.cpu.cycles(),
             Board::B7980(board) => board.cycles(),
+            Board::Jz9588(board) => board.steps,
         }
     }
 
@@ -113,6 +169,7 @@ impl Machine {
         match &self.board {
             Board::A(emu) => emu.frame_count(),
             Board::B7980(board) => board.frame_count(),
+            Board::Jz9588(board) => board.frame_count(),
         }
     }
 
@@ -121,6 +178,8 @@ impl Machine {
         match &self.board {
             Board::A(emu) => emu.cpu.pc(),
             Board::B7980(board) => board.pc(),
+            // The JZ4740 addresses 32 bits; the low half is enough for a label.
+            Board::Jz9588(board) => board.cpu.pc as u16,
         }
     }
 
@@ -132,6 +191,7 @@ impl Machine {
                 Frame::from_mono(&pixels, crate::lcd::LCD_WIDTH, crate::lcd::LCD_HEIGHT)
             }
             Board::B7980(board) => board.capture(),
+            Board::Jz9588(board) => board.frame(),
         }
     }
 
@@ -140,6 +200,7 @@ impl Machine {
         match &self.board {
             Board::A(_) => Some(key as u8),
             Board::B7980(_) => bbk7980::position(key),
+            Board::Jz9588(_) => key_9588(key).map(Key9588::code),
         }
     }
 
@@ -151,6 +212,12 @@ impl Machine {
                     let (row, column) = bbk7980::matrix(position);
                     board.key_down(row, column);
                     self.pressed_7980 = Some(position);
+                }
+            }
+            Board::Jz9588(board) => {
+                if let Some(key) = key_9588(key) {
+                    board.set_key(key, true);
+                    self.pressed_9588 = Some(key);
                 }
             }
         }
@@ -165,10 +232,15 @@ impl Machine {
                     board.key_up(row, column);
                 }
             }
+            Board::Jz9588(board) => {
+                if let Some(key) = self.pressed_9588.take() {
+                    board.set_key(key, false);
+                }
+            }
         }
     }
 
-    /// Press a device key code (a skin click on the 7980).
+    /// Press a device key code (a skin click on the 7980 or 9588).
     pub fn key_down_code(&mut self, code: u8) {
         match &mut self.board {
             Board::A(emu) => {
@@ -180,6 +252,12 @@ impl Machine {
                 let (row, column) = bbk7980::matrix(code);
                 board.key_down(row, column);
                 self.pressed_7980 = Some(code);
+            }
+            Board::Jz9588(board) => {
+                if let Some(key) = Key9588::from_code(code) {
+                    board.set_key(key, true);
+                    self.pressed_9588 = Some(key);
+                }
             }
         }
     }
@@ -196,6 +274,16 @@ impl Machine {
                 board.key_up(row, column);
                 if self.pressed_7980 == Some(code) {
                     self.pressed_7980 = None;
+                }
+            }
+            Board::Jz9588(board) => {
+                // Release the key whose code this is, whichever key that is;
+                // a click that pressed one code always releases that code.
+                if let Some(key) = Key9588::from_code(code) {
+                    board.set_key(key, false);
+                }
+                if self.pressed_9588.map(Key9588::code) == Some(code) {
+                    self.pressed_9588 = None;
                 }
             }
         }
@@ -244,5 +332,40 @@ mod tests {
             let (row, column) = bbk7980::matrix(position);
             assert!(!memory.key(row, column), "contact {position} was pressed");
         }
+    }
+
+    #[test]
+    fn the_9588_machine_reports_its_model_and_has_no_emulator() {
+        let machine = Machine::new_9588(crate::bbk9588::boot::tests::synthetic_image())
+            .expect("machine must boot");
+        assert_eq!(machine.model().id, "9588");
+        assert!(machine.is_9588());
+        assert!(machine.emulator().is_none());
+        assert!(machine.board_9588().is_some());
+        assert_eq!(machine.key_code(BbkKey::Enter), Some(Key9588::Ok.code()));
+        assert_eq!(machine.key_code(BbkKey::Insert), None);
+        assert!(machine.board_7980().is_none());
+    }
+
+    /// A click on the 9588 shell is a click code; it has to pull that key's
+    /// GPIO pin low and let go of it again on release.
+    #[test]
+    fn a_click_code_presses_and_releases_a_9588_pin() {
+        let mut machine = Machine::new_9588(crate::bbk9588::boot::tests::synthetic_image())
+            .expect("machine must boot");
+        let pin = |machine: &Machine| {
+            let (port, mask) = Key9588::Ok.wiring();
+            machine.board_9588().unwrap().soc.borrow().gpio_snapshot()[port].0 & mask
+        };
+        assert_eq!(pin(&machine), Key9588::Ok.wiring().1, "released at rest");
+
+        machine.key_down_code(Key9588::Ok.code());
+        assert_eq!(pin(&machine), 0, "the press pulls the pin down");
+        machine.key_up_code(Key9588::Ok.code());
+        assert_eq!(
+            pin(&machine),
+            Key9588::Ok.wiring().1,
+            "the release lets it rise"
+        );
     }
 }

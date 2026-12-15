@@ -14,6 +14,8 @@
 //!     └── 7980/
 //!         ├── syscode.bin
 //!         └── nand.bin     (optional)
+//!     └── 9588/
+//!         └── nand.bin     (the whole system; `bbk9588_nand.bin` also works)
 //! ```
 //!
 //! Every component is matched byte-for-byte. `std::fs::read` cannot be used
@@ -34,6 +36,11 @@ pub const OS_ROM: &str = "E.BIN";
 pub const NOR_7980: &str = "syscode.bin";
 /// 7980 NAND image file name.
 pub const NAND_7980: &str = "nand.bin";
+/// 9588 NAND image file name.
+pub const NAND_9588: &str = "nand.bin";
+/// Name a raw 9588 dump is often saved under; accepted when `nand.bin` is not
+/// there.
+pub const NAND_9588_DUMP: &str = "bbk9588_nand.bin";
 
 /// Firmware bytes for one model.
 #[derive(Debug)]
@@ -156,6 +163,25 @@ pub fn load_7980(system_dir: &Path) -> Result<Firmware7980, String> {
     })
 }
 
+/// Load the 9588 firmware: a raw NAND dump, required, since the whole system
+/// lives on that chip.
+pub fn load_9588(system_dir: &Path) -> Result<Vec<u8>, String> {
+    let model = &crate::model::MODEL_9588;
+    let dir = firmware_dir(system_dir, model).ok_or_else(|| {
+        format!(
+            "firmware directory not found: {}/bbkemu/{}\n\
+             Copy {NAND_9588} into that directory.",
+            system_dir.display(),
+            model.id
+        )
+    })?;
+    let path = exact_child(&dir, NAND_9588)
+        .or_else(|| exact_child(&dir, NAND_9588_DUMP))
+        .filter(|path| path.is_file())
+        .ok_or_else(|| format!("missing firmware: {NAND_9588} in {}", dir.display()))?;
+    std::fs::read(&path).map_err(|error| format!("cannot read {}: {error}", path.display()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -244,6 +270,26 @@ mod tests {
 
         let error = load_7980(&root).unwrap_err();
         assert!(error.contains("syscode.bin"), "{error}");
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The 9588 keeps its whole system on one NAND chip, so that image is the
+    /// only required file, and a dump saved under the longer name works too.
+    #[test]
+    fn loads_the_9588_nand_under_either_name() {
+        let root = temp_dir("9588");
+        let dir = root.join("bbkemu").join("9588");
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let error = load_9588(&root).unwrap_err();
+        assert!(error.contains("nand.bin"), "{error}");
+
+        std::fs::write(dir.join("bbk9588_nand.bin"), b"dump").unwrap();
+        assert_eq!(load_9588(&root).unwrap(), b"dump");
+
+        std::fs::write(dir.join("nand.bin"), b"short").unwrap();
+        assert_eq!(load_9588(&root).unwrap(), b"short");
 
         std::fs::remove_dir_all(root).unwrap();
     }
