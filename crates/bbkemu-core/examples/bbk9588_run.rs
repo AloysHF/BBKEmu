@@ -47,7 +47,7 @@ fn main() {
         eprintln!("holding {key:?} for the whole run");
     }
     if skip > 0 {
-        machine.run(skip);
+        drive(&mut machine, skip);
         eprintln!("skipped {skip} instructions, pc {:#010x}", machine.cpu.pc);
     }
 
@@ -93,7 +93,7 @@ fn main() {
             let addr = parse_u32(parts.next().unwrap_or("0")) & 0x1fff_ffff;
             let len = parse_u32(parts.next().unwrap_or("0x1000")) as usize;
             let out = parts.collect::<Vec<_>>().join(":");
-            machine.run(steps);
+            drive(&mut machine, steps);
             std::fs::write(&out, &machine.bus.ram[addr as usize..addr as usize + len])
                 .expect("write dump");
             eprintln!(
@@ -224,7 +224,7 @@ fn main() {
             // Power-on like a real unit: wait for C200 to reach its standby
             // loop, tap the power key, then let it boot the shell.
             let hold: u64 = arg.parse().unwrap_or(50_000_000);
-            machine.run(steps);
+            drive(&mut machine, steps);
             eprintln!("standby at {:#010x}", machine.cpu.pc);
             machine.set_key(Key::Power, true);
             machine.run(hold);
@@ -244,8 +244,35 @@ fn main() {
             println!("uart        {:?}", machine.uart_output());
             return;
         }
+        "ports" => {
+            // Every GPIO port register plus the interrupt lines, so a key that
+            // does nothing can be traced to the pin, the mask or the INTC.
+            drive(&mut machine, steps);
+            let soc = machine.soc.borrow();
+            println!("pc          {:#010x}", machine.cpu.pc);
+            println!(
+                "soc irq     {:#010x} intc mask {:#010x} deliv {}",
+                soc.irq,
+                soc.intc_mask,
+                soc.intc_pending()
+            );
+            println!(
+                "cp0 status  {:#010x} cause {:#010x} waiting {} blocks {}",
+                machine.cpu.cp0.status(),
+                machine.cpu.cp0.cause(),
+                machine.cpu.cp0.waiting,
+                machine.cpu.cp0.wait_blocks()
+            );
+            for port in 0..4 {
+                let (pin, dat, pe, im, flg) = soc.gpio_snapshot()[port];
+                println!(
+                    "port {port}: pin {pin:#010x} dat {dat:#010x} pe {pe:#010x} im {im:#010x} flg {flg:#010x}"
+                );
+            }
+            return;
+        }
         "state" => {
-            machine.run(steps);
+            drive(&mut machine, steps);
             let soc = machine.soc.borrow();
             println!("pc          {:#010x}", machine.cpu.pc);
             println!("cp0 status  {:#010x}", machine.cpu.cp0.status());
@@ -288,7 +315,7 @@ fn main() {
             return;
         }
         "nand" => {
-            machine.run(steps);
+            drive(&mut machine, steps);
             let ops: Vec<(u8, u32, u32)> = machine.soc.borrow().nand_ops.clone();
             println!("{} NAND page reads", ops.len());
             let mut block_pages = BTreeMap::new();
@@ -391,7 +418,7 @@ fn main() {
         "frame" => {
             // `arg` is the PNG path; run first, then capture the panel the way
             // a frontend would.
-            machine.run(steps);
+            drive(&mut machine, steps);
             let panel = machine.frame();
             write_frame(&panel, &arg);
             eprintln!(
@@ -420,7 +447,38 @@ fn main() {
 
             eprintln!("tap {:?} at {:#010x}", key, machine.cpu.pc);
             machine.set_key(key, true);
-            machine.run(hold);
+            // `BBK9588_TAP_TRACE=n` prints the first n PCs from the press on,
+            // which is how an interrupt handler that swallows a key is found.
+            let trace: u64 = std::env::var("BBK9588_TAP_TRACE")
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0);
+            let traced = trace.min(hold);
+            for _ in 0..traced {
+                println!(
+                    "{:#010x} a0={:#010x} a1={:#010x} v0={:#010x}",
+                    machine.cpu.pc, machine.cpu.gpr[4], machine.cpu.gpr[5], machine.cpu.gpr[2]
+                );
+                machine.step();
+            }
+            machine.run(hold - traced);
+            {
+                // Sample the port while the key is still down: a key that does
+                // nothing is then either an unmasked pin or a silent INTC.
+                let soc = machine.soc.borrow();
+                let (port, mask) = key.wiring();
+                let (pin, _, _, im, flg) = soc.gpio_snapshot()[port];
+                eprintln!(
+                    "  held: port {port} pin {pin:#010x} mask {mask:#010x} im {im:#010x} flg {flg:#010x}"
+                );
+                eprintln!(
+                    "  soc irq {:#010x} intc mask {:#010x} deliv {} pc {:#010x}",
+                    soc.irq,
+                    soc.intc_mask,
+                    soc.intc_pending(),
+                    machine.cpu.pc
+                );
+            }
             machine.set_key(key, false);
             machine.run(after);
 
@@ -489,7 +547,7 @@ fn main() {
     }
 
     let start = std::time::Instant::now();
-    machine.run(steps);
+    drive(&mut machine, steps);
     let elapsed = start.elapsed();
 
     println!("steps:       {}", machine.steps);
@@ -581,14 +639,64 @@ fn write_frame(panel: &bbkemu_core::lcd::Frame, path: &str) {
 fn parse_key(name: &str) -> Option<Key> {
     match name.to_ascii_lowercase().as_str() {
         "power" => Some(Key::Power),
+        "ok" | "enter" => Some(Key::Ok),
+        "cancel" | "back" => Some(Key::Cancel),
+        "centre" | "center" => Some(Key::Centre),
         "left" => Some(Key::Left),
+        "down" => Some(Key::Down),
         "right" => Some(Key::Right),
-        "back" => Some(Key::Back),
-        "enter" => Some(Key::Enter),
-        "center" => Some(Key::Center),
         "up" => Some(Key::Up),
         _ => None,
     }
+}
+
+/// Run `steps` instructions, optionally with a scripted key press on the way.
+///
+/// `BBK9588_KEY_AT=<step>:<key>:<hold>` presses a front-panel key *during* the
+/// run, which is the only way to probe a screen that is already waiting: a key
+/// held from reset is latched long before the firmware unmasks its pin.
+fn drive(machine: &mut Machine, steps: u64) {
+    let Ok(spec) = std::env::var("BBK9588_KEY_AT") else {
+        machine.run(steps);
+        return;
+    };
+    // "<step>:<key>:<hold>" entries, separated by `;`, in any order.
+    let mut events: Vec<(u64, Key, u64)> = spec
+        .split(';')
+        .filter_map(|entry| {
+            let mut parts = entry.split(':');
+            let at: u64 = parts.next().and_then(|s| s.parse().ok())?;
+            let key = parse_key(parts.next().unwrap_or("ok"))?;
+            let hold: u64 = parts
+                .next()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(1_000_000);
+            Some((at, key, hold))
+        })
+        .collect();
+    events.sort_by_key(|event| event.0);
+
+    let mut done = 0;
+    for (at, key, hold) in events {
+        if at < done {
+            continue;
+        }
+        machine.run(at - done);
+        done = at;
+        eprintln!(
+            "  drive: press {key:?} at step {} pc {:#010x}",
+            machine.steps, machine.cpu.pc
+        );
+        machine.set_key(key, true);
+        machine.run(hold);
+        machine.set_key(key, false);
+        done += hold;
+        eprintln!(
+            "  drive: release at step {} pc {:#010x}",
+            machine.steps, machine.cpu.pc
+        );
+    }
+    machine.run(steps.saturating_sub(done));
 }
 
 fn parse_u32(text: &str) -> u32 {
