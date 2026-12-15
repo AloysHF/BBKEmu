@@ -11,6 +11,7 @@
 //! discriminants, so a frontend can feed `Machine::set_key` straight from a
 //! click.
 
+use bbkemu_core::bbk9588::soc::Key;
 use bbkemu_core::input::BbkKey;
 
 use super::{add_key_code, Canvas, KeyRegion, Rect};
@@ -118,14 +119,15 @@ const CAP_LEFT_CENTRE: (i32, i32) = (281, 1197);
 const CAP_RIGHT_CENTRE: (i32, i32) = (811, 1197);
 const CAP_SIZE: (i32, i32) = (140, 156);
 
-// Key codes, matching `bbkemu_core::bbk9588::soc::Key`.
-const CODE_POWER: u8 = 0;
-const CODE_LEFT: u8 = 1;
-const CODE_RIGHT: u8 = 2;
-const CODE_BACK: u8 = 3;
-const CODE_ENTER: u8 = 4;
-const CODE_CENTRE: u8 = 5;
-const CODE_UP: u8 = 6;
+// Key codes, taken from `bbkemu_core::bbk9588::soc::Key` so a click on the
+// shell feeds the machine's own key table without a second mapping.
+const CODE_POWER: u8 = Key::Power as u8;
+const CODE_OK: u8 = Key::Ok as u8;
+const CODE_CANCEL: u8 = Key::Cancel as u8;
+const CODE_LEFT: u8 = Key::Left as u8;
+const CODE_DOWN: u8 = Key::Down as u8;
+const CODE_RIGHT: u8 = Key::Right as u8;
+const CODE_UP: u8 = Key::Up as u8;
 
 // ---------------------------------------------------------------------------
 // Drawing
@@ -146,6 +148,15 @@ pub(super) fn draw(canvas: &mut Canvas) -> Vec<KeyRegion> {
     add_key_code(&mut keys, BbkKey::Up, CODE_UP, pad_x, pad_y - 96, 78, 62);
     add_key_code(
         &mut keys,
+        BbkKey::Down,
+        CODE_DOWN,
+        pad_x,
+        pad_y + 96,
+        78,
+        62,
+    );
+    add_key_code(
+        &mut keys,
         BbkKey::Left,
         CODE_LEFT,
         pad_x - 96,
@@ -164,17 +175,8 @@ pub(super) fn draw(canvas: &mut Canvas) -> Vec<KeyRegion> {
     );
     add_key_code(
         &mut keys,
-        BbkKey::Enter,
-        CODE_CENTRE,
-        pad_x,
-        pad_y,
-        2 * DPAD_CENTRE_RADIUS,
-        2 * DPAD_CENTRE_RADIUS,
-    );
-    add_key_code(
-        &mut keys,
-        BbkKey::Left,
-        CODE_BACK,
+        BbkKey::Exit,
+        CODE_CANCEL,
         CAP_LEFT_CENTRE.0,
         CAP_LEFT_CENTRE.1,
         CAP_SIZE.0,
@@ -182,8 +184,8 @@ pub(super) fn draw(canvas: &mut Canvas) -> Vec<KeyRegion> {
     );
     add_key_code(
         &mut keys,
-        BbkKey::Right,
-        CODE_ENTER,
+        BbkKey::Enter,
+        CODE_OK,
         CAP_RIGHT_CENTRE.0,
         CAP_RIGHT_CENTRE.1,
         CAP_SIZE.0,

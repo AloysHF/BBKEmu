@@ -495,6 +495,37 @@ mod tests {
         );
     }
 
+    /// The 9588 shell hands back the machine's own key codes, and every key
+    /// the machine defines can be reached by clicking the drawn shell.
+    #[test]
+    fn the_9588_shell_reaches_every_key_of_the_machine() {
+        use bbkemu_core::bbk9588::soc::Key;
+
+        let skin = DeviceSkin::shell_9588(1).expect("skin must render");
+        for key in [
+            Key::Power,
+            Key::Ok,
+            Key::Cancel,
+            Key::Left,
+            Key::Down,
+            Key::Right,
+            Key::Up,
+        ] {
+            let region = skin
+                .keys
+                .iter()
+                .find(|region| region.code == key.code())
+                .unwrap_or_else(|| panic!("{key:?} has no clickable region"));
+            let x = skin.scale_x(region.rect.x + region.rect.width / 2);
+            let y = skin.scale_y(region.rect.y + region.rect.height / 2);
+            assert_eq!(
+                skin.hit_test_code(x, y),
+                Some(key.code()),
+                "clicking the middle of {key:?} must hand back its own code"
+            );
+        }
+    }
+
     /// Every model is drawn from its own measurements, so no two shells may
     /// share a drawing.
     #[test]
