@@ -48,7 +48,7 @@ struct Cli {
     #[arg(short, long)]
     fullscreen: bool,
 
-    /// BBK model: 4980, 4988 or 7980
+    // BBK model: 4980, 4988, 7980 or 9588
     #[arg(short, long, default_value = "4980")]
     model: String,
 
@@ -140,12 +140,31 @@ fn main() -> Result<()> {
 
     // Select model
     let bbk_model: &'static BbkModel = model::from_id(&cli.model).ok_or_else(|| {
-        anyhow::anyhow!("unknown model '{}': expected 4980, 4988 or 7980", cli.model)
+        anyhow::anyhow!(
+            "unknown model '{}': expected 4980, 4988, 7980 or 9588",
+            cli.model
+        )
     })?;
     let is_7980 = bbk_model.id == model::MODEL_7980.id;
+    let is_9588 = bbk_model.id == model::MODEL_9588.id;
 
     log::info!("Creating emulator...");
-    let (mut machine, save_path, flash_path) = if is_7980 {
+    let (mut machine, save_path, flash_path) = if is_9588 {
+        if cli.game.is_some() {
+            anyhow::bail!(
+                "the 9588 runs its own firmware and has no game-card slot; \
+                 run it without a GAME argument"
+            );
+        }
+        // The 9588 keeps its whole system on one NAND chip: the image is both
+        // firmware and storage, so there is no flash to write back.
+        let image = firmware::load_9588(&cli.system_dir)
+            .map_err(|error| anyhow::anyhow!("{}: {error}", bbk_model.name))?;
+        log::info!("Firmware: {} byte NAND image", image.len());
+        let board = Machine::new_9588(image)
+            .map_err(|error| anyhow::anyhow!("{}: {error}", bbk_model.name))?;
+        (board, PathBuf::new(), None)
+    } else if is_7980 {
         if cli.game.is_some() {
             anyhow::bail!(
                 "the 7980 runs its own firmware and has no game-card slot; \
@@ -283,7 +302,7 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
-    if !is_7980 {
+    if !is_7980 && !is_9588 {
         log::info!("Save file: {}", save_path.display());
     }
 
@@ -433,8 +452,13 @@ impl App {
                             y * lcd_height / height as usize,
                         )
                     };
-                    let shade = frame.shade(source_x, source_y) as usize;
-                    buffer[y * width as usize + x] = shades[shade.min(shades.len() - 1)];
+                    let pixel = if frame.geometry().is_color() {
+                        bbkemu_ui::rgb565_to_rgb(frame.rgb(source_x, source_y).unwrap_or(0))
+                    } else {
+                        let shade = frame.shade(source_x, source_y) as usize;
+                        shades[shade.min(shades.len() - 1)]
+                    };
+                    buffer[y * width as usize + x] = pixel;
                 }
             }
         }
@@ -750,19 +774,25 @@ fn save_png(
                     (x / scale) as usize,
                 ),
             };
-            let shade = usize::from(frame.shade(source_x, source_y));
-            // Shade 0 is the paper and `levels - 1` the ink; the palette runs
-            // from light to dark, so the index is used as-is.
-            let color = shades[shade.min(levels - 1).min(shades.len() - 1)];
-            img.put_pixel(
-                x,
-                y,
-                image::Rgb([
+            let pixel = if frame.geometry().is_color() {
+                let color = bbkemu_ui::rgb565_to_rgb(frame.rgb(source_x, source_y).unwrap_or(0));
+                [
                     ((color >> 16) & 0xFF) as u8,
                     ((color >> 8) & 0xFF) as u8,
                     (color & 0xFF) as u8,
-                ]),
-            );
+                ]
+            } else {
+                let shade = usize::from(frame.shade(source_x, source_y));
+                // Shade 0 is the paper and `levels - 1` the ink; the palette
+                // runs from light to dark, so the index is used as-is.
+                let color = shades[shade.min(levels - 1).min(shades.len() - 1)];
+                [
+                    ((color >> 16) & 0xFF) as u8,
+                    ((color >> 8) & 0xFF) as u8,
+                    (color & 0xFF) as u8,
+                ]
+            };
+            img.put_pixel(x, y, image::Rgb(pixel));
         }
     }
 

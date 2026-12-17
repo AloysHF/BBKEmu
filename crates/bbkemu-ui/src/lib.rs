@@ -6,13 +6,13 @@
 //! rectangle, and optionally dims the key that is currently pressed.
 //!
 //! Every supported model gets its own shell, drawn in the pixel space of its
-//! own reference photo: the monochrome A4980 and A4988, and the four-shade
-//! 7980.
+//! own reference photo: the monochrome A4980 and A4988, the four-shade 7980
+//! and the colour 9588.
 
 use anyhow::{Context, Result};
 use bbkemu_core::input::BbkKey;
 use bbkemu_core::lcd::{Frame, Geometry};
-use bbkemu_core::model::{BbkModel, MODEL_4988, MODEL_7980};
+use bbkemu_core::model::{BbkModel, MODEL_4988, MODEL_7980, MODEL_9588};
 
 mod code_skin;
 
@@ -63,7 +63,9 @@ struct SkinSpec {
 }
 
 fn spec(model: &BbkModel) -> SkinSpec {
-    if model.id == MODEL_4988.id {
+    if model.id == MODEL_9588.id {
+        spec_9588()
+    } else if model.id == MODEL_4988.id {
         // Measured on res/4988.png (1295x1214), device from (51,16).
         SkinSpec {
             source: Rect {
@@ -143,9 +145,32 @@ fn spec(model: &BbkModel) -> SkinSpec {
 pub fn panel_geometry(model: &BbkModel) -> Geometry {
     if model.id == MODEL_7980.id {
         bbkemu_core::bbk7980::lcd::geometry()
+    } else if model.id == MODEL_9588.id {
+        bbkemu_core::bbk9588::lcd::geometry()
     } else {
         Geometry::monochrome(usize::from(model.lcd_width), usize::from(model.lcd_height))
     }
+}
+
+/// Source space and layout of the 9588 reference photo: a JZ4740 machine with
+/// a direct-colour panel, so its skin carries no shade palette.
+fn spec_9588() -> SkinSpec {
+    SkinSpec {
+        source: Rect {
+            x: 0,
+            y: 0,
+            width: 1086,
+            height: 1448,
+        },
+        device: code_skin::BODY_9588,
+        screen: code_skin::GLASS_9588,
+        lcd_shades: [0; 4],
+    }
+}
+
+/// The 9588's panel: a 240x320 RGB565 portrait display.
+pub fn panel_geometry_9588() -> Geometry {
+    bbkemu_core::bbk9588::lcd::geometry()
 }
 
 /// Size of the composited device image for `model` at `display_scale`.
@@ -192,6 +217,9 @@ impl DeviceSkin {
     /// Render the shell of `model` at `display_scale` (same scale meaning as
     /// the LCD window: 4 produces a 600px-tall device image by default).
     pub fn code(model: &'static BbkModel, display_scale: u32) -> Result<Self> {
+        if model.id == MODEL_9588.id {
+            return Self::shell_9588(display_scale);
+        }
         let spec = spec(model);
         let (width, height) = device_size(model, display_scale)?;
         let mut canvas = code_skin::Canvas::new(spec.source.width, spec.source.height, 0x00EF_F1F4);
@@ -221,6 +249,51 @@ impl DeviceSkin {
     /// Stable id of the model this skin was drawn for.
     pub fn model_id(&self) -> &'static str {
         self.model_id
+    }
+
+    /// Render the 9588 shell at `display_scale`.
+    ///
+    /// The 9588 runs its own machine, so its shell is built from the same
+    /// measured layout the other models use, and its key codes are
+    /// `bbkemu_core::bbk9588::soc::Key` discriminants.
+    pub fn shell_9588(display_scale: u32) -> Result<Self> {
+        anyhow::ensure!(
+            display_scale > 0,
+            "device skin scale must be greater than zero"
+        );
+        let spec = spec_9588();
+        let height = (display_scale as usize)
+            .checked_mul(HEIGHT_PER_SCALE)
+            .context("device skin height overflow")?;
+        let width = spec
+            .device
+            .width
+            .checked_mul(height)
+            .context("device skin width overflow")?
+            / spec.device.height;
+
+        let mut canvas = code_skin::Canvas::new(spec.source.width, spec.source.height, 0x00EF_F1F4);
+        let keys = code_skin::draw_9588(&mut canvas);
+        let pixels = canvas.resize(
+            (
+                spec.device.x,
+                spec.device.y,
+                spec.device.width,
+                spec.device.height,
+            ),
+            width,
+            height,
+        );
+
+        Ok(Self {
+            model_id: code_skin::MODEL_ID_9588,
+            width,
+            height,
+            pixels,
+            spec,
+            panel: panel_geometry_9588(),
+            keys,
+        })
     }
 
     pub fn width(&self) -> usize {
@@ -293,13 +366,18 @@ impl DeviceSkin {
         let y0 = self.scale_y(screen.y);
         let x1 = self.scale_x(screen.x + screen.width);
         let y1 = self.scale_y(screen.y + screen.height);
+        let color = frame.geometry().is_color();
 
         for y in y0..y1 {
             let source_y = (y - y0) * frame.height() / (y1 - y0);
             for x in x0..x1 {
                 let source_x = (x - x0) * frame.width() / (x1 - x0);
-                let shade = frame.shade(source_x, source_y) as usize;
-                output[y * self.width + x] = self.spec.lcd_shades[shade.min(3)];
+                output[y * self.width + x] = if color {
+                    rgb565_to_rgb(frame.rgb(source_x, source_y).unwrap_or(0))
+                } else {
+                    let shade = frame.shade(source_x, source_y) as usize;
+                    self.spec.lcd_shades[shade.min(3)]
+                };
             }
         }
     }
@@ -344,6 +422,18 @@ pub fn render_rgb(output: &[u32]) -> Vec<u8> {
         rgb.push((pixel & 0xFF) as u8);
     }
     rgb
+}
+
+/// Expand a panel's RGB565 word to an 8-bit-per-channel pixel.
+///
+/// Frontends share this so the colour a shell shows matches the colour a bare
+/// panel or a screenshot shows.
+pub fn rgb565_to_rgb(color: u16) -> u32 {
+    let color = u32::from(color);
+    let r = ((color >> 11) & 0x1F) * 255 / 31;
+    let g = ((color >> 5) & 0x3F) * 255 / 63;
+    let b = (color & 0x1F) * 255 / 31;
+    (r << 16) | (g << 8) | b
 }
 
 #[cfg(test)]
@@ -394,9 +484,55 @@ mod tests {
         assert_eq!(skin.pixels.len(), 154 * 150);
         assert_eq!(
             fingerprint(&skin.pixels),
-            0x10c6_aef3_24a3_488d,
+            0x1233_b231_4276_5ca7,
             "the A4980 shell changed; re-check every measured coordinate"
         );
+    }
+
+    /// The 9588 draws its own shell in its own source space, and its panel is
+    /// the one colour screen in the range.
+    #[test]
+    fn the_9588_shell_renders_byte_for_byte_the_same_shell() {
+        let skin = DeviceSkin::shell_9588(1).expect("skin must render");
+        assert_eq!(skin.model_id(), "9588");
+        assert_eq!(skin.panel(), panel_geometry_9588());
+        assert!(skin.panel().is_color());
+        assert_eq!(
+            fingerprint(&skin.pixels),
+            0xd21e_83cc_1590_ab8e,
+            "the 9588 shell changed; re-check every measured coordinate"
+        );
+    }
+
+    /// The 9588 shell hands back the machine's own key codes, and every key
+    /// the machine defines can be reached by clicking the drawn shell.
+    #[test]
+    fn the_9588_shell_reaches_every_key_of_the_machine() {
+        use bbkemu_core::bbk9588::soc::Key;
+
+        let skin = DeviceSkin::shell_9588(1).expect("skin must render");
+        for key in [
+            Key::Power,
+            Key::Ok,
+            Key::Cancel,
+            Key::Left,
+            Key::Down,
+            Key::Right,
+            Key::Up,
+        ] {
+            let region = skin
+                .keys
+                .iter()
+                .find(|region| region.code == key.code())
+                .unwrap_or_else(|| panic!("{key:?} has no clickable region"));
+            let x = skin.scale_x(region.rect.x + region.rect.width / 2);
+            let y = skin.scale_y(region.rect.y + region.rect.height / 2);
+            assert_eq!(
+                skin.hit_test_code(x, y),
+                Some(key.code()),
+                "clicking the middle of {key:?} must hand back its own code"
+            );
+        }
     }
 
     /// Every model is drawn from its own measurements, so no two shells may

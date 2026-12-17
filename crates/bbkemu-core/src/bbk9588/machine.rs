@@ -1,0 +1,336 @@
+//! The whole 9588 machine: boot ROM path, CPU, bus, SoC and NAND.
+//!
+//! [`Machine::new`] performs the boot ROM's first-stage decode from a raw
+//! NAND dump, installs the loader at physical zero and wires up the JZ4740
+//! peripherals. `step` advances exactly one CPU instruction, which keeps the
+//! headless boot probe deterministic and makes it useful for comparing against
+//! hardware traces.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use super::boot::{self, BootError};
+use super::bus::{self, Bus};
+use super::cpu::Cpu;
+use super::dmac::{self, DmaJob};
+use super::lcd;
+use super::nand::{Nand, NAND_PAGE, NAND_PAGES_PER_BLOCK};
+use super::soc::{self, Key, Soc, SocHandle, SocWindow};
+use crate::lcd::Frame;
+
+/// Reset PC used by the 9588 boot ROM: the first instruction of the first-stage
+/// loader lives at offset 4 (offset 0 is the loader header).
+pub const RESET_PC: u32 = 0x8000_0004;
+
+/// MMIO windows that route into the shared SoC state.
+const SOC_WINDOWS: &[(u32, u32)] = &[
+    (soc::CPM_BASE, 0x1000),
+    (soc::INTC_BASE, 0x1000),
+    (soc::TCU_BASE, 0x1000),
+    (soc::RTC_BASE, 0x1000),
+    (soc::GPIO_BASE, 0x1000),
+    (soc::AIC_BASE, 0x1000),
+    (soc::MSC_BASE, 0x1000),
+    (soc::UART_BASE, 0x1000),
+    (soc::PANEL_BASE, 0x1000),
+    (soc::SADC_BASE, 0x1000),
+    (soc::EMC_BASE, 0x1000),
+    (soc::DMAC_BASE, 0x1000),
+    (soc::LCD_BASE, 0x1000),
+];
+
+/// A running 9588.
+pub struct Machine {
+    pub cpu: Cpu,
+    pub bus: Bus,
+    pub soc: SocHandle,
+    /// Number of first-stage bytes installed at physical zero.
+    pub loader_size: usize,
+    /// Instructions executed since reset.
+    pub steps: u64,
+}
+
+impl Machine {
+    /// Build a machine from a raw NAND image.
+    pub fn new(image: Vec<u8>) -> Result<Self, BootError> {
+        let loader = boot::first_stage(&image)?;
+        let mut bus = Bus::new();
+        bus.load_phys(0, &loader);
+
+        // The boot ROM leaves the NAND geometry in a scratch area that the
+        // first-stage loader reads before it locates U-Boot. Use the real
+        // image geometry rather than the loader's ID-derived approximation.
+        let block_bytes = (NAND_PAGES_PER_BLOCK * NAND_PAGE) as u32;
+        bus.load_phys(0x12d4, &(NAND_PAGES_PER_BLOCK as u32).to_le_bytes());
+        bus.load_phys(0x12d8, &block_bytes.to_le_bytes());
+        bus.load_phys(0x12dc, &1u32.to_le_bytes());
+
+        let soc: SocHandle = Rc::new(RefCell::new(Soc::new()));
+        for &(base, size) in SOC_WINDOWS {
+            bus.map_device(base, size, Box::new(SocWindow::new(base, soc.clone())));
+        }
+        let nand = Nand::from_owned(image).with_soc(soc.clone());
+        bus.map_device(soc::NAND_BASE, 0x2_0000, Box::new(nand));
+
+        Ok(Self {
+            cpu: Cpu::new(RESET_PC),
+            bus,
+            soc,
+            loader_size: loader.len(),
+            steps: 0,
+        })
+    }
+
+    /// Run one instruction and advance the peripherals by one CPU cycle.
+    pub fn step(&mut self) {
+        self.bus.trace_pc = self.cpu.pc;
+        self.cpu.step(&mut self.bus);
+
+        self.cpu.cp0.tick();
+        let job = {
+            let mut soc = self.soc.borrow_mut();
+            soc.advance(1);
+            soc.dma_jobs.pop_front()
+        };
+        if let Some(job) = job {
+            self.run_dma(job);
+        }
+        if self.soc.borrow().lcd.wants_fetch() {
+            self.serve_lcd_descriptor();
+        }
+
+        // The INTC is wired to hardware interrupt 2 (Cause.IP2).
+        if self.soc.borrow().intc_pending() {
+            self.cpu.cp0.set_irq(10);
+        } else {
+            self.cpu.cp0.clear_irq(10);
+        }
+
+        self.steps += 1;
+    }
+
+    /// Carry out one queued DMA transfer against physical memory.
+    ///
+    /// The DMA engine lives inside the SoC and cannot reach SDRAM, so it
+    /// records the transfer and the machine performs it here, right after the
+    /// instruction that started it.
+    fn run_dma(&mut self, job: DmaJob) {
+        use dmac::DmaKind;
+        let bytes = job.bytes as usize;
+        match job.kind {
+            DmaKind::Ram => {
+                // Copy through a temporary buffer so overlapping or
+                // unaligned ranges behave like the real engine's units.
+                let mut scratch = vec![0u8; bytes];
+                for (index, byte) in scratch.iter_mut().enumerate() {
+                    *byte = self.read_phys_byte(job.source.wrapping_add(index as u32));
+                }
+                for (index, byte) in scratch.iter().enumerate() {
+                    self.write_phys_byte(job.target.wrapping_add(index as u32), *byte);
+                }
+            }
+            DmaKind::MscRead => {
+                // No medium is inserted, so a card read yields zeros.
+                for index in 0..bytes as u32 {
+                    self.write_phys_byte(job.target.wrapping_add(index), 0);
+                }
+            }
+            DmaKind::MscWrite => {}
+        }
+        self.soc.borrow_mut().finish_dma(job);
+    }
+
+    fn read_phys_byte(&self, phys: u32) -> u8 {
+        let addr = (phys & 0x1fff_ffff) as usize & (bus::RAM_SIZE - 1);
+        self.bus.ram[addr]
+    }
+
+    fn write_phys_byte(&mut self, phys: u32, value: u8) {
+        let addr = (phys & 0x1fff_ffff) as usize & (bus::RAM_SIZE - 1);
+        self.bus.ram[addr] = value;
+    }
+
+    /// Read the raised level descriptor block and hand it back to the LCD.
+    ///
+    /// The firmware stores addresses as either physical or KSEG pointers, so
+    /// try the value as written and with the two cached segment bases on top.
+    fn serve_lcd_descriptor(&mut self) {
+        let Some(fetch) = self.soc.borrow_mut().lcd.take_fetch() else {
+            return;
+        };
+        let descriptor = self
+            .resolve_guest(fetch.address, lcd::desc::BYTES)
+            .map(|base| {
+                let next = self.read_word(base + lcd::desc::NEXT);
+                let source = self.read_word(base + lcd::desc::SOURCE);
+                let fid = self.read_word(base + lcd::desc::FID);
+                let command = self.read_word(base + lcd::desc::CMD);
+                let framebuffer = self.resolve_guest(source, lcd::FRAME_BYTES);
+                lcd::Descriptor {
+                    next,
+                    source,
+                    fid,
+                    command,
+                    framebuffer,
+                }
+            });
+        self.soc
+            .borrow_mut()
+            .lcd
+            .complete_descriptor(fetch, descriptor);
+    }
+
+    /// Resolve a guest pointer to a physical address inside SDRAM.
+    fn resolve_guest(&self, value: u32, bytes: u32) -> Option<u32> {
+        let candidates = [value, value | 0x8000_0000, value | 0xa000_0000];
+        for candidate in candidates {
+            if candidate & 3 != 0 {
+                continue;
+            }
+            let phys = candidate & 0x1fff_ffff;
+            if phys >= 0x1000 && (phys as usize) + bytes as usize <= bus::RAM_SIZE {
+                return Some(phys);
+            }
+        }
+        None
+    }
+
+    fn read_word(&self, phys: u32) -> u32 {
+        let base = (phys & 0x1fff_ffff) as usize & (bus::RAM_SIZE - 1);
+        u32::from_le_bytes([
+            self.bus.ram[base],
+            self.bus.ram[base + 1],
+            self.bus.ram[base + 2],
+            self.bus.ram[base + 3],
+        ])
+    }
+
+    /// Run at most `steps` instructions, stopping on a halt instruction.
+    pub fn run(&mut self, steps: u64) {
+        for _ in 0..steps {
+            if self.cpu.halted {
+                break;
+            }
+            self.step();
+        }
+    }
+
+    /// Run one frame of the 60 Hz panel: the scan controller completes a frame
+    /// every [`soc::PANEL_FRAME_CYCLES`] CPU clocks, so that many instructions
+    /// is one displayed frame.
+    pub fn run_frame(&mut self) {
+        self.run(soc::PANEL_FRAME_CYCLES);
+    }
+
+    /// Capture the panel as a model-neutral frame.
+    ///
+    /// The controller scans the RGB565 buffer straight out of SDRAM, and the
+    /// panel is mounted rotated in the shell: scan line zero is the bottom of
+    /// what the user sees. The capture undoes that so every frontend can draw
+    /// the frame top-down without knowing about the mounting.
+    pub fn frame(&self) -> Frame {
+        let lcd = &self.soc.borrow().lcd;
+        let Some(base) = lcd.frame_address() else {
+            return Frame::blank(lcd::geometry());
+        };
+        let mut frame = Frame::blank(lcd::geometry());
+        for y in 0..lcd::HEIGHT {
+            for x in 0..lcd::WIDTH {
+                let source = base.wrapping_add(y * lcd::STRIDE).wrapping_add(x * 2);
+                let index = (lcd::HEIGHT - 1 - y) * lcd::WIDTH + (lcd::WIDTH - 1 - x);
+                let offset = index as usize * 2;
+                frame.pixels[offset] = self.read_phys_byte(source);
+                frame.pixels[offset + 1] = self.read_phys_byte(source + 1);
+            }
+        }
+        frame
+    }
+
+    /// Frames the controller has completed since reset.
+    pub fn frame_count(&self) -> u64 {
+        self.soc.borrow().lcd.frames
+    }
+
+    /// Drive a front-panel key. The key pulls its GPIO pin low, which latches
+    /// the port and raises that port's INTC line; the firmware's interrupt
+    /// handler samples the pins and acknowledges through `DATS`.
+    pub fn set_key(&mut self, key: Key, down: bool) {
+        self.soc.borrow_mut().set_key(key, down);
+    }
+
+    /// Report whether a charger is plugged into the USB port.
+    pub fn set_usb_power(&mut self, connected: bool) {
+        self.soc.borrow_mut().set_usb_power(connected);
+    }
+
+    /// Report a touch position in raw SADC codes, or release the panel.
+    pub fn set_touch(&mut self, x: u32, y: u32, down: bool) {
+        self.soc.borrow_mut().set_touch(x, y, down);
+    }
+
+    /// Bytes the firmware has written to the emulated UART, lossily decoded.
+    pub fn uart_output(&self) -> String {
+        String::from_utf8_lossy(&self.soc.borrow().uart_log).into_owned()
+    }
+
+    /// Enable MMIO tracing for the next run.
+    pub fn trace_io(&mut self, enable: bool) {
+        self.bus.trace_io = enable;
+        if enable {
+            self.bus.io_log.clear();
+        }
+    }
+
+    /// Restrict MMIO tracing to one physical window.
+    pub fn trace_window(&mut self, window: Option<(u32, u32)>) {
+        self.bus.trace_filter = window;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reset_state_installs_the_loader_at_physical_zero() {
+        let image = boot::tests::synthetic_image();
+        let machine = Machine::new(image).expect("machine");
+        assert_eq!(machine.cpu.pc, RESET_PC);
+        assert_eq!(machine.loader_size, 4096);
+    }
+
+    /// The panel is mounted rotated, so the first word of the scan buffer is
+    /// the bottom-right pixel of the frame a frontend draws.
+    #[test]
+    fn the_panel_reads_back_rotated_from_the_scan_buffer() {
+        let image = boot::tests::synthetic_image();
+        let mut machine = Machine::new(image).expect("machine");
+        let base = 0x1f8_0000u32;
+        {
+            let mut soc = machine.soc.borrow_mut();
+            soc.lcd.framebuffer = base;
+            soc.lcd.framebuffer_valid = true;
+        }
+        machine.write_phys_byte(base, 0x34);
+        machine.write_phys_byte(base + 1, 0x12);
+
+        let frame = machine.frame();
+        assert_eq!(frame.width(), lcd::WIDTH as usize);
+        assert_eq!(frame.height(), lcd::HEIGHT as usize);
+        assert_eq!(
+            frame.rgb(lcd::WIDTH as usize - 1, lcd::HEIGHT as usize - 1),
+            Some(0x1234)
+        );
+        assert_eq!(frame.rgb(0, 0), Some(0));
+    }
+
+    /// Before the controller has scanned anything there is no frame to show,
+    /// and the capture has to stay blank rather than read address zero.
+    #[test]
+    fn an_idle_controller_captures_a_blank_panel() {
+        let image = boot::tests::synthetic_image();
+        let machine = Machine::new(image).expect("machine");
+        assert!(machine.frame().is_blank());
+        assert_eq!(machine.frame_count(), 0);
+    }
+}

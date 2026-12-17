@@ -47,7 +47,7 @@ BRAND_CHARS = "步步高朗文4980"
 
 # Sizes are calibrated against the ink heights measured on the photograph.
 CJK_SIZES = [20, 22, 24, 26, 28, 30, 36, 52]
-BRAND_SIZES = [34, 38, 52, 96]
+BRAND_SIZES = [34, 38, 52, 62, 96]
 LATIN_SIZES = [14, 18, 20, 22, 24, 26, 30, 32, 34, 36, 38, 42, 44, 54]
 
 LATIN_CHARS = (

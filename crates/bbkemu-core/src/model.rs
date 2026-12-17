@@ -8,9 +8,9 @@ pub struct BbkModel {
     /// Model name (e.g., "A4980", "A4988")
     pub name: &'static str,
     /// LCD width in pixels
-    pub lcd_width: u8,
+    pub lcd_width: u16,
     /// LCD height in pixels
-    pub lcd_height: u8,
+    pub lcd_height: u16,
     /// Model identifier (bank_sys_d value)
     /// 0x0EA8 = A4980, 0x0E88 = A4988
     pub bank_sys_d: u16,
@@ -63,6 +63,20 @@ pub const MODEL_7980: BbkModel = BbkModel {
     panel_shades: [0x00D8_E4DC, 0x00A9_BCB2, 0x005E_766C, 0x0012_1613],
 };
 
+/// BBK 外语通 9588. Like the 7980 it is not an A-series board: an Ingenic
+/// JZ4740 runs its own firmware from NAND and drives a 240x320 direct-colour
+/// panel, so only the id, name and panel size mean anything here.
+pub const MODEL_9588: BbkModel = BbkModel {
+    id: "9588",
+    name: "9588",
+    lcd_width: 240,
+    lcd_height: 320,
+    bank_sys_d: 0,
+    entry_point: 0,
+    // A colour panel has no shade palette; the entries stay empty.
+    panel_shades: [0; 4],
+};
+
 /// Look up a model by its stable id. Names are matched byte-for-byte; the
 /// same lowercase ids name the model folders below the system directory.
 pub fn from_id(id: &str) -> Option<&'static BbkModel> {
@@ -70,6 +84,7 @@ pub fn from_id(id: &str) -> Option<&'static BbkModel> {
         "4980" => Some(&MODEL_4980),
         "4988" => Some(&MODEL_4988),
         "7980" => Some(&MODEL_7980),
+        "9588" => Some(&MODEL_9588),
         _ => None,
     }
 }

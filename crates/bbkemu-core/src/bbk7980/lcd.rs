@@ -18,11 +18,7 @@ pub const PIXELS: usize = WIDTH * HEIGHT;
 
 /// Geometry of the panel as a model-neutral frame.
 pub fn geometry() -> Geometry {
-    Geometry {
-        width: WIDTH,
-        height: HEIGHT,
-        levels: 4,
-    }
+    Geometry::shades(WIDTH, HEIGHT, 4)
 }
 
 /// Bits per pixel the panel is currently driving. The firmware writes the
@@ -60,14 +56,7 @@ pub fn capture(board: &mut Memory7980) -> Frame {
         }
     }
 
-    Frame::new(
-        Geometry {
-            width: WIDTH,
-            height: HEIGHT,
-            levels,
-        },
-        pixels,
-    )
+    Frame::new(Geometry::shades(WIDTH, HEIGHT, levels), pixels)
 }
 
 #[cfg(test)]

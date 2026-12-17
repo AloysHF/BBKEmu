@@ -1,0 +1,1494 @@
+//! JZ4740 on-chip peripherals needed to run the 9588 firmware.
+//!
+//! Each peripheral occupies its own KSEG1 physical window and implements the
+//! small register set the loader, U-Boot and C200 actually touch. Peripherals
+//! that raise interrupts record a bit in [`Soc::irq`]; the machine feeds the
+//! aggregated lines into CP0 after every step.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use std::collections::VecDeque;
+
+use super::bus::Device;
+use super::dmac::{DmaJob, Dmac};
+use super::lcd::Lcd;
+use super::msc::Msc;
+
+/// INTC source numbers (from the JZ4740 interrupt map).
+pub mod irq {
+    pub const I2C: u32 = 2;
+    pub const EMC: u32 = 3;
+    pub const UART0: u32 = 9;
+    pub const SADC: u32 = 12;
+    pub const MSC: u32 = 14;
+    pub const RTC: u32 = 15;
+    pub const CIM: u32 = 17;
+    pub const AIC: u32 = 18;
+    pub const DMA: u32 = 20;
+    pub const TCU2: u32 = 21;
+    pub const TCU1: u32 = 22;
+    pub const TCU0: u32 = 23;
+    pub const UDC: u32 = 24;
+    pub const GPIO3: u32 = 25;
+    pub const GPIO2: u32 = 26;
+    pub const GPIO1: u32 = 27;
+    pub const GPIO0: u32 = 28;
+    pub const IPU: u32 = 29;
+    pub const LCD: u32 = 30;
+}
+
+/// GPIO register offsets, identical in every port; ports are 0x100 apart.
+pub mod gpio {
+    pub const PIN: u32 = 0x00;
+    pub const DAT: u32 = 0x10;
+    pub const DATS: u32 = 0x14;
+    pub const DATC: u32 = 0x18;
+    pub const IM: u32 = 0x20;
+    pub const IMS: u32 = 0x24;
+    pub const IMC: u32 = 0x28;
+    pub const PE: u32 = 0x30;
+    pub const PES: u32 = 0x34;
+    pub const PEC: u32 = 0x38;
+    pub const FUN: u32 = 0x40;
+    pub const FUNS: u32 = 0x44;
+    pub const FUNC: u32 = 0x48;
+    pub const SEL: u32 = 0x50;
+    pub const SELS: u32 = 0x54;
+    pub const SELC: u32 = 0x58;
+    pub const DIR: u32 = 0x60;
+    pub const DIRS: u32 = 0x64;
+    pub const DIRC: u32 = 0x68;
+    pub const TRG: u32 = 0x70;
+    pub const TRGS: u32 = 0x74;
+    pub const TRGC: u32 = 0x78;
+    pub const FLG: u32 = 0x80;
+}
+
+/// Physical MMIO bases (KSEG1 addresses 0xb000_0000 / 0xb300_0000 with the
+/// high three bits stripped). These sit above SDRAM, so physical zero remains
+/// the boot loader's home.
+pub const CPM_BASE: u32 = 0x1000_0000;
+pub const INTC_BASE: u32 = 0x1000_1000;
+pub const TCU_BASE: u32 = 0x1000_2000;
+pub const RTC_BASE: u32 = 0x1000_3000;
+pub const GPIO_BASE: u32 = 0x1001_0000;
+pub const AIC_BASE: u32 = 0x1002_0000;
+pub const MSC_BASE: u32 = 0x1002_1000;
+pub const UART_BASE: u32 = 0x1003_0000;
+/// Board-specific panel/status block. It is not the JZ4740 LCD controller:
+/// the firmware uses it as a ready/frame handshake around scanout.
+pub const PANEL_BASE: u32 = 0x1004_3000;
+
+/// SADC (battery + touch) register offsets.
+pub mod sadc {
+    pub const ENABLE: u32 = 0x00;
+    pub const CONFIG: u32 = 0x04;
+    pub const CONTROL: u32 = 0x08;
+    pub const STATE: u32 = 0x0c;
+    pub const SAME: u32 = 0x10;
+    pub const WAIT: u32 = 0x14;
+    pub const TOUCH: u32 = 0x18;
+    pub const BATTERY: u32 = 0x1c;
+    /// Battery channel enable and its "data ready" status.
+    pub const ENABLE_PBAT: u32 = 0x02;
+    pub const STATE_DRDY: u32 = 0x02;
+    /// Battery sample the firmware treats as a healthy pack.
+    pub const BATTERY_RAW: u32 = 0x0e68;
+    /// Default conversion configuration register value.
+    pub const CONFIG_RESET: u32 = 0x0002_002c;
+    /// Touch channels and pen status bits.
+    pub const ENABLE_TCH: u32 = 0x04;
+    pub const STATE_PEND: u32 = 0x10;
+    pub const STATE_PENU: u32 = 0x08;
+    /// Pen-down raw coordinates, matching the panel's calibrated centre.
+    pub const TOUCH_X: u32 = 0x0e74;
+    pub const TOUCH_Y: u32 = 0x0dde;
+}
+
+/// Physical front-panel keys, wired to GPIO input pins. All of them are
+/// active low: pressing a key pulls its pin down.
+///
+/// The four directions sit next to each other on port B so one read samples
+/// them together, while `确定`, `退出` and the power key each live on their own
+/// port: that is what lets the firmware unmask exactly the three interrupt
+/// lines it needs instead of polling the whole keypad.
+///
+/// The discriminants are the key codes a shell hands back from a click, so
+/// they stay fixed even if the variants are reordered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Key {
+    /// Power / on-off key on port D bit 29.
+    Power = 0,
+    /// `确定` key beside the pad on port B bit 30.
+    Ok = 1,
+    /// `退出` key beside the pad on port C bit 27.
+    Cancel = 2,
+    /// Directional pad, left, on port B bit 29.
+    Left = 3,
+    /// Directional pad, down, on port B bit 28.
+    Down = 4,
+    /// Directional pad, right, on port B bit 27.
+    Right = 5,
+    /// Directional pad, up, on port D bit 21.
+    Up = 6,
+}
+
+impl Key {
+    /// GPIO port and bit mask this key is wired to.
+    pub const fn wiring(self) -> (usize, u32) {
+        match self {
+            Key::Power => (3, 0x2000_0000),
+            Key::Ok => (1, 0x4000_0000),
+            Key::Cancel => (2, 0x0800_0000),
+            Key::Left => (1, 0x2000_0000),
+            Key::Down => (1, 0x1000_0000),
+            Key::Right => (1, 0x0800_0000),
+            Key::Up => (3, 0x0020_0000),
+        }
+    }
+
+    /// The key a shell's click code stands for; `None` for a code that is not
+    /// a key on this panel.
+    pub const fn from_code(code: u8) -> Option<Self> {
+        match code {
+            0 => Some(Key::Power),
+            1 => Some(Key::Ok),
+            2 => Some(Key::Cancel),
+            3 => Some(Key::Left),
+            4 => Some(Key::Down),
+            5 => Some(Key::Right),
+            6 => Some(Key::Up),
+            _ => None,
+        }
+    }
+
+    /// The code a shell hands back for this key.
+    pub const fn code(self) -> u8 {
+        self as u8
+    }
+}
+
+/// Status bits of the panel block.
+pub const PANEL_STATUS: u32 = 0x0c;
+pub const PANEL_FRAME_DONE: u32 = 0x0000_0001;
+pub const PANEL_READY: u32 = 0x0000_0080;
+/// CPU cycles between panel frames (~60 Hz at the 84 MHz core clock).
+pub const PANEL_FRAME_CYCLES: u64 = 1_400_000;
+
+/// Cycles an SADC conversion takes (~1 ms at the 84 MHz core clock).
+pub const SADC_CONVERSION_CYCLES: u64 = 84_000;
+pub const SADC_BASE: u32 = 0x1007_0000;
+
+/// Cycles per RTC second. The part counts a 32.768 kHz crystal, but the model
+/// drives it from the same guest clock as the rest of the SoC so a headless
+/// probe and a frontend agree on how fast the clock runs.
+pub const RTC_CYCLES_PER_SECOND: u64 = tcu::PCLK_HZ as u64;
+
+/// What the RTC reads before the host supplies a real time: 2018-04-21, the
+/// date the firmware's own factory image carries. A counter without a
+/// plausible date reads as "the backup battery went flat", and the firmware
+/// then stops to ask the user to set the clock instead of booting.
+pub const RTC_FACTORY_SECONDS: u32 = 0x5a99_773a;
+
+/// RTC register offsets.
+pub mod rtc {
+    /// RTCCR: control and status. Writing a flag back clears it.
+    pub const CONTROL: u32 = 0x00;
+    /// RTCSR: seconds counter.
+    pub const SECONDS: u32 = 0x04;
+    /// RTCSAR: alarm seconds.
+    pub const ALARM: u32 = 0x08;
+    /// RTCGR: prescaler regulator.
+    pub const REGULATOR: u32 = 0x0c;
+    /// HCR: hibernate control.
+    pub const HOLD: u32 = 0x20;
+    /// HWFCR: hibernate wake-up frequency.
+    pub const WAKE_FREQ: u32 = 0x24;
+    /// HRCR: hibernate wake-up counter.
+    pub const WAKE_COUNT: u32 = 0x28;
+    /// HWCR: hibernate wake-up control.
+    pub const WAKE_CONTROL: u32 = 0x2c;
+    /// HWRSR: hibernate wake-up status, write one to clear.
+    pub const WAKE_STATUS: u32 = 0x30;
+    /// HSPR: scratch register, kept across a hibernate cycle.
+    pub const SCRATCH: u32 = 0x34;
+
+    /// Oscillator ready. The first-stage loader polls it before it starts.
+    pub const CONTROL_WRDY: u32 = 0x80;
+    /// One second elapsed.
+    pub const CONTROL_1HZ: u32 = 0x40;
+    /// Interrupt on the one second flag.
+    pub const CONTROL_1HZIE: u32 = 0x20;
+    /// Alarm matched.
+    pub const CONTROL_AF: u32 = 0x10;
+    /// Interrupt on the alarm flag.
+    pub const CONTROL_AIE: u32 = 0x08;
+    /// Alarm enabled.
+    pub const CONTROL_AE: u32 = 0x04;
+    /// Counter running.
+    pub const CONTROL_RTCE: u32 = 0x01;
+    /// Flags the firmware clears by writing them back.
+    pub const CONTROL_W1C: u32 = CONTROL_1HZ | CONTROL_AF;
+    /// Control bits a write can change.
+    pub const CONTROL_WRITABLE: u32 = CONTROL_1HZIE | CONTROL_AIE | CONTROL_AE | CONTROL_RTCE;
+    /// HCR.PD: power the part down.
+    pub const HOLD_PD: u32 = 0x01;
+    /// What the scratch register reads after reset.
+    pub const SCRATCH_MAGIC: u32 = 0x8765_4321;
+}
+
+pub const EMC_BASE: u32 = 0x1301_0000;
+pub const DMAC_BASE: u32 = 0x1302_0000;
+pub const LCD_BASE: u32 = 0x1305_0000;
+pub const NAND_BASE: u32 = 0x1800_0000;
+
+/// TCU register offsets. The timer block is not laid out channel-first: the
+/// control/flag registers live at 0x10..0x3c and the eight channels start at
+/// 0x40 with a 0x10 stride.
+pub mod tcu {
+    /// TER: enabled channels (read-only mirror of TESR/TECR).
+    pub const TER: u32 = 0x10;
+    /// TESR: enable a channel.
+    pub const TESR: u32 = 0x14;
+    /// TECR: disable a channel.
+    pub const TECR: u32 = 0x18;
+    /// TSR: stopped channels.
+    pub const TSR: u32 = 0x1c;
+    /// TFR: pending full/half match flags (low byte full, high byte half).
+    pub const TFR: u32 = 0x20;
+    pub const TFSR: u32 = 0x24;
+    pub const TFCR: u32 = 0x28;
+    /// TSSR: stop a running channel without clearing its enable bit.
+    pub const TSSR: u32 = 0x2c;
+    /// TMR: interrupt mask (a set bit suppresses the flag).
+    pub const TMR: u32 = 0x30;
+    pub const TMSR: u32 = 0x34;
+    pub const TMCR: u32 = 0x38;
+    pub const TSCR: u32 = 0x3c;
+    /// Channel 0 counter alias used by the firmware's delay loops.
+    pub const TCNT0: u32 = 0x08;
+    pub const CHANNEL_BASE: u32 = 0x40;
+    pub const CHANNEL_STRIDE: u32 = 0x10;
+    /// TDFR: full compare value, also the counter period.
+    pub const TDFR: u32 = 0x00;
+    /// TDHR: half compare value.
+    pub const TDHR: u32 = 0x04;
+    /// TCNT: live counter.
+    pub const TCNT: u32 = 0x08;
+    /// TCSR: clock select and prescaler.
+    pub const TCSR: u32 = 0x0c;
+
+    /// TCSR clock select bits.
+    pub const TCSR_PCK_EN: u32 = 0x0001;
+    pub const TCSR_RTC_EN: u32 = 0x0002;
+    pub const TCSR_EXT_EN: u32 = 0x0004;
+    pub const TCSR_PRESCALE_SHIFT: u32 = 3;
+    pub const TCSR_PRESCALE_MASK: u32 = 0x7 << TCSR_PRESCALE_SHIFT;
+    /// Writable TCSR bits.
+    pub const TCSR_WRITE_MASK: u32 = 0x03bf;
+    /// Counter is 16 bits wide.
+    pub const COUNTER_MASK: u32 = 0xffff;
+
+    /// Source clock rates in Hz.
+    pub const PCLK_HZ: u32 = 84_000_000;
+    pub const EXTAL_HZ: u32 = 12_000_000;
+    pub const RTCCLK_HZ: u32 = 32_768;
+}
+
+/// One JZ4740 timer channel.
+///
+/// The counter free-runs modulo [`Timer::tdfr`]; each wrap raises the full
+/// match flag, and passing [`Timer::tdhr`] raises the half match flag.
+#[derive(Clone, Copy, Default)]
+pub struct Timer {
+    /// TDFR: full compare value and counter period.
+    pub tdfr: u32,
+    /// TDHR: half compare value.
+    pub tdhr: u32,
+    /// TCNT: live counter.
+    pub counter: u32,
+    /// TCSR: clock select and prescaler.
+    pub control: u32,
+    /// Sub-tick remainder, in source-clock cycles.
+    pub fraction: u64,
+}
+
+impl Timer {
+    /// Source clock in Hz selected by TCSR, before the prescaler.
+    fn source_hz(&self) -> u32 {
+        match self.control & (tcu::TCSR_PCK_EN | tcu::TCSR_RTC_EN | tcu::TCSR_EXT_EN) {
+            tcu::TCSR_PCK_EN => tcu::PCLK_HZ,
+            tcu::TCSR_RTC_EN => tcu::RTCCLK_HZ,
+            tcu::TCSR_EXT_EN => tcu::EXTAL_HZ,
+            _ => 0,
+        }
+    }
+
+    /// Effective tick rate after the prescaler, or zero when the channel is
+    /// not clocked at all.
+    fn tick_hz(&self) -> u32 {
+        let source = self.source_hz();
+        let divisor = match (self.control & tcu::TCSR_PRESCALE_MASK) >> tcu::TCSR_PRESCALE_SHIFT {
+            0 => 1,
+            1 => 4,
+            2 => 16,
+            3 => 64,
+            4 => 256,
+            5 => 1024,
+            _ => return 0,
+        };
+        if source == 0 {
+            0
+        } else {
+            source / divisor
+        }
+    }
+}
+
+/// The combined South/North bridge register state.
+pub struct Soc {
+    /// Latched interrupt lines pending for CP0 (bit index = INTC source).
+    pub irq: u32,
+    /// INTC interrupt mask.
+    pub intc_mask: u32,
+    /// CPM clock control.
+    cpccr: u32,
+    /// Clock gate register.
+    clkgr: u32,
+    /// TCU global state: enabled channels, stopped channels, pending match
+    /// flags (low byte full / high byte half) and the interrupt mask.
+    pub tcu_ter: u32,
+    pub tcu_tsr: u32,
+    pub tcu_tfr: u32,
+    pub tcu_tmr: u32,
+    pub timers: [Timer; 8],
+    /// GPIO sampled input levels. Port C bit 30 carries NAND ready/busy.
+    gpio_pin: [u32; 4],
+    /// One-shot NAND busy indication consumed by the next GPIO PIN read.
+    pub nand_busy: bool,
+    /// Diagnostics: last NAND page/column prepared by the controller.
+    /// Ring buffer of recent NAND (command, page, column) triples, kept small
+    /// so a long boot does not grow without bound.
+    pub nand_ops: Vec<(u8, u32, u32)>,
+    pub nand_last_page: u32,
+    pub nand_last_column: u32,
+    /// GPIO per-port registers. Offsets are the JZ4740 ones, so a write to
+    /// `PES`/`PEC` lands on the pin-enable register and not on a data port.
+    gpio_dat: [u32; 4],
+    gpio_pe: [u32; 4],
+    gpio_fun: [u32; 4],
+    gpio_sel: [u32; 4],
+    gpio_dir: [u32; 4],
+    gpio_trg: [u32; 4],
+    /// Port interrupt enable. A set bit enables its pin, matching the
+    /// all-ones reset value the controller comes up with.
+    gpio_im: [u32; 4],
+    /// Port interrupt latch. Any level change on an input pin sets its bit,
+    /// and a write of one through `FLG` clears it again.
+    gpio_flg: [u32; 4],
+    /// EMC/NAND controller registers.
+    emc_regs: [u32; 128],
+    /// RTC control and flags. Bit 7 reports the oscillator as ready, which the
+    /// loader polls before it copies the NAND stage into SDRAM.
+    rtc_control: u32,
+    /// RTC seconds counter.
+    pub rtc_seconds: u32,
+    /// Alarm seconds.
+    rtc_alarm: u32,
+    /// Prescaler regulator and the hibernate block.
+    rtc_regulator: u32,
+    rtc_hold: u32,
+    rtc_wake_freq: u32,
+    rtc_wake_count: u32,
+    rtc_wake_control: u32,
+    rtc_wake_status: u32,
+    rtc_scratch: u32,
+    /// Cycles counted into the next second.
+    rtc_fraction: u64,
+    /// UART receive/transmit holding and line status.
+    uart_rx: u8,
+    uart_lsr: u8,
+    /// Bytes the firmware wrote to the UART, for diagnostics.
+    pub uart_log: Vec<u8>,
+    /// Board panel block: three control registers plus a status register.
+    panel_regs: [u32; 64],
+    panel_ready: bool,
+    panel_frame_done: bool,
+    /// Cycles remaining until the panel reports the next finished frame.
+    panel_frame_countdown: u64,
+    /// Emulated cycle count, used for time-based peripherals.
+    cycles: u64,
+    /// SADC (battery/touch) registers and pending conversion.
+    sadc_enable: u32,
+    sadc_config: u32,
+    sadc_control: u32,
+    sadc_status: u32,
+    sadc_battery: u32,
+    sadc_same: u32,
+    sadc_wait: u32,
+    /// Channel bits still waiting for a conversion to finish.
+    sadc_pending: u32,
+    sadc_countdown: u64,
+    /// Touch sample pushed to the firmware as (x, y) raw codes.
+    sadc_touch: [u32; 2],
+    sadc_touch_head: usize,
+    sadc_touch_count: usize,
+    /// Whether the panel currently reports a finger down.
+    pub touch_down: bool,
+    /// Multimedia card controller.
+    pub msc: Msc,
+    /// DMA controller.
+    pub dmac: Dmac,
+    /// LCD controller.
+    pub lcd: Lcd,
+    /// Transfers the DMA engine has queued for the machine to carry out.
+    pub dma_jobs: VecDeque<DmaJob>,
+}
+
+impl Default for Soc {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Soc {
+    pub fn new() -> Self {
+        Self {
+            irq: 0,
+            // Hardware reset mask is all-ones (all IRQs masked); firmware
+            // clears bits to enable sources.
+            intc_mask: 0xffff_ffff,
+            cpccr: 0x0000_1007,
+            clkgr: 0xffff_ffff,
+            tcu_ter: 0,
+            tcu_tsr: 0,
+            tcu_tfr: 0,
+            tcu_tmr: 0,
+            timers: [Timer::default(); 8],
+            // Every front-panel key is an active-low input with a pull-up, so
+            // its pin idles high: PB27..PB30 (`右`, `下`, `左`, `确定`), PC27
+            // (`退出`), PD21 (`上`) and PD29 (power). PD23 idles low and is not
+            // a key: the firmware samples it while it boots and takes a
+            // different path when it reads high.
+            gpio_pin: [0, 0x7800_0000, 0x4800_0000, 0x2020_0000],
+            nand_busy: false,
+            nand_ops: Vec::new(),
+            nand_last_page: 0,
+            nand_last_column: 0,
+            gpio_dat: [0; 4],
+            gpio_pe: [0xffff_ffff; 4],
+            gpio_fun: [0; 4],
+            gpio_sel: [0; 4],
+            gpio_dir: [0; 4],
+            gpio_trg: [0; 4],
+            gpio_im: [0xffff_ffff; 4],
+            gpio_flg: [0; 4],
+            emc_regs: [0; 128],
+            rtc_control: rtc::CONTROL_WRDY | rtc::CONTROL_RTCE,
+            rtc_seconds: RTC_FACTORY_SECONDS,
+            rtc_alarm: 0,
+            rtc_regulator: 0,
+            rtc_hold: 0,
+            rtc_wake_freq: 0,
+            rtc_wake_count: 0,
+            rtc_wake_control: 0,
+            rtc_wake_status: 0,
+            rtc_scratch: rtc::SCRATCH_MAGIC,
+            rtc_fraction: 0,
+            uart_rx: 0,
+            uart_lsr: 0x60, // THRE + TSRE
+            uart_log: Vec::new(),
+            panel_regs: [0; 64],
+            panel_ready: false,
+            panel_frame_done: false,
+            panel_frame_countdown: PANEL_FRAME_CYCLES,
+            cycles: 0,
+            sadc_enable: 0,
+            sadc_config: sadc::CONFIG_RESET,
+            sadc_control: 0,
+            sadc_status: 0,
+            sadc_battery: 0,
+            sadc_same: 0,
+            sadc_wait: 0,
+            sadc_pending: 0,
+            sadc_countdown: 0,
+            sadc_touch: [0; 2],
+            sadc_touch_head: 0,
+            sadc_touch_count: 0,
+            touch_down: false,
+            msc: Msc::new(),
+            dmac: Dmac::new(),
+            lcd: Lcd::new(),
+            dma_jobs: VecDeque::new(),
+        }
+    }
+
+    /// Raise or clear an interrupt source.
+    pub fn set_irq(&mut self, source: u32, level: bool) {
+        if level {
+            self.irq |= 1 << source;
+        } else {
+            self.irq &= !(1 << source);
+        }
+    }
+
+    /// Advance timers by `cycles` CPU clocks. Called each frame by the
+    /// machine; timer compare events raise TCU IRQs.
+    pub fn advance(&mut self, cycles: u64) {
+        self.cycles = self.cycles.wrapping_add(cycles);
+        if self.sadc_pending != 0 {
+            if self.sadc_countdown <= cycles {
+                self.sadc_countdown = 0;
+                if self.sadc_pending & sadc::ENABLE_PBAT != 0 {
+                    self.sadc_battery = sadc::BATTERY_RAW & 0x0fff;
+                    self.sadc_status |= sadc::STATE_DRDY;
+                }
+                self.sadc_pending = 0;
+                self.sadc_enable = 0;
+            } else {
+                self.sadc_countdown -= cycles;
+            }
+        }
+        if self.panel_frame_countdown <= cycles {
+            self.panel_frame_done = true;
+            self.panel_frame_countdown = PANEL_FRAME_CYCLES;
+        } else {
+            self.panel_frame_countdown -= cycles;
+        }
+        self.advance_tcu(cycles);
+        self.advance_rtc(cycles);
+        self.lcd.advance(cycles);
+        self.sync_lcd_irq();
+    }
+
+    /// Advance every clocked timer channel by `cycles` PCLK cycles.
+    ///
+    /// Each channel counts at `source / prescaler`; the counter is 16 bits and
+    /// wraps at `TDFR`. A wrap raises the channel's full-match flag, and
+    /// crossing `TDHR` raises the half-match flag. Pending flags are what the
+    /// TCU interrupt outputs report, gated by the TMR mask.
+    fn advance_tcu(&mut self, cycles: u64) {
+        let mut fired = 0u32;
+        for channel in 0..self.timers.len() {
+            let bit = 1u32 << channel;
+            if self.tcu_ter & bit == 0 || self.tcu_tsr & bit != 0 {
+                continue;
+            }
+            let tick_hz = self.timers[channel].tick_hz() as u64;
+            if tick_hz == 0 {
+                continue;
+            }
+            let timer = &mut self.timers[channel];
+            // Accumulate in source-clock cycles so a slow channel keeps its
+            // remainder across calls instead of drifting.
+            timer.fraction += cycles * tick_hz;
+            let ticks = timer.fraction / tcu::PCLK_HZ as u64;
+            if ticks == 0 {
+                continue;
+            }
+            timer.fraction -= ticks * tcu::PCLK_HZ as u64;
+
+            let full = timer.tdfr & tcu::COUNTER_MASK;
+            let half = timer.tdhr & tcu::COUNTER_MASK;
+            let start = timer.counter & tcu::COUNTER_MASK;
+            if full == 0 {
+                // No period programmed: the counter is free-running and
+                // never matches.
+                timer.counter = ((start as u64 + ticks) & tcu::COUNTER_MASK as u64) as u32;
+                continue;
+            }
+            let advance = start as u64 + ticks;
+            if advance / full as u64 > 0 {
+                fired |= bit;
+            }
+            if half != 0 && half <= full {
+                let to_half = ((half as u64 + full as u64) - start as u64) % full as u64;
+                if to_half != 0 && ticks >= to_half {
+                    fired |= bit << 16;
+                }
+            }
+            timer.counter = (advance % full as u64) as u32;
+        }
+        if fired != 0 {
+            // Only newly raised flags wake the CPU; a flag already pending
+            // stays asserted until firmware clears it through TFCR.
+            self.tcu_tfr |= fired;
+        }
+        self.sync_tcu_irq();
+    }
+
+    /// Push the pending TCU flags onto the three aggregated interrupt lines.
+    ///
+    /// TCU0 carries channel 0, TCU1 channel 1, TCU2 channels 2..7; the half
+    /// match flags ride the same lines.
+    fn sync_tcu_irq(&mut self) {
+        let active = self.tcu_tfr & !self.tcu_tmr;
+        for (output, source) in [(0u32, irq::TCU0), (1, irq::TCU1), (2, irq::TCU2)] {
+            let channels: u32 = match output {
+                0 => 0x0000_0001,
+                1 => 0x0000_0002,
+                _ => 0x0000_00fc,
+            };
+            let flags = channels | (channels << 16);
+            self.set_irq(source, active & flags != 0);
+        }
+    }
+
+    /// Ask every channel whether it has work, queueing one transfer per
+    /// channel. A channel stays busy until the machine finishes the job.
+    fn service_dma(&mut self) {
+        for channel in 0..super::dmac::CHANNELS {
+            if let Some(job) = self.dmac.poll(channel, &mut self.msc) {
+                self.dma_jobs.push_back(job);
+            }
+        }
+        self.sync_dma_irq();
+    }
+
+    /// Retire a job the machine has carried out.
+    pub fn finish_dma(&mut self, job: DmaJob) {
+        self.dmac.finish(job.channel);
+        if job.kind != super::dmac::DmaKind::Ram {
+            // The card controller expects the handshake whichever direction
+            // the block moved; a read leaves the data-ready bits asserted.
+            self.msc
+                .finish_dma(job.kind == super::dmac::DmaKind::MscRead);
+        }
+        self.sync_dma_irq();
+    }
+
+    fn sync_lcd_irq(&mut self) {
+        let level = self.lcd.irq_level();
+        self.set_irq(irq::LCD, level);
+    }
+
+    fn sync_dma_irq(&mut self) {
+        let level = self.dmac.irq_level();
+        self.set_irq(irq::DMA, level);
+    }
+
+    /// Aggregate the enabled INTC sources into a single IRQ2 line value.
+    /// Whether any unmasked interrupt source is pending.
+    ///
+    /// `ICMR` is an interrupt *mask*: a set bit disables its source, and the
+    /// register resets to all ones. Delivering on `irq & mask` would invert
+    /// the whole controller, so the un-mask is the complement.
+    pub fn intc_pending(&self) -> bool {
+        (self.irq & !self.intc_mask) != 0
+    }
+
+    fn intc_read(&self, offset: u32) -> u32 {
+        match offset {
+            0x00 => self.irq,                   // ICSR: raw pending
+            0x04 => self.intc_mask,             // ICMR
+            0x08 => 0,                          // ICMSR: write-only
+            0x0c => 0,                          // ICMCR: write-only
+            0x10 => self.irq & !self.intc_mask, // ICPR: unmasked pending
+            _ => 0,
+        }
+    }
+
+    fn intc_write(&mut self, offset: u32, value: u32) {
+        match offset {
+            0x04 => self.intc_mask = value,
+            0x08 => self.intc_mask |= value,
+            0x0c => self.intc_mask &= !value,
+            _ => {}
+        }
+    }
+}
+
+/// The SoC is split across several MMIO windows; the machine wraps it in a
+/// `Windowed` device that routes by physical base. See `machine.rs`.
+impl Soc {
+    pub fn read_at(&mut self, base: u32, offset: u32, size: u32) -> u32 {
+        match base {
+            CPM_BASE => match offset {
+                0x00 => self.cpccr,
+                0x20 => self.clkgr,
+                _ => 0,
+            },
+            INTC_BASE => self.intc_read(offset),
+            RTC_BASE => self.rtc_read(offset),
+            TCU_BASE => self.tcu_read(offset),
+            GPIO_BASE => self.gpio_read(offset),
+            UART_BASE => self.uart_read(offset),
+            PANEL_BASE => self.panel_read(offset),
+            SADC_BASE => self.sadc_read(offset),
+            MSC_BASE => self.msc.read(offset, size),
+            DMAC_BASE => self.dmac.read(offset, size),
+            LCD_BASE => self.lcd.read(offset, size),
+            EMC_BASE => self.emc_read(offset),
+            // Unmodelled peripherals read as zero rather than all-ones: a
+            // floating 0xffff_ffff makes firmware spin forever on status bits.
+            _ => 0,
+        }
+    }
+
+    pub fn write_at(&mut self, base: u32, offset: u32, size: u32, value: u32) {
+        match base {
+            CPM_BASE => match offset {
+                0x00 => self.cpccr = value,
+                0x20 => self.clkgr = value,
+                _ => {}
+            },
+            INTC_BASE => self.intc_write(offset, value),
+            RTC_BASE => self.rtc_write(offset, value),
+            TCU_BASE => self.tcu_write(offset, size, value),
+            GPIO_BASE => self.gpio_write(offset, size, value),
+            UART_BASE => self.uart_write(offset, size, value),
+            PANEL_BASE => self.panel_write(offset, value),
+            SADC_BASE => self.sadc_write(offset, value),
+            MSC_BASE => self.msc.write(offset, size, value),
+            DMAC_BASE => {
+                if self.dmac.write(offset, size, value) {
+                    self.service_dma();
+                }
+            }
+            LCD_BASE => {
+                self.lcd.write(offset, size, value);
+                self.sync_lcd_irq();
+            }
+            EMC_BASE => self.emc_write(offset, value),
+            _ => {}
+        }
+    }
+
+    fn rtc_read(&self, offset: u32) -> u32 {
+        match offset & !3 {
+            rtc::CONTROL => self.rtc_control | rtc::CONTROL_WRDY,
+            rtc::SECONDS => self.rtc_seconds,
+            rtc::ALARM => self.rtc_alarm,
+            rtc::REGULATOR => self.rtc_regulator,
+            rtc::HOLD => self.rtc_hold,
+            rtc::WAKE_FREQ => self.rtc_wake_freq,
+            rtc::WAKE_COUNT => self.rtc_wake_count,
+            rtc::WAKE_CONTROL => self.rtc_wake_control,
+            rtc::WAKE_STATUS => self.rtc_wake_status,
+            rtc::SCRATCH => self.rtc_scratch,
+            _ => 0,
+        }
+    }
+
+    fn rtc_write(&mut self, offset: u32, value: u32) {
+        match offset & !3 {
+            rtc::CONTROL => {
+                // The flag bits are write-one-to-clear; the enables keep their
+                // previous value unless the write names them.
+                let kept = self.rtc_control & !(value & rtc::CONTROL_W1C);
+                self.rtc_control =
+                    (kept & !rtc::CONTROL_WRITABLE) | (value & rtc::CONTROL_WRITABLE);
+            }
+            rtc::SECONDS => {
+                // Reloading the counter restarts the second, so the fraction
+                // starts over with it.
+                self.rtc_seconds = value;
+                self.rtc_fraction = 0;
+                self.rtc_control &= !rtc::CONTROL_1HZ;
+            }
+            rtc::ALARM => {
+                self.rtc_alarm = value;
+                self.rtc_control &= !rtc::CONTROL_AF;
+            }
+            rtc::REGULATOR => self.rtc_regulator = value & 0x83ff_ffff,
+            rtc::HOLD => self.rtc_hold = value & rtc::HOLD_PD,
+            rtc::WAKE_FREQ => self.rtc_wake_freq = value & 0x0000_ffe0,
+            rtc::WAKE_COUNT => self.rtc_wake_count = value & 0x0000_0fe0,
+            rtc::WAKE_CONTROL => self.rtc_wake_control = value & 0x0000_0001,
+            rtc::WAKE_STATUS => self.rtc_wake_status &= !(value & 0x33),
+            rtc::SCRATCH => self.rtc_scratch = value,
+            _ => {}
+        }
+        self.sync_rtc_irq();
+    }
+
+    /// Count the RTC's own clock and roll the seconds counter over.
+    fn advance_rtc(&mut self, cycles: u64) {
+        if self.rtc_control & rtc::CONTROL_RTCE == 0 {
+            return;
+        }
+        self.rtc_fraction += cycles;
+        if self.rtc_fraction < RTC_CYCLES_PER_SECOND {
+            return;
+        }
+        let seconds = self.rtc_fraction / RTC_CYCLES_PER_SECOND;
+        self.rtc_fraction -= seconds * RTC_CYCLES_PER_SECOND;
+        self.rtc_seconds = self.rtc_seconds.wrapping_add(seconds as u32);
+        self.rtc_control |= rtc::CONTROL_1HZ;
+        if self.rtc_control & rtc::CONTROL_AE != 0 && self.rtc_seconds == self.rtc_alarm {
+            self.rtc_control |= rtc::CONTROL_AF;
+        }
+        self.sync_rtc_irq();
+    }
+
+    /// Drive the RTC interrupt from its flags and their enables.
+    fn sync_rtc_irq(&mut self) {
+        let second =
+            self.rtc_control & rtc::CONTROL_1HZIE != 0 && self.rtc_control & rtc::CONTROL_1HZ != 0;
+        let alarm =
+            self.rtc_control & rtc::CONTROL_AIE != 0 && self.rtc_control & rtc::CONTROL_AF != 0;
+        self.set_irq(irq::RTC, second || alarm);
+    }
+
+    /// Set the wall clock the RTC reports at reset.
+    ///
+    /// A frontend passes the host time so the firmware does not conclude that
+    /// its backup battery went flat; a headless probe keeps the factory date
+    /// so runs stay reproducible.
+    pub fn set_rtc_seconds(&mut self, seconds: u32) {
+        self.rtc_seconds = seconds;
+        self.rtc_fraction = 0;
+    }
+
+    fn tcu_read(&self, offset: u32) -> u32 {
+        match offset {
+            tcu::TER => self.tcu_ter,
+            tcu::TSR => self.tcu_tsr,
+            tcu::TMR => self.tcu_tmr,
+            tcu::TFR => self.tcu_tfr,
+            // Channel 0's counter is mirrored at 0x08 for the firmware's
+            // short delay loops, which read it without the 0x40 base.
+            tcu::TCNT0 => self.timers[0].counter & tcu::COUNTER_MASK,
+            tcu::TESR
+            | tcu::TECR
+            | tcu::TFSR
+            | tcu::TFCR
+            | tcu::TSSR
+            | tcu::TMSR
+            | tcu::TMCR
+            | tcu::TSCR => 0,
+            0x04 | 0x0c => 1,
+            _ if offset >= tcu::CHANNEL_BASE => {
+                let relative = offset - tcu::CHANNEL_BASE;
+                let channel = (relative / tcu::CHANNEL_STRIDE) as usize;
+                let reg = relative % tcu::CHANNEL_STRIDE;
+                match self.timers.get(channel) {
+                    Some(timer) => match reg {
+                        tcu::TDFR => timer.tdfr & tcu::COUNTER_MASK,
+                        tcu::TDHR => timer.tdhr & tcu::COUNTER_MASK,
+                        tcu::TCNT => timer.counter & tcu::COUNTER_MASK,
+                        tcu::TCSR => timer.control & tcu::TCSR_WRITE_MASK,
+                        _ => 0,
+                    },
+                    None => 0,
+                }
+            }
+            _ => 0,
+        }
+    }
+
+    fn tcu_write(&mut self, offset: u32, _size: u32, value: u32) {
+        match offset {
+            tcu::TESR => self.tcu_ter |= value & 0xff,
+            tcu::TECR => self.tcu_ter &= !(value & 0xff),
+            tcu::TSSR => self.tcu_tsr |= value & 0xff,
+            tcu::TSCR => self.tcu_tsr &= !(value & 0xff),
+            tcu::TFSR => self.tcu_tfr |= value & 0x00ff_00ff,
+            tcu::TFCR => self.tcu_tfr &= !(value & 0x00ff_00ff),
+            tcu::TMSR => self.tcu_tmr |= value & 0x00ff_00ff,
+            tcu::TMCR => self.tcu_tmr &= !(value & 0x00ff_00ff),
+            _ if offset >= tcu::CHANNEL_BASE => {
+                let relative = offset - tcu::CHANNEL_BASE;
+                let channel = (relative / tcu::CHANNEL_STRIDE) as usize;
+                let reg = relative % tcu::CHANNEL_STRIDE;
+                if let Some(timer) = self.timers.get_mut(channel) {
+                    match reg {
+                        tcu::TDFR => timer.tdfr = value & tcu::COUNTER_MASK,
+                        tcu::TDHR => timer.tdhr = value & tcu::COUNTER_MASK,
+                        tcu::TCNT => timer.counter = value & tcu::COUNTER_MASK,
+                        tcu::TCSR => {
+                            // Keep the fractional remainder when the clock
+                            // source changes: it belongs to the old rate, so
+                            // drop it instead of carrying a stale phase.
+                            timer.fraction = 0;
+                            timer.control = value & tcu::TCSR_WRITE_MASK;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+        self.sync_tcu_irq();
+    }
+
+    fn gpio_read(&mut self, offset: u32) -> u32 {
+        let port = (offset >> 8) as usize;
+        let reg = offset & 0xff;
+        if port >= 4 {
+            return 0;
+        }
+        match reg {
+            gpio::PIN => {
+                let mut level = self.gpio_pin[port];
+                if port == 2 && self.nand_busy {
+                    level &= !(1 << 30);
+                    self.nand_busy = false;
+                }
+                level
+            }
+            gpio::DAT => self.gpio_dat[port],
+            gpio::PE => self.gpio_pe[port],
+            gpio::FUN => self.gpio_fun[port],
+            gpio::SEL => self.gpio_sel[port],
+            gpio::DIR => self.gpio_dir[port],
+            gpio::TRG => self.gpio_trg[port],
+            gpio::IM => self.gpio_im[port],
+            gpio::FLG => self.gpio_flg[port],
+            _ => 0,
+        }
+    }
+
+    fn gpio_write(&mut self, offset: u32, _size: u32, value: u32) {
+        let port = (offset >> 8) as usize;
+        let reg = offset & 0xff;
+        if port >= 4 {
+            return;
+        }
+        match reg {
+            gpio::DAT => self.gpio_dat[port] = value,
+            // Driving the output latch set is also how this firmware
+            // acknowledges port interrupts: the bits it writes drop out of the
+            // latch, and the port line follows.
+            gpio::DATS => {
+                self.gpio_dat[port] |= value;
+                self.gpio_flg[port] &= !value;
+            }
+            gpio::DATC => self.gpio_dat[port] &= !value,
+            gpio::PE => self.gpio_pe[port] = value,
+            gpio::PES => self.gpio_pe[port] |= value,
+            gpio::PEC => self.gpio_pe[port] &= !value,
+            gpio::FUN => self.gpio_fun[port] = value,
+            gpio::FUNS => self.gpio_fun[port] |= value,
+            gpio::FUNC => self.gpio_fun[port] &= !value,
+            gpio::SEL => self.gpio_sel[port] = value,
+            gpio::SELS => self.gpio_sel[port] |= value,
+            gpio::SELC => self.gpio_sel[port] &= !value,
+            gpio::DIR => self.gpio_dir[port] = value,
+            gpio::DIRS => self.gpio_dir[port] |= value,
+            gpio::DIRC => self.gpio_dir[port] &= !value,
+            gpio::TRG => self.gpio_trg[port] = value,
+            gpio::TRGS => self.gpio_trg[port] |= value,
+            gpio::TRGC => self.gpio_trg[port] &= !value,
+            gpio::IM => self.gpio_im[port] = value,
+            gpio::IMS => self.gpio_im[port] |= value,
+            gpio::IMC => self.gpio_im[port] &= !value,
+            // FLG is write-one-to-clear: the firmware acknowledges the pins it
+            // has handled and leaves the rest latched.
+            gpio::FLG => self.gpio_flg[port] &= !value,
+            _ => {}
+        }
+        self.sync_gpio_irq(port);
+    }
+
+    /// Raise or drop one port's interrupt line from its latched flags.
+    ///
+    /// The JZ4740 groups the four ports onto four INTC sources, so a key on
+    /// port B arrives as GPIO1 rather than as some shared keyboard interrupt.
+    /// `IM` is a mask that resets set, so the firmware has to clear a pin's bit
+    /// (`IMC`) before that pin can interrupt.
+    fn sync_gpio_irq(&mut self, port: usize) {
+        let source = match port {
+            0 => irq::GPIO0,
+            1 => irq::GPIO1,
+            2 => irq::GPIO2,
+            _ => irq::GPIO3,
+        };
+        let level = self.gpio_flg[port] & !self.gpio_im[port] != 0;
+        self.set_irq(source, level);
+    }
+
+    /// Latch a level change on one port and refresh its interrupt line.
+    fn latch_gpio(&mut self, port: usize, changed: u32) {
+        if changed == 0 || port >= 4 {
+            return;
+        }
+        self.gpio_flg[port] |= changed;
+        self.sync_gpio_irq(port);
+    }
+
+    /// True while any port holds a latched interrupt the CPU has not taken.
+    pub fn gpio_pending(&self) -> bool {
+        (0..4).any(|port| self.gpio_flg[port] & !self.gpio_im[port] != 0)
+    }
+
+    /// Read-only snapshot of the four ports as `(pin, dat, pe, im, flag)`.
+    ///
+    /// Sampling `pin` through [`Soc::read_at`] has side effects on port C, so
+    /// diagnostics use this instead.
+    pub fn gpio_snapshot(&self) -> [(u32, u32, u32, u32, u32); 4] {
+        let mut ports = [(0, 0, 0, 0, 0); 4];
+        for port in 0..4 {
+            ports[port] = (
+                self.gpio_pin[port],
+                self.gpio_dat[port],
+                self.gpio_pe[port],
+                self.gpio_im[port],
+                self.gpio_flg[port],
+            );
+        }
+        ports
+    }
+
+    /// Drop every latched port flag once the CPU has taken the interrupt.
+    ///
+    /// The firmware acknowledges by sampling the port and by writing `DATS`,
+    /// never by writing `FLG`, so a latch held by an unacknowledged pin would
+    /// otherwise re-assert the level line forever and wedge the handler. The
+    /// key stays readable through `PIN` for as long as it is held.
+    pub fn acknowledge_gpio(&mut self) {
+        for port in 0..4 {
+            self.gpio_flg[port] = 0;
+            self.sync_gpio_irq(port);
+        }
+    }
+
+    fn uart_read(&mut self, offset: u32) -> u32 {
+        match offset {
+            0x00 => self.uart_rx as u32,
+            0x14 => self.uart_lsr as u32,
+            _ => 0,
+        }
+    }
+
+    fn uart_write(&mut self, offset: u32, _size: u32, value: u32) {
+        if offset == 0 {
+            let byte = value as u8;
+            self.uart_log.push(byte);
+            self.uart_rx = byte;
+        }
+    }
+
+    /// The panel block: control writes latch a "ready" status, and the status
+    /// register also reports frame completion the host would generate.
+    fn panel_read(&self, offset: u32) -> u32 {
+        if offset & !3 == 0x0c {
+            let mut status = 0;
+            if self.panel_ready {
+                status |= PANEL_READY;
+            }
+            if self.panel_frame_done {
+                status |= PANEL_FRAME_DONE;
+            }
+            return status;
+        }
+        let index = (offset / 4) as usize;
+        self.panel_regs.get(index).copied().unwrap_or(0)
+    }
+
+    fn panel_write(&mut self, offset: u32, value: u32) {
+        if offset & !3 == 0x0c {
+            if value & PANEL_FRAME_DONE != 0 {
+                self.panel_frame_done = false;
+            }
+            return;
+        }
+        let index = (offset / 4) as usize;
+        if let Some(reg) = self.panel_regs.get_mut(index) {
+            *reg = value;
+        }
+        // Any control write means the panel accepted the previous command.
+        if offset < 0x0c {
+            self.panel_ready = true;
+        }
+    }
+
+    /// SADC: a battery channel the firmware polls for pack voltage and a
+    /// two-sample touch FIFO. Conversions complete after a short delay, like
+    /// the real 1 ms ADC cycle.
+    fn sadc_read(&mut self, offset: u32) -> u32 {
+        match offset {
+            sadc::ENABLE => self.sadc_enable,
+            sadc::CONFIG => self.sadc_config,
+            sadc::CONTROL => self.sadc_control,
+            sadc::STATE => {
+                let mut status = self.sadc_status;
+                if self.touch_down {
+                    status |= sadc::STATE_PEND;
+                }
+                status
+            }
+            sadc::SAME => self.sadc_same,
+            sadc::WAIT => self.sadc_wait,
+            sadc::TOUCH => self.sadc_touch_pop(),
+            sadc::BATTERY => self.sadc_battery,
+            _ => 0,
+        }
+    }
+
+    fn sadc_write(&mut self, offset: u32, value: u32) {
+        match offset {
+            sadc::ENABLE => {
+                self.sadc_enable = value & 0x07;
+                self.sadc_pending |= self.sadc_enable;
+                if self.sadc_pending != 0 && self.sadc_countdown == 0 {
+                    self.sadc_countdown = SADC_CONVERSION_CYCLES;
+                }
+            }
+            sadc::CONFIG => self.sadc_config = value,
+            sadc::CONTROL => self.sadc_control = value & 0x1f,
+            sadc::STATE => self.sadc_status &= !(value & 0x1f),
+            sadc::SAME => self.sadc_same = value,
+            sadc::WAIT => self.sadc_wait = value,
+            sadc::TOUCH => {
+                self.sadc_touch_count = 0;
+                self.sadc_touch_head = 0;
+            }
+            sadc::BATTERY => self.sadc_battery = 0,
+            _ => {}
+        }
+    }
+
+    fn sadc_touch_pop(&mut self) -> u32 {
+        if self.sadc_touch_count == 0 {
+            return 0;
+        }
+        let value = self.sadc_touch[self.sadc_touch_head % 2];
+        self.sadc_touch_head += 1;
+        self.sadc_touch_count -= 1;
+        value
+    }
+
+    /// Drive a front-panel key line. Keys are active low, so `down` clears the
+    /// pin and releasing it restores the pull-up level. Either direction
+    /// latches the port's flag, which is what raises the port interrupt the
+    /// firmware waits on.
+    pub fn set_key(&mut self, key: Key, down: bool) {
+        let (port, mask) = key.wiring();
+        if port >= self.gpio_pin.len() {
+            return;
+        }
+        let before = self.gpio_pin[port];
+        if down {
+            self.gpio_pin[port] &= !mask;
+        } else {
+            self.gpio_pin[port] |= mask;
+        }
+        let changed = before ^ self.gpio_pin[port];
+        self.latch_gpio(port, changed);
+    }
+
+    /// Drive the active-low PB18 USB/charger detect input.
+    ///
+    /// A connected charger pulls the pin low; the firmware reads it to decide
+    /// between its charging idle state and a normal boot, and the level change
+    /// also latches the port so a plugged cable wakes the idle loop.
+    pub fn set_usb_power(&mut self, connected: bool) {
+        const USB_POWER_MASK: u32 = 0x0004_0000;
+        let before = self.gpio_pin[1];
+        if connected {
+            self.gpio_pin[1] &= !USB_POWER_MASK;
+        } else {
+            self.gpio_pin[1] |= USB_POWER_MASK;
+        }
+        let changed = before ^ self.gpio_pin[1];
+        self.latch_gpio(1, changed);
+    }
+
+    /// Report a pen position (raw SADC codes) or a pen-up event.
+    pub fn set_touch(&mut self, x: u32, y: u32, down: bool) {
+        self.touch_down = down;
+        if down {
+            self.sadc_touch = [x & 0x0fff, y & 0x0fff];
+            self.sadc_touch_head = 0;
+            self.sadc_touch_count = 2;
+            self.sadc_status |= sadc::STATE_PEND | sadc::STATE_PENU;
+            self.set_irq(irq::SADC, true);
+        } else {
+            self.sadc_touch_count = 0;
+            self.sadc_status &= !(sadc::STATE_PEND | sadc::STATE_PENU);
+        }
+    }
+
+    fn emc_read(&self, offset: u32) -> u32 {
+        let index = (offset / 4) as usize;
+        self.emc_regs.get(index).copied().unwrap_or(0)
+    }
+
+    fn emc_write(&mut self, offset: u32, value: u32) {
+        let index = (offset / 4) as usize;
+        if index >= self.emc_regs.len() {
+            return;
+        }
+        self.emc_regs[index] = value;
+        // NFCR.START: the NAND transfer completes immediately in the model,
+        // so raise NFINTS.DONE which the loader polls at +0x114.
+        if offset == 0x100 && value & 0x10 != 0 {
+            self.emc_regs[0x114 / 4] |= 0x08 | 0x04;
+        }
+        if offset == 0x114 {
+            self.emc_regs[index] = value & !0x3f; // interrupt flags are W1C
+        }
+    }
+}
+
+/// A shared handle so both the bus windows and the machine can reach the
+/// same peripheral state (the machine needs the interrupt lines and timers).
+pub type SocHandle = Rc<RefCell<Soc>>;
+
+/// One MMIO window onto the shared SoC state.
+pub struct SocWindow {
+    pub base: u32,
+    pub soc: SocHandle,
+}
+
+impl SocWindow {
+    pub fn new(base: u32, soc: SocHandle) -> Self {
+        Self { base, soc }
+    }
+}
+
+impl Device for SocWindow {
+    fn read(&mut self, offset: u32, size: u32) -> u32 {
+        self.soc.borrow_mut().read_at(self.base, offset, size)
+    }
+
+    fn write(&mut self, offset: u32, size: u32, value: u32) {
+        self.soc
+            .borrow_mut()
+            .write_at(self.base, offset, size, value)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Program channel 0 to tick at PCLK/64 and period 100, then run it.
+    fn timer_period_100() -> Soc {
+        let mut soc = Soc::new();
+        // TCSR: PCLK source (bit 0), prescaler 64 (field 3).
+        soc.write_at(TCU_BASE, tcu::CHANNEL_BASE + tcu::TCSR, 4, 0x19);
+        soc.write_at(TCU_BASE, tcu::CHANNEL_BASE + tcu::TDFR, 4, 100);
+        soc.write_at(TCU_BASE, tcu::TESR, 4, 0x01);
+        soc
+    }
+
+    #[test]
+    fn tcu_registers_use_the_channel_first_layout() {
+        let mut soc = Soc::new();
+        // A write to the globals must not land in a channel register.
+        soc.write_at(TCU_BASE, tcu::TESR, 4, 0x01);
+        assert_eq!(
+            soc.read_at(TCU_BASE, tcu::CHANNEL_BASE + tcu::TCSR, 4),
+            0,
+            "TESR must not alias channel 0 TCSR"
+        );
+        assert_eq!(soc.read_at(TCU_BASE, tcu::TER, 4), 0x01);
+
+        // Channel 5 TCSR is 0x40 + 5 * 0x10 + 0x0c.
+        soc.write_at(TCU_BASE, 0x9c, 4, 0x19);
+        assert_eq!(soc.read_at(TCU_BASE, 0x9c, 4), 0x19);
+    }
+
+    #[test]
+    fn tcu_count_rate_follows_the_prescaler() {
+        let mut soc = timer_period_100();
+        // 64 PCLK cycles == one timer tick at prescaler 64.
+        soc.advance(64);
+        assert_eq!(soc.timers[0].counter, 1);
+        // 64 * 99 more ticks wrap the counter exactly once.
+        soc.advance(64 * 99);
+        assert_eq!(soc.timers[0].counter, 0);
+        assert_eq!(soc.tcu_tfr & 0x01, 0x01, "wrap raises the full match flag");
+    }
+
+    /// TCU0 raises its INTC line, and the line only reaches the CPU once the
+    /// mask register lets it through.
+    #[test]
+    fn tcu_reports_the_full_match_on_tcu0_only() {
+        let mut soc = timer_period_100();
+        soc.advance(64 * 100);
+        assert_eq!(soc.irq & (1 << irq::TCU0), 1 << irq::TCU0);
+        assert_eq!(soc.irq & (1 << irq::TCU1), 0);
+        assert!(
+            !soc.intc_pending(),
+            "ICMR resets to all ones, so nothing is delivered yet"
+        );
+
+        soc.write_at(INTC_BASE, 0x0c, 4, 1 << irq::TCU0);
+        assert!(soc.intc_pending(), "clearing the mask bit enables the line");
+        assert_eq!(
+            soc.read_at(INTC_BASE, 0x10, 4),
+            1 << irq::TCU0,
+            "ICPR reports the unmasked pending sources"
+        );
+    }
+
+    /// `ICMR` is a mask, not an enable: a set bit hides its source, and it
+    /// resets that way so a cold controller delivers nothing.
+    #[test]
+    fn intc_mask_bits_hide_their_source() {
+        let mut soc = Soc::new();
+        assert_eq!(soc.intc_mask, 0xffff_ffff);
+        soc.set_irq(irq::LCD, true);
+        assert!(!soc.intc_pending());
+
+        soc.write_at(INTC_BASE, 0x0c, 4, 1 << irq::LCD);
+        assert!(soc.intc_pending());
+
+        soc.write_at(INTC_BASE, 0x08, 4, 1 << irq::LCD);
+        assert!(!soc.intc_pending(), "masking again drops the line");
+    }
+
+    /// Every key has to idle released, or pressing it changes nothing on its
+    /// pin and the port never latches: a key whose pin starts low is a dead
+    /// key, not a stuck one.
+    #[test]
+    fn every_key_idles_released_and_round_trips_its_code() {
+        let soc = Soc::new();
+        let ports = soc.gpio_snapshot();
+        for key in [
+            Key::Power,
+            Key::Ok,
+            Key::Cancel,
+            Key::Left,
+            Key::Down,
+            Key::Right,
+            Key::Up,
+        ] {
+            let (port, mask) = key.wiring();
+            assert_eq!(
+                ports[port].0 & mask,
+                mask,
+                "{key:?} must idle high so that a press pulls its pin down"
+            );
+            assert_eq!(
+                Key::from_code(key.code()),
+                Some(key),
+                "{key:?} must round-trip through the code a shell hands back"
+            );
+        }
+        assert_eq!(
+            Key::from_code(7),
+            None,
+            "codes past the key table are not keys"
+        );
+    }
+
+    /// A key press latches the port and lights the port's own INTC source, so
+    /// the firmware wakes on `GPIO1` rather than on a shared keyboard line.
+    #[test]
+    fn a_key_press_latches_its_port_and_raises_gpio1() {
+        let mut soc = Soc::new();
+        assert!(!soc.gpio_pending());
+        soc.write_at(GPIO_BASE, 0x100 + gpio::IMC, 4, 1 << 30);
+
+        soc.set_key(Key::Ok, true);
+        assert!(soc.gpio_pending(), "the press must latch port B");
+        assert_eq!(soc.irq & (1 << irq::GPIO1), 1 << irq::GPIO1);
+        assert_eq!(soc.irq & (1 << irq::GPIO0), 0, "port A stays quiet");
+
+        // The pin itself stays readable while the key is held.
+        assert_eq!(
+            soc.read_at(GPIO_BASE, 0x100, 4) & (1 << 30),
+            0,
+            "B30 must read low while `确定` is down"
+        );
+
+        soc.set_key(Key::Ok, false);
+        assert!(soc.gpio_pending(), "the release latches as well");
+        soc.acknowledge_gpio();
+        assert!(!soc.gpio_pending());
+        assert_eq!(soc.irq & (1 << irq::GPIO1), 0);
+        assert_eq!(
+            soc.read_at(GPIO_BASE, 0x100, 4) & (1 << 30),
+            1 << 30,
+            "the release pulls the pin back up"
+        );
+    }
+
+    /// Writing `DATS` drives the output latch and acknowledges the same pin,
+    /// which is how this firmware clears a port interrupt.
+    #[test]
+    fn writing_dats_acknowledges_the_ported_pin() {
+        let mut soc = Soc::new();
+        soc.write_at(GPIO_BASE, 0x100 + gpio::IMC, 4, 1 << 30);
+        soc.set_key(Key::Ok, true);
+        assert!(soc.gpio_pending());
+
+        // B27 is not the pressed pin, so acknowledging it leaves the latch.
+        soc.write_at(GPIO_BASE, 0x114, 4, 1 << 27);
+        assert!(soc.gpio_pending(), "an unrelated pin cannot ack the press");
+
+        soc.write_at(GPIO_BASE, 0x114, 4, 1 << 30);
+        assert!(!soc.gpio_pending());
+        assert_eq!(
+            soc.read_at(GPIO_BASE, 0x110, 4) & (1 << 30),
+            1 << 30,
+            "the write also drives the output latch"
+        );
+    }
+
+    /// The port register file must answer at the JZ4740 offsets: `DAT` is
+    /// 0x10, not 0x04, or firmware writes land on the wrong register.
+    #[test]
+    fn port_registers_answer_at_the_jz4740_offsets() {
+        let mut soc = Soc::new();
+        soc.write_at(GPIO_BASE, 0x100 + gpio::DATS, 4, 0x0000_0001);
+        assert_eq!(soc.read_at(GPIO_BASE, 0x100 + gpio::DAT, 4), 1);
+        soc.write_at(GPIO_BASE, 0x100 + gpio::DATC, 4, 0x0000_0001);
+        assert_eq!(soc.read_at(GPIO_BASE, 0x100 + gpio::DAT, 4), 0);
+
+        // A fresh port masks every pin, so the press alone must not reach the
+        // INTC: the firmware clears the bit through `IMC` first.
+        soc.set_key(Key::Ok, true);
+        assert_eq!(
+            soc.irq & (1 << irq::GPIO1),
+            0,
+            "a masked pin cannot raise the port line"
+        );
+        soc.write_at(GPIO_BASE, 0x100 + gpio::IMC, 4, 1 << 30);
+        assert_eq!(soc.irq & (1 << irq::GPIO1), 1 << irq::GPIO1);
+        soc.write_at(GPIO_BASE, 0x100 + gpio::IMS, 4, 1 << 30);
+        assert_eq!(soc.irq & (1 << irq::GPIO1), 0, "IMS masks it again");
+    }
+
+    #[test]
+    fn tcu_mask_and_flag_clear_drop_the_line() {
+        let mut soc = timer_period_100();
+        soc.advance(64 * 100);
+        assert_eq!(soc.irq & (1 << irq::TCU0), 1 << irq::TCU0);
+
+        soc.write_at(TCU_BASE, tcu::TMSR, 4, 0x01);
+        assert_eq!(soc.irq & (1 << irq::TCU0), 0, "TMR masks the flag");
+
+        soc.write_at(TCU_BASE, tcu::TMCR, 4, 0x01);
+        assert_eq!(soc.irq & (1 << irq::TCU0), 1 << irq::TCU0);
+
+        soc.write_at(TCU_BASE, tcu::TFCR, 4, 0x01);
+        assert!(!soc.intc_pending(), "clearing the flag drops the line");
+    }
+
+    #[test]
+    fn tcu_half_match_raises_the_upper_flag() {
+        let mut soc = timer_period_100();
+        soc.write_at(TCU_BASE, tcu::CHANNEL_BASE + tcu::TDHR, 4, 50);
+        soc.advance(64 * 50);
+        assert_eq!(soc.tcu_tfr, 0x0001_0000, "only the half flag is up");
+        assert_eq!(soc.irq & (1 << irq::TCU0), 1 << irq::TCU0);
+    }
+
+    #[test]
+    fn tcu_stopped_channel_does_not_count() {
+        let mut soc = timer_period_100();
+        soc.write_at(TCU_BASE, tcu::TSSR, 4, 0x01);
+        soc.advance(64 * 100);
+        assert_eq!(soc.timers[0].counter, 0);
+        assert_eq!(soc.tcu_tfr, 0);
+    }
+
+    #[test]
+    fn tcu_channel_zero_counter_alias_reads_through() {
+        let mut soc = timer_period_100();
+        soc.advance(64 * 7);
+        assert_eq!(soc.read_at(TCU_BASE, tcu::TCNT0, 4), 7);
+        assert_eq!(
+            soc.read_at(TCU_BASE, tcu::CHANNEL_BASE + tcu::TCNT, 4),
+            7,
+            "alias and channel register must agree"
+        );
+    }
+}
