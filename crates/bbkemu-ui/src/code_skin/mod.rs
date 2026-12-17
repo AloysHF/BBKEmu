@@ -7,7 +7,6 @@
 
 use bbkemu_core::input::BbkKey;
 use bbkemu_core::model::BbkModel;
-use image::{imageops::FilterType, ImageBuffer, Rgb};
 
 use super::{KeyRegion, Rect};
 
@@ -496,6 +495,11 @@ impl Canvas {
     /// Crop the canvas to `crop` (source-space `x, y, width, height`) and scale
     /// the result to `width`x`height`. Cropping drops the empty backdrop of the
     /// reference photograph so the shell can fill the whole window.
+    ///
+    /// The resampling is a self-contained Lanczos-3 pass in `f64` with its own
+    /// sine series, so the shell pixels are identical on every platform: a
+    /// platform `sinf` (MSVC CRT, glibc, ...) can differ in the last bit, which
+    /// is enough to flip a rounded pixel and change the shell fingerprint.
     pub(super) fn resize(
         self,
         crop: (usize, usize, usize, usize),
@@ -512,19 +516,109 @@ impl Canvas {
                 raw.push((color & 0xFF) as u8);
             }
         }
-        let source: ImageBuffer<Rgb<u8>, Vec<u8>> =
-            ImageBuffer::from_raw(crop_width as u32, crop_height as u32, raw)
-                .expect("cropped skin buffer dimensions must match");
-        let resized =
-            image::imageops::resize(&source, width as u32, height as u32, FilterType::Lanczos3);
+        let resized = lanczos3_resize(&raw, crop_width, crop_height, width, height);
         resized
-            .pixels()
-            .map(|pixel| {
-                let [r, g, b] = pixel.0;
-                ((r as u32) << 16) | ((g as u32) << 8) | b as u32
-            })
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|pixel| ((pixel[0] as u32) << 16) | ((pixel[1] as u32) << 8) | pixel[2] as u32)
             .collect()
     }
+}
+
+/// Sine of `x` using a Taylor series after reduction to `[-pi, pi]`.
+///
+/// The Lanczos kernel only evaluates `sin` on arguments up to about `3*pi`, so
+/// eleven odd terms keep the absolute error below `2e-13` — far inside the
+/// rounding margin of an 8-bit channel — while avoiding the platform libm.
+fn sin_series(mut x: f64) -> f64 {
+    let turn = std::f64::consts::TAU;
+    x -= (x / turn).round() * turn;
+    let x2 = x * x;
+    let mut term = x;
+    let mut sum = x;
+    let mut n = 1.0f64;
+    while n < 12.0 {
+        term *= -x2 / ((2.0 * n) * (2.0 * n + 1.0));
+        sum += term;
+        n += 1.0;
+    }
+    sum
+}
+
+fn sinc(x: f64) -> f64 {
+    let a = x * std::f64::consts::PI;
+    if x == 0.0 {
+        1.0
+    } else {
+        sin_series(a) / a
+    }
+}
+
+fn lanczos3_kernel(x: f64) -> f64 {
+    if x.abs() < 3.0 {
+        sinc(x) * sinc(x / 3.0)
+    } else {
+        0.0
+    }
+}
+
+/// The Lanczos-3 taps for output index `out` along an axis of `out_len`
+/// samples resampled from `in_len` samples: `(input index, normalised weight)`.
+fn lanczos3_taps(in_len: usize, out_len: usize, out: usize) -> Vec<(usize, f64)> {
+    let ratio = in_len as f64 / out_len as f64;
+    let sratio = if ratio < 1.0 { 1.0 } else { ratio };
+    let support = 3.0 * sratio;
+    let center = (out as f64 + 0.5) * ratio;
+    let left = ((center - support).floor() as i64).clamp(0, in_len as i64 - 1) as usize;
+    let right = ((center + support).ceil() as i64).clamp(left as i64 + 1, in_len as i64) as usize;
+    let center = center - 0.5;
+    let mut taps: Vec<(usize, f64)> = (left..right)
+        .map(|i| (i, lanczos3_kernel((i as f64 - center) / sratio)))
+        .collect();
+    let sum: f64 = taps.iter().map(|&(_, w)| w).sum();
+    for (_, w) in &mut taps {
+        *w /= sum;
+    }
+    taps
+}
+
+/// Resample an RGB8 buffer with Lanczos-3, vertically first into an `f64`
+/// intermediate and then horizontally, rounding each channel to nearest.
+fn lanczos3_resize(
+    source: &[u8],
+    source_width: usize,
+    source_height: usize,
+    width: usize,
+    height: usize,
+) -> Vec<u8> {
+    let mut vertical = vec![0.0f64; source_width * height * 3];
+    for out_y in 0..height {
+        let taps = lanczos3_taps(source_height, height, out_y);
+        for x in 0..source_width {
+            for channel in 0..3 {
+                let mut value = 0.0;
+                for &(i, weight) in &taps {
+                    value += source[(i * source_width + x) * 3 + channel] as f64 * weight;
+                }
+                vertical[(out_y * source_width + x) * 3 + channel] = value;
+            }
+        }
+    }
+    let mut out = vec![0u8; width * height * 3];
+    for out_x in 0..width {
+        let taps = lanczos3_taps(source_width, width, out_x);
+        for y in 0..height {
+            for channel in 0..3 {
+                let mut value = 0.0;
+                for &(i, weight) in &taps {
+                    value += vertical[(y * source_width + i) * 3 + channel] * weight;
+                }
+                out[(y * width + out_x) * 3 + channel] = value.round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    out
 }
 
 /// The dilated triangle that defines a navigation key's outline: the tip and

@@ -484,7 +484,7 @@ mod tests {
         assert_eq!(skin.pixels.len(), 154 * 150);
         assert_eq!(
             fingerprint(&skin.pixels),
-            0x10c6_aef3_24a3_488d,
+            0x1233_b231_4276_5ca7,
             "the A4980 shell changed; re-check every measured coordinate"
         );
     }
@@ -499,7 +499,7 @@ mod tests {
         assert!(skin.panel().is_color());
         assert_eq!(
             fingerprint(&skin.pixels),
-            0xe0d7_f68f_bf56_99dc,
+            0xd21e_83cc_1590_ab8e,
             "the 9588 shell changed; re-check every measured coordinate"
         );
     }
