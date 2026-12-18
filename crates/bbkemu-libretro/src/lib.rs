@@ -246,7 +246,7 @@ unsafe impl Sync for RetroVariable {}
 static CORE_OPTION_VARIABLES: &[RetroVariable] = &[
     RetroVariable {
         key: c"bbkemu_model".as_ptr(),
-        value: c"BBK Model; 4980|4988|7980|9588".as_ptr(),
+        value: c"BBK Model; 4980|4988|7980|9588|9388".as_ptr(),
     },
     #[cfg(not(target_os = "emscripten"))]
     RetroVariable {
@@ -498,6 +498,16 @@ fn load_firmware_9588() -> Result<Vec<u8>, String> {
             .to_owned()
     })?;
     firmware::load_9588(&root)
+}
+
+/// Load the 9388 firmware: the raw NAND image from the system directory.
+fn load_firmware_9388() -> Result<Vec<u8>, String> {
+    let root = firmware_root().ok_or_else(|| {
+        "the frontend did not report a system directory\n\
+         Copy nand.bin into <system>/bbkemu/9388."
+            .to_owned()
+    })?;
+    firmware::load_9388(&root)
 }
 
 /// Model selected by the frontend, defaulting to the A4980.
@@ -868,7 +878,7 @@ pub unsafe extern "C" fn retro_get_system_av_info(info: *mut RetroSystemAvInfo) 
         let geometry = {
             let (width, height) = match EMULATOR.as_ref() {
                 Some(machine) if machine.is_7980() => (240, 120),
-                Some(machine) if machine.is_9588() => (240, 320),
+                Some(machine) if machine.is_jz47x0() => (240, 320),
                 _ => (159, 96),
             };
             RetroGameGeometry {
@@ -933,7 +943,8 @@ pub unsafe extern "C" fn retro_load_game(info: *const RetroGameInfo) -> bool {
         #[cfg(not(target_os = "emscripten"))]
         let bbk_model = selected_model();
         let is_7980 = bbk_model.id == model::MODEL_7980.id;
-        let is_9588 = bbk_model.id == model::MODEL_9588.id;
+        let is_jz47x0 =
+            bbk_model.id == model::MODEL_9588.id || bbk_model.id == model::MODEL_9388.id;
 
         let content_path = if info.is_null() || (*info).path.is_null() {
             None
@@ -944,10 +955,9 @@ pub unsafe extern "C" fn retro_load_game(info: *const RetroGameInfo) -> bool {
             }
         };
 
-        // The 7980 and the 9588 boot their own firmware and can be started
-        // without content; every A-series machine needs a game card to boot
-        // from.
-        if !is_7980 && !is_9588 && content_path.is_none() {
+        // The 7980 and the JZ47x0 boards boot their own firmware and can be
+        // started without content; every A-series machine needs a game card.
+        if !is_7980 && !is_jz47x0 && content_path.is_none() {
             return fail(MISSING_CONTENT_PATH);
         }
         let mut content = match content_path.as_deref() {
@@ -959,23 +969,35 @@ pub unsafe extern "C" fn retro_load_game(info: *const RetroGameInfo) -> bool {
         };
 
         // Rebuild the board when the frontend selected another model than the
-        // one already running. A 7980 or 9588 is rebuilt on every load because
-        // its content *is* its storage image.
+        // one already running. A 7980 or JZ47x0 board is rebuilt on every load
+        // because its content *is* its storage image.
         let needs_model = EMULATOR
             .as_ref()
             .is_none_or(|machine| machine.model().id != bbk_model.id);
-        if needs_model || is_7980 || is_9588 {
-            let machine = if is_9588 {
+        if needs_model || is_7980 || is_jz47x0 {
+            let machine = if is_jz47x0 {
                 // The NAND image is the whole system: a content file is the
                 // dump itself, otherwise it is read from the system directory.
                 let image = match content.take() {
                     Some(image) => image,
-                    None => match load_firmware_9588() {
-                        Ok(image) => image,
-                        Err(message) => return fail(&format!("BBKEmu: {message}")),
-                    },
+                    None => {
+                        let loaded = if bbk_model.id == model::MODEL_9388.id {
+                            load_firmware_9388()
+                        } else {
+                            load_firmware_9588()
+                        };
+                        match loaded {
+                            Ok(image) => image,
+                            Err(message) => return fail(&format!("BBKEmu: {message}")),
+                        }
+                    }
                 };
-                match Machine::new_9588(image) {
+                let booted = if bbk_model.id == model::MODEL_9388.id {
+                    Machine::new_9388(image)
+                } else {
+                    Machine::new_9588(image)
+                };
+                match booted {
                     Ok(machine) => machine,
                     Err(error) => return fail(&format!("BBKEmu: {error}")),
                 }
@@ -1119,13 +1141,16 @@ pub unsafe extern "C" fn retro_load_game(info: *const RetroGameInfo) -> bool {
             );
         }
 
-        if is_9588 {
+        if is_jz47x0 {
             // The joypad's directions, A and B land on the seven keys the
-            // 9588 panel carries; the rest of the A-series faces have no pin.
+            // JZ47x0 panel carries; the A-series faces have no such pin.
             apply_joypad_remapping_for_model(bbk_model);
             log_message(
                 RETRO_LOG_INFO,
-                "BBKEmu: 9588 firmware booted (content is the NAND image)",
+                &format!(
+                    "BBKEmu: {} firmware booted (content is the NAND image)",
+                    bbk_model.id
+                ),
             );
             return true;
         }
@@ -1710,6 +1735,14 @@ mod model_scan_tests {
         std::fs::create_dir_all(root.join("bbkemu").join("4988")).unwrap();
         let model = model_in_root(&root).unwrap().expect("model folder");
         assert_eq!(model.id, "4988");
+    }
+
+    #[test]
+    fn selects_a_9388_model_folder() {
+        let root = temp_root("9388");
+        std::fs::create_dir_all(root.join("bbkemu").join("9388")).unwrap();
+        let model = model_in_root(&root).unwrap().expect("model folder");
+        assert_eq!(model.id, "9388");
     }
 
     #[test]

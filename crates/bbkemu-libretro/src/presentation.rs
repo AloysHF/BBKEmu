@@ -283,6 +283,21 @@ mod tests {
         assert_eq!(rendered[1], 0x0000_00FF);
     }
 
+    /// The 9388 shares the JZ47x0 colour panel, and its shell is drawn in its
+    /// own source space (1060 wide at scale 1) rather than the 9588's.
+    #[test]
+    fn the_9388_shell_and_panel_are_reachable_from_a_model() {
+        use bbkemu_core::model::MODEL_9388;
+
+        let skin = DeviceSkin::code(&MODEL_9388, DEFAULT_DEVICE_SCALE).expect("skin must render");
+        assert_eq!(skin.model_id(), "9388");
+        assert!(skin.panel().is_color());
+        assert_eq!((skin.panel().width, skin.panel().height), (240, 320));
+
+        let geometry = panel_geometry(&MODEL_9388);
+        assert_eq!((geometry.width, geometry.height), (240, 320));
+    }
+
     #[test]
     fn geometry_max_holds_every_shell() {
         let geometry = fallback_geometry();
