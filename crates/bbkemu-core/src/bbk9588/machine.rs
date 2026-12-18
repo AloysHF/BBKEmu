@@ -15,7 +15,7 @@ use super::cpu::Cpu;
 use super::dmac::{self, DmaJob};
 use super::lcd;
 use super::nand::{Nand, NAND_PAGE, NAND_PAGES_PER_BLOCK};
-use super::soc::{self, Key, Soc, SocHandle, SocWindow};
+use super::soc::{self, Board, Key, Soc, SocHandle, SocWindow};
 use crate::lcd::Frame;
 
 /// Reset PC used by the 9588 boot ROM: the first instruction of the first-stage
@@ -51,8 +51,18 @@ pub struct Machine {
 }
 
 impl Machine {
-    /// Build a machine from a raw NAND image.
+    /// Build a 9588 machine from a raw NAND image.
     pub fn new(image: Vec<u8>) -> Result<Self, BootError> {
+        Self::new_for_board(image, Board::Model9588)
+    }
+
+    /// Build a 9388 machine from a raw NAND image. The two boards share this
+    /// core; only the boot-time GPIO strapping differs (see [`Board`]).
+    pub fn new_9388(image: Vec<u8>) -> Result<Self, BootError> {
+        Self::new_for_board(image, Board::Model9388)
+    }
+
+    fn new_for_board(image: Vec<u8>, board: Board) -> Result<Self, BootError> {
         let loader = boot::first_stage(&image)?;
         let mut bus = Bus::new();
         bus.load_phys(0, &loader);
@@ -65,7 +75,7 @@ impl Machine {
         bus.load_phys(0x12d8, &block_bytes.to_le_bytes());
         bus.load_phys(0x12dc, &1u32.to_le_bytes());
 
-        let soc: SocHandle = Rc::new(RefCell::new(Soc::new()));
+        let soc: SocHandle = Rc::new(RefCell::new(Soc::new_for(board)));
         for &(base, size) in SOC_WINDOWS {
             bus.map_device(base, size, Box::new(SocWindow::new(base, soc.clone())));
         }

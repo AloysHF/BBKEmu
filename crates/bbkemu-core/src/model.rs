@@ -77,6 +77,21 @@ pub const MODEL_9588: BbkModel = BbkModel {
     panel_shades: [0; 4],
 };
 
+/// BBK 外语通 9388. It shares the JZ47x0 NAND-booting board with the 9588
+/// (same CPU family, U-Boot chain and 240x320 direct-colour panel), so like
+/// the 9588 only the id, name and panel size are meaningful here. The board
+/// itself is selected through `Machine::new_9388`.
+pub const MODEL_9388: BbkModel = BbkModel {
+    id: "9388",
+    name: "9388",
+    lcd_width: 240,
+    lcd_height: 320,
+    bank_sys_d: 0,
+    entry_point: 0,
+    // A colour panel has no shade palette; the entries stay empty.
+    panel_shades: [0; 4],
+};
+
 /// Look up a model by its stable id. Names are matched byte-for-byte; the
 /// same lowercase ids name the model folders below the system directory.
 pub fn from_id(id: &str) -> Option<&'static BbkModel> {
@@ -85,6 +100,7 @@ pub fn from_id(id: &str) -> Option<&'static BbkModel> {
         "4988" => Some(&MODEL_4988),
         "7980" => Some(&MODEL_7980),
         "9588" => Some(&MODEL_9588),
+        "9388" => Some(&MODEL_9388),
         _ => None,
     }
 }

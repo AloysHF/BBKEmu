@@ -14,8 +14,10 @@
 //!     └── 7980/
 //!         ├── syscode.bin
 //!         └── nand.bin     (optional)
-//!     └── 9588/
-//!         └── nand.bin     (the whole system; `bbk9588_nand.bin` also works)
+//!     ├── 9588/
+//!     │   └── nand.bin     (the whole system; `bbk9588_nand.bin` also works)
+//!     └── 9388/
+//!         └── nand.bin     (the whole system; `bbk9388_nand.bin` also works)
 //! ```
 //!
 //! Every component is matched byte-for-byte. `std::fs::read` cannot be used
@@ -41,6 +43,11 @@ pub const NAND_9588: &str = "nand.bin";
 /// Name a raw 9588 dump is often saved under; accepted when `nand.bin` is not
 /// there.
 pub const NAND_9588_DUMP: &str = "bbk9588_nand.bin";
+/// 9388 NAND image file name.
+pub const NAND_9388: &str = "nand.bin";
+/// Name a raw 9388 dump is often saved under; accepted when `nand.bin` is not
+/// there.
+pub const NAND_9388_DUMP: &str = "bbk9388_nand.bin";
 
 /// Firmware bytes for one model.
 #[derive(Debug)]
@@ -182,6 +189,25 @@ pub fn load_9588(system_dir: &Path) -> Result<Vec<u8>, String> {
     std::fs::read(&path).map_err(|error| format!("cannot read {}: {error}", path.display()))
 }
 
+/// Load the 9388 firmware: a raw NAND dump, required, since the whole system
+/// lives on that chip. The 9388 shares the JZ47x0 board with the 9588.
+pub fn load_9388(system_dir: &Path) -> Result<Vec<u8>, String> {
+    let model = &crate::model::MODEL_9388;
+    let dir = firmware_dir(system_dir, model).ok_or_else(|| {
+        format!(
+            "firmware directory not found: {}/bbkemu/{}\n\
+             Copy {NAND_9388} into that directory.",
+            system_dir.display(),
+            model.id
+        )
+    })?;
+    let path = exact_child(&dir, NAND_9388)
+        .or_else(|| exact_child(&dir, NAND_9388_DUMP))
+        .filter(|path| path.is_file())
+        .ok_or_else(|| format!("missing firmware: {NAND_9388} in {}", dir.display()))?;
+    std::fs::read(&path).map_err(|error| format!("cannot read {}: {error}", path.display()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -290,6 +316,26 @@ mod tests {
 
         std::fs::write(dir.join("nand.bin"), b"short").unwrap();
         assert_eq!(load_9588(&root).unwrap(), b"short");
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The 9388, like the 9588, keeps its whole system on one NAND chip, and
+    /// accepts a dump saved under the longer name as well.
+    #[test]
+    fn loads_the_9388_nand_under_either_name() {
+        let root = temp_dir("9388");
+        let dir = root.join("bbkemu").join("9388");
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let error = load_9388(&root).unwrap_err();
+        assert!(error.contains("nand.bin"), "{error}");
+
+        std::fs::write(dir.join("bbk9388_nand.bin"), b"dump").unwrap();
+        assert_eq!(load_9388(&root).unwrap(), b"dump");
+
+        std::fs::write(dir.join("nand.bin"), b"short").unwrap();
+        assert_eq!(load_9388(&root).unwrap(), b"short");
 
         std::fs::remove_dir_all(root).unwrap();
     }

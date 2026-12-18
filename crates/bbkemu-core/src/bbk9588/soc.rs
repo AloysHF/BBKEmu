@@ -15,6 +15,31 @@ use super::dmac::{DmaJob, Dmac};
 use super::lcd::Lcd;
 use super::msc::Msc;
 
+/// Board-level boot strapping for the two machines that share this JZ47x0
+/// core. The 9588 and the 9388 run the same loader -> U-Boot -> system chain,
+/// but wire one sampled GPIO strap differently.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Board {
+    /// The 9588 board.
+    Model9588,
+    /// The 9388 board.
+    Model9388,
+}
+
+impl Board {
+    /// Sampled GPIO input levels at reset, one word per port (A..D).
+    pub fn gpio_pin(self) -> [u32; 4] {
+        match self {
+            // Port D bit 23 idles low; the 9588 firmware samples it at boot.
+            Board::Model9588 => [0, 0x7800_0000, 0x4800_0000, 0x2020_0000],
+            // The 9388 firmware samples PA24 as its boot strap: with it low
+            // the kernel stalls waiting for a card it never sees. Real 9388
+            // hardware has the line held high, so model it that way.
+            Board::Model9388 => [0x0100_0000, 0x7800_0000, 0x4800_0000, 0x2020_0000],
+        }
+    }
+}
+
 /// INTC source numbers (from the JZ4740 interrupt map).
 pub mod irq {
     pub const I2C: u32 = 2;
@@ -454,7 +479,13 @@ impl Default for Soc {
 }
 
 impl Soc {
+    /// A 9588 board (the default).
     pub fn new() -> Self {
+        Self::new_for(Board::Model9588)
+    }
+
+    /// A board of the given model, wiring its boot-time GPIO straps.
+    pub fn new_for(board: Board) -> Self {
         Self {
             irq: 0,
             // Hardware reset mask is all-ones (all IRQs masked); firmware
@@ -469,10 +500,10 @@ impl Soc {
             timers: [Timer::default(); 8],
             // Every front-panel key is an active-low input with a pull-up, so
             // its pin idles high: PB27..PB30 (`右`, `下`, `左`, `确定`), PC27
-            // (`退出`), PD21 (`上`) and PD29 (power). PD23 idles low and is not
-            // a key: the firmware samples it while it boots and takes a
-            // different path when it reads high.
-            gpio_pin: [0, 0x7800_0000, 0x4800_0000, 0x2020_0000],
+            // (`退出`), PD21 (`上`) and PD29 (power). The remaining pin in
+            // port A and PD23 are boot straps sampled by the firmware; their
+            // levels are model-specific (see [`Board::gpio_pin`]).
+            gpio_pin: board.gpio_pin(),
             nand_busy: false,
             nand_ops: Vec::new(),
             nand_last_page: 0,
