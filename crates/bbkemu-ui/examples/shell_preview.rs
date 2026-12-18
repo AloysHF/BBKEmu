@@ -19,6 +19,9 @@ fn main() {
 
     let skin = DeviceSkin::shell_9588(scale).expect("9588 skin");
     write(&out, "9588", &skin, scale);
+
+    let skin = DeviceSkin::shell_9388(scale).expect("9388 skin");
+    write(&out, "9388", &skin, scale);
 }
 
 fn write(dir: &str, id: &str, skin: &DeviceSkin, scale: u32) {
