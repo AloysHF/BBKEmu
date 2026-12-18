@@ -15,9 +15,7 @@ use super::dmac::{DmaJob, Dmac};
 use super::lcd::Lcd;
 use super::msc::Msc;
 
-/// Board-level boot strapping for the two machines that share this JZ47x0
-/// core. The 9588 and the 9388 run the same loader -> U-Boot -> system chain,
-/// but wire one sampled GPIO strap differently.
+/// Board-specific pin levels and peripheral register layouts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Board {
     /// The 9588 board.
@@ -32,10 +30,10 @@ impl Board {
         match self {
             // Port D bit 23 idles low; the 9588 firmware samples it at boot.
             Board::Model9588 => [0, 0x7800_0000, 0x4800_0000, 0x2020_0000],
-            // The 9388 firmware samples PA24 as its boot strap: with it low
-            // the kernel stalls waiting for a card it never sees. Real 9388
-            // hardware has the line held high, so model it that way.
-            Board::Model9388 => [0x0100_0000, 0x7800_0000, 0x4800_0000, 0x2020_0000],
+            // PA24: no card. PC0/5/25: no alarm, pen or charger.
+            // PC30 also supplies NAND ready to the shared boot loader.
+            // PD0..6 are released keys and PD7 is the unlocked switch.
+            Board::Model9388 => [0x0100_0000, 0x7800_0000, 0x4200_0021, 0xff],
         }
     }
 }
@@ -374,6 +372,7 @@ impl Timer {
 
 /// The combined South/North bridge register state.
 pub struct Soc {
+    pub(crate) board: Board,
     /// Latched interrupt lines pending for CP0 (bit index = INTC source).
     pub irq: u32,
     /// INTC interrupt mask.
@@ -487,6 +486,7 @@ impl Soc {
     /// A board of the given model, wiring its boot-time GPIO straps.
     pub fn new_for(board: Board) -> Self {
         Self {
+            board,
             irq: 0,
             // Hardware reset mask is all-ones (all IRQs masked); firmware
             // clears bits to enable sources.
@@ -498,11 +498,6 @@ impl Soc {
             tcu_tfr: 0,
             tcu_tmr: 0,
             timers: [Timer::default(); 8],
-            // Every front-panel key is an active-low input with a pull-up, so
-            // its pin idles high: PB27..PB30 (`右`, `下`, `左`, `确定`), PC27
-            // (`退出`), PD21 (`上`) and PD29 (power). The remaining pin in
-            // port A and PD23 are boot straps sampled by the firmware; their
-            // levels are model-specific (see [`Board::gpio_pin`]).
             gpio_pin: board.gpio_pin(),
             nand_busy: false,
             nand_ops: Vec::new(),
@@ -588,7 +583,11 @@ impl Soc {
         } else {
             self.panel_frame_countdown -= cycles;
         }
-        self.advance_tcu(cycles);
+        if self.board == Board::Model9388 {
+            self.advance_9388_timers(cycles);
+        } else {
+            self.advance_tcu(cycles);
+        }
         self.advance_rtc(cycles);
         self.lcd.advance(cycles);
         self.sync_lcd_irq();
@@ -873,7 +872,47 @@ impl Soc {
         self.rtc_fraction = 0;
     }
 
+    /// The 9388 uses three 32-bit down counters on a 12 MHz clock.
+    /// Channels 0..2 signal IRQs 24..22 and reload on underflow.
+    fn advance_9388_timers(&mut self, cycles: u64) {
+        const DIV: u64 = (tcu::PCLK_HZ / tcu::EXTAL_HZ) as u64;
+        for i in 0..3 {
+            let timer = &mut self.timers[i];
+            if self.tcu_ter & (1 << i) == 0 || timer.tdfr == 0 {
+                continue;
+            }
+            timer.fraction += cycles;
+            if timer.fraction < DIV {
+                continue;
+            }
+            let ticks = timer.fraction / DIV;
+            timer.fraction %= DIV;
+            if ticks >= timer.counter as u64 {
+                let extra = (ticks - timer.counter as u64) % timer.tdfr as u64;
+                timer.counter = timer.tdfr - extra as u32;
+                timer.control |= 0x40;
+                self.set_irq(24 - i as u32, true);
+            } else {
+                timer.counter -= ticks as u32;
+            }
+        }
+    }
+
     fn tcu_read(&self, offset: u32) -> u32 {
+        if self.board == Board::Model9388 {
+            if offset == 0 {
+                return self.tcu_ter;
+            }
+            if offset < 0x60 {
+                let timer = &self.timers[(offset / 0x20) as usize];
+                match offset % 0x20 {
+                    0x10 => return timer.tdfr,
+                    0x14 => return timer.counter,
+                    0x18 => return timer.control,
+                    _ => {}
+                }
+            }
+        }
         match offset {
             tcu::TER => self.tcu_ter,
             tcu::TSR => self.tcu_tsr,
@@ -911,6 +950,24 @@ impl Soc {
     }
 
     fn tcu_write(&mut self, offset: u32, _size: u32, value: u32) {
+        if self.board == Board::Model9388 {
+            let channel = offset / 0x20;
+            if offset == 0 {
+                self.tcu_ter = value & 7;
+            } else if channel < 3 {
+                let timer = &mut self.timers[channel as usize];
+                match offset % 0x20 {
+                    0x10 => timer.tdfr = value,
+                    0x14 => timer.counter = value,
+                    0x18 => {
+                        timer.control = value;
+                        self.set_irq(24 - channel, value & 0x40 != 0);
+                    }
+                    _ => {}
+                }
+            }
+            return;
+        }
         match offset {
             tcu::TESR => self.tcu_ter |= value & 0xff,
             tcu::TECR => self.tcu_ter &= !(value & 0xff),
@@ -950,6 +1007,15 @@ impl Soc {
         let reg = offset & 0xff;
         if port >= 4 {
             return 0;
+        }
+        // The kernel uses 0x30-byte GPIO banks. Keep the loader's
+        // 0x100-stride PIN registers accessible during bootstrap.
+        if self.board == Board::Model9388 {
+            match offset {
+                0x60 => return self.gpio_pin[2],
+                0x90 => return self.gpio_pin[3],
+                _ => {}
+            }
         }
         match reg {
             gpio::PIN => {
@@ -1095,6 +1161,11 @@ impl Soc {
     /// The panel block: control writes latch a "ready" status, and the status
     /// register also reports frame completion the host would generate.
     fn panel_read(&self, offset: u32) -> u32 {
+        // The 9388 uses this SSI port for the TSC2100. Two words are
+        // clocked per register read. Bit 2 indicates receive data.
+        if self.board == Board::Model9388 && offset == PANEL_STATUS {
+            return PANEL_READY | 0x04;
+        }
         if offset & !3 == 0x0c {
             let mut status = 0;
             if self.panel_ready {
@@ -1110,6 +1181,14 @@ impl Soc {
     }
 
     fn panel_write(&mut self, offset: u32, value: u32) {
+        if self.board == Board::Model9388 && offset == 0 && value == 0xffff {
+            self.panel_regs[0] = match self.panel_regs[0] {
+                0x8820 => 0x40, // BAT1 conversion complete
+                0x80a0 => 1092, // 4 V at 1875/512 mV per count
+                _ => 0,
+            };
+            return;
+        }
         if offset & !3 == 0x0c {
             if value & PANEL_FRAME_DONE != 0 {
                 self.panel_frame_done = false;
@@ -1191,6 +1270,10 @@ impl Soc {
         if port >= self.gpio_pin.len() {
             return;
         }
+        self.set_active_low(port, mask, down);
+    }
+
+    fn set_active_low(&mut self, port: usize, mask: u32, down: bool) {
         let before = self.gpio_pin[port];
         if down {
             self.gpio_pin[port] &= !mask;
@@ -1201,21 +1284,17 @@ impl Soc {
         self.latch_gpio(port, changed);
     }
 
-    /// Drive the active-low PB18 USB/charger detect input.
+    /// Drive the active-low USB/charger detect input.
     ///
     /// A connected charger pulls the pin low; the firmware reads it to decide
     /// between its charging idle state and a normal boot, and the level change
     /// also latches the port so a plugged cable wakes the idle loop.
     pub fn set_usb_power(&mut self, connected: bool) {
-        const USB_POWER_MASK: u32 = 0x0004_0000;
-        let before = self.gpio_pin[1];
-        if connected {
-            self.gpio_pin[1] &= !USB_POWER_MASK;
-        } else {
-            self.gpio_pin[1] |= USB_POWER_MASK;
-        }
-        let changed = before ^ self.gpio_pin[1];
-        self.latch_gpio(1, changed);
+        let (port, mask) = match self.board {
+            Board::Model9588 => (1, 1 << 18),
+            Board::Model9388 => (2, 1 << 25),
+        };
+        self.set_active_low(port, mask, connected);
     }
 
     /// Report a pen position (raw SADC codes) or a pen-up event.
@@ -1233,7 +1312,12 @@ impl Soc {
         }
     }
 
-    fn emc_read(&self, offset: u32) -> u32 {
+    fn emc_read(&mut self, offset: u32) -> u32 {
+        if self.board == Board::Model9388 && offset == 0x50 {
+            // NFCSR bit 7 samples NAND ready/busy on the 9388.
+            let ready = !std::mem::take(&mut self.nand_busy);
+            return (self.emc_regs[0x50 / 4] & !0x80) | if ready { 0x80 } else { 0 };
+        }
         let index = (offset / 4) as usize;
         self.emc_regs.get(index).copied().unwrap_or(0)
     }
@@ -1286,6 +1370,61 @@ impl Device for SocWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn model_9388_samples_the_charger_and_keypad_on_separate_banks() {
+        let mut soc = Soc::new_for(Board::Model9388);
+        assert_eq!(soc.read_at(GPIO_BASE, 0x60, 4) & 0x0200_0021, 0x0200_0021);
+        assert_eq!(soc.read_at(GPIO_BASE, 0x90, 4) & 0xff, 0xff);
+        soc.set_usb_power(true);
+        assert_eq!(soc.read_at(GPIO_BASE, 0x60, 4) & (1 << 25), 0);
+        soc.set_usb_power(false);
+        assert_ne!(soc.read_at(GPIO_BASE, 0x60, 4) & (1 << 25), 0);
+
+        let mut other = Soc::new();
+        other.write_at(GPIO_BASE, gpio::DIR, 4, 7);
+        assert_eq!(other.read_at(GPIO_BASE, 0x60, 4), 7);
+        assert_eq!(other.read_at(GPIO_BASE, 0x90, 4), 0);
+    }
+
+    #[test]
+    fn model_9388_emc_samples_nand_busy_once_before_ready() {
+        let mut soc = Soc::new_for(Board::Model9388);
+        soc.nand_busy = true;
+        assert_eq!(soc.read_at(EMC_BASE, 0x50, 4) & 0x80, 0);
+        assert_eq!(soc.read_at(EMC_BASE, 0x50, 4) & 0x80, 0x80);
+    }
+
+    #[test]
+    fn model_9388_battery_conversion_is_read_over_ssi() {
+        let mut soc = Soc::new_for(Board::Model9388);
+        for (command, result) in [(0x8820, 0x40), (0x80a0, 1092)] {
+            soc.write_at(PANEL_BASE, 0, 4, command);
+            soc.write_at(PANEL_BASE, 0, 4, 0xffff);
+            assert_eq!(soc.read_at(PANEL_BASE, PANEL_STATUS, 4) & 0x84, 0x84);
+            assert_eq!(soc.read_at(PANEL_BASE, 0, 4), result);
+        }
+    }
+
+    #[test]
+    fn model_9388_gui_timer_reloads_and_acknowledges_irq_23() {
+        let mut soc = Soc::new_for(Board::Model9388);
+        soc.write_at(INTC_BASE, 0x0c, 4, 1 << 23);
+        soc.write_at(TCU_BASE, 0x38, 2, 0x25);
+        soc.write_at(TCU_BASE, 0x30, 4, 300_000);
+        soc.write_at(TCU_BASE, 0x34, 4, 300_000);
+        soc.write_at(TCU_BASE, 0, 1, 2);
+        soc.advance(2_099_999);
+        assert!(!soc.intc_pending());
+        soc.advance(1);
+        assert!(soc.intc_pending());
+        assert_eq!(soc.read_at(TCU_BASE, 0x38, 2), 0x65);
+        assert_eq!(soc.read_at(TCU_BASE, 0x34, 4), 300_000);
+        soc.write_at(TCU_BASE, 0x38, 2, 0x25);
+        assert!(!soc.intc_pending());
+        soc.advance(2_100_000);
+        assert!(soc.intc_pending());
+    }
 
     /// Program channel 0 to tick at PCLK/64 and period 100, then run it.
     fn timer_period_100() -> Soc {

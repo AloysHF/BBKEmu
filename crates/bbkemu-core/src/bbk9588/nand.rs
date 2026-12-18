@@ -9,6 +9,8 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+mod model9388;
+
 use super::bus::Device;
 use super::soc::Soc;
 
