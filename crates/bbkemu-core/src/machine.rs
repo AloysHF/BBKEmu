@@ -38,10 +38,7 @@ pub struct Machine {
     jz_9388: bool,
 }
 
-/// Map a semantic key onto a 9588 front-panel key.
-///
-/// The 9588 panel has no letter keys, so only the navigation, confirm, exit
-/// and power keys exist; everything else is ignored.
+/// The 9388 and 9588 share front-panel codes. The SoC selects the wiring.
 fn key_9588(key: BbkKey) -> Option<Key9588> {
     Some(match key {
         BbkKey::OnOff => Key9588::Power,
@@ -273,7 +270,7 @@ impl Machine {
         }
     }
 
-    /// Press a device key code (a skin click on the 7980 or 9588).
+    /// Press a device key code from a skin click.
     pub fn key_down_code(&mut self, code: u8) {
         match &mut self.board {
             Board::A(emu) => {
@@ -401,6 +398,42 @@ mod tests {
             .expect("machine must boot");
         let strap_9588 = m9588.board_9588().unwrap().soc.borrow().gpio_snapshot()[0].0;
         assert_eq!(strap_9588 & 0x0100_0000, 0);
+    }
+
+    #[test]
+    fn model_9388_skin_and_semantic_keys_drive_the_same_pins() {
+        let mut machine =
+            Machine::new_9388(crate::bbk9588::boot::tests::synthetic_image()).unwrap();
+        let pins = |m: &Machine| {
+            m.board_9588()
+                .unwrap()
+                .soc
+                .borrow()
+                .gpio_snapshot()
+                .map(|p| p.0)
+        };
+        let released = pins(&machine);
+        for (code, key, port, bit) in [
+            (0, BbkKey::OnOff, 2, 26),
+            (1, BbkKey::Enter, 3, 0),
+            (2, BbkKey::Exit, 3, 5),
+            (3, BbkKey::Left, 3, 4),
+            (4, BbkKey::Down, 3, 1),
+            (5, BbkKey::Right, 3, 2),
+            (6, BbkKey::Up, 3, 6),
+        ] {
+            let mut pressed = released;
+            pressed[port] ^= 1 << bit;
+            assert_eq!(machine.key_code(key), Some(code));
+            machine.key_down_code(code);
+            assert_eq!(pins(&machine), pressed);
+            machine.key_up_code(code);
+            assert_eq!(pins(&machine), released);
+            machine.key_down(key);
+            assert_eq!(pins(&machine), pressed);
+            machine.key_up();
+            assert_eq!(pins(&machine), released);
+        }
     }
 
     /// A click on the 9588 shell is a click code; it has to pull that key's

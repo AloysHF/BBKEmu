@@ -264,9 +264,7 @@ impl Machine {
         self.soc.borrow().lcd.frames
     }
 
-    /// Drive a front-panel key. The key pulls its GPIO pin low, which latches
-    /// the port and raises that port's INTC line; the firmware's interrupt
-    /// handler samples the pins and acknowledges through `DATS`.
+    /// Drive the selected board's front-panel GPIO input.
     pub fn set_key(&mut self, key: Key, down: bool) {
         self.soc.borrow_mut().set_key(key, down);
     }

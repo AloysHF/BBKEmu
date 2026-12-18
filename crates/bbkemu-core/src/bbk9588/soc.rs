@@ -32,7 +32,7 @@ impl Board {
             Board::Model9588 => [0, 0x7800_0000, 0x4800_0000, 0x2020_0000],
             // PA24: no card. PC0/5/25: no alarm, pen or charger.
             // PC30 also supplies NAND ready to the shared boot loader.
-            // PD0..6 are released keys and PD7 is the unlocked switch.
+            // PC26 idles low (power). PD0..6 idle high and PD7 is unlocked.
             Board::Model9388 => [0x0100_0000, 0x7800_0000, 0x4200_0021, 0xff],
         }
     }
@@ -129,38 +129,49 @@ pub mod sadc {
     pub const TOUCH_Y: u32 = 0x0dde;
 }
 
-/// Physical front-panel keys, wired to GPIO input pins. All of them are
-/// active low: pressing a key pulls its pin down.
-///
-/// The four directions sit next to each other on port B so one read samples
-/// them together, while `确定`, `退出` and the power key each live on their own
-/// port: that is what lets the firmware unmask exactly the three interrupt
-/// lines it needs instead of polling the whole keypad.
+/// Physical front-panel keys shared by the two shells.
 ///
 /// The discriminants are the key codes a shell hands back from a click, so
 /// they stay fixed even if the variants are reordered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Key {
-    /// Power / on-off key on port D bit 29.
+    /// Power / on-off key.
     Power = 0,
-    /// `确定` key beside the pad on port B bit 30.
+    /// `确定` key beside the pad.
     Ok = 1,
-    /// `退出` key beside the pad on port C bit 27.
+    /// `退出` key beside the pad.
     Cancel = 2,
-    /// Directional pad, left, on port B bit 29.
+    /// Directional pad, left.
     Left = 3,
-    /// Directional pad, down, on port B bit 28.
+    /// Directional pad, down.
     Down = 4,
-    /// Directional pad, right, on port B bit 27.
+    /// Directional pad, right.
     Right = 5,
-    /// Directional pad, up, on port D bit 21.
+    /// Directional pad, up.
     Up = 6,
 }
 
 impl Key {
-    /// GPIO port and bit mask this key is wired to.
+    /// GPIO port and bit mask on the original 9588 board.
     pub const fn wiring(self) -> (usize, u32) {
+        self.wiring_for(Board::Model9588)
+    }
+
+    /// GPIO port and bit mask on the selected board.
+    pub const fn wiring_for(self, board: Board) -> (usize, u32) {
+        if let Board::Model9388 = board {
+            // The 9388 keypad ISR labels PD3 as voice. Power has its own ISR.
+            return match self {
+                Key::Power => (2, 1 << 26),
+                Key::Ok => (3, 1),
+                Key::Cancel => (3, 1 << 5),
+                Key::Left => (3, 1 << 4),
+                Key::Down => (3, 1 << 1),
+                Key::Right => (3, 1 << 2),
+                Key::Up => (3, 1 << 6),
+            };
+        }
         match self {
             Key::Power => (3, 0x2000_0000),
             Key::Ok => (1, 0x4000_0000),
@@ -406,11 +417,11 @@ pub struct Soc {
     gpio_sel: [u32; 4],
     gpio_dir: [u32; 4],
     gpio_trg: [u32; 4],
-    /// Port interrupt enable. A set bit enables its pin, matching the
-    /// all-ones reset value the controller comes up with.
+    /// Two trigger bits per pin on the 9388, split into low and high halves.
+    gpio_9388_trigger: [[u32; 2]; 4],
+    /// A set bit masks the corresponding pin interrupt.
     gpio_im: [u32; 4],
-    /// Port interrupt latch. Any level change on an input pin sets its bit,
-    /// and a write of one through `FLG` clears it again.
+    /// Latched port interrupts, cleared by writing ones to the flag register.
     gpio_flg: [u32; 4],
     /// EMC/NAND controller registers.
     emc_regs: [u32; 128],
@@ -509,6 +520,7 @@ impl Soc {
             gpio_sel: [0; 4],
             gpio_dir: [0; 4],
             gpio_trg: [0; 4],
+            gpio_9388_trigger: [[0; 2]; 4],
             gpio_im: [0xffff_ffff; 4],
             gpio_flg: [0; 4],
             emc_regs: [0; 128],
@@ -1010,12 +1022,16 @@ impl Soc {
         }
         // The kernel uses 0x30-byte GPIO banks. Keep the loader's
         // 0x100-stride PIN registers accessible during bootstrap.
-        if self.board == Board::Model9388 {
-            match offset {
-                0x60 => return self.gpio_pin[2],
-                0x90 => return self.gpio_pin[3],
-                _ => {}
-            }
+        if self.board == Board::Model9388 && (0x60..0xc0).contains(&offset) {
+            let bank = (offset / 0x30) as usize;
+            return match offset % 0x30 {
+                0x00 => self.gpio_pin[bank],
+                0x18 => self.gpio_9388_trigger[bank][0],
+                0x1c => self.gpio_9388_trigger[bank][1],
+                0x20 => !self.gpio_im[bank],
+                0x28 => self.gpio_flg[bank],
+                _ => 0,
+            };
         }
         match reg {
             gpio::PIN => {
@@ -1039,6 +1055,18 @@ impl Soc {
     }
 
     fn gpio_write(&mut self, offset: u32, _size: u32, value: u32) {
+        if self.board == Board::Model9388 && (0x60..0xc0).contains(&offset) {
+            let bank = (offset / 0x30) as usize;
+            match offset % 0x30 {
+                0x18 => self.gpio_9388_trigger[bank][0] = value,
+                0x1c => self.gpio_9388_trigger[bank][1] = value,
+                0x20 => self.gpio_im[bank] = !value,
+                0x28 => self.gpio_flg[bank] &= !value,
+                _ => return,
+            }
+            self.sync_gpio_irq(bank);
+            return;
+        }
         let port = (offset >> 8) as usize;
         let reg = offset & 0xff;
         if port >= 4 {
@@ -1131,10 +1159,7 @@ impl Soc {
 
     /// Drop every latched port flag once the CPU has taken the interrupt.
     ///
-    /// The firmware acknowledges by sampling the port and by writing `DATS`,
-    /// never by writing `FLG`, so a latch held by an unacknowledged pin would
-    /// otherwise re-assert the level line forever and wedge the handler. The
-    /// key stays readable through `PIN` for as long as it is held.
+    /// The key stays readable through `PIN` for as long as it is held.
     pub fn acknowledge_gpio(&mut self) {
         for port in 0..4 {
             self.gpio_flg[port] = 0;
@@ -1261,24 +1286,27 @@ impl Soc {
         value
     }
 
-    /// Drive a front-panel key line. Keys are active low, so `down` clears the
-    /// pin and releasing it restores the pull-up level. Either direction
-    /// latches the port's flag, which is what raises the port interrupt the
-    /// firmware waits on.
+    /// Only the 9388 power switch is active high.
     pub fn set_key(&mut self, key: Key, down: bool) {
-        let (port, mask) = key.wiring();
-        if port >= self.gpio_pin.len() {
-            return;
-        }
-        self.set_active_low(port, mask, down);
+        let (port, mask) = key.wiring_for(self.board);
+        let active_high = self.board == Board::Model9388 && key == Key::Power;
+        self.drive_pin(port, mask, down == active_high);
     }
 
-    fn set_active_low(&mut self, port: usize, mask: u32, down: bool) {
+    fn drive_pin(&mut self, port: usize, mask: u32, high: bool) {
         let before = self.gpio_pin[port];
-        if down {
-            self.gpio_pin[port] &= !mask;
-        } else {
+        if high {
             self.gpio_pin[port] |= mask;
+        } else {
+            self.gpio_pin[port] &= !mask;
+        }
+        if self.board == Board::Model9388 {
+            // The keypad ISR alternates falling (2) and rising (3) edges.
+            let pin = mask.trailing_zeros() as usize;
+            let trigger = self.gpio_9388_trigger[port][pin / 16] >> (2 * (pin % 16));
+            if self.gpio_im[port] & mask != 0 || trigger & 3 != 2 + u32::from(high) {
+                return;
+            }
         }
         let changed = before ^ self.gpio_pin[port];
         self.latch_gpio(port, changed);
@@ -1294,7 +1322,7 @@ impl Soc {
             Board::Model9588 => (1, 1 << 18),
             Board::Model9388 => (2, 1 << 25),
         };
-        self.set_active_low(port, mask, connected);
+        self.drive_pin(port, mask, !connected);
     }
 
     /// Report a pen position (raw SADC codes) or a pen-up event.
@@ -1503,11 +1531,62 @@ mod tests {
         assert!(!soc.intc_pending(), "masking again drops the line");
     }
 
-    /// Every key has to idle released, or pressing it changes nothing on its
-    /// pin and the port never latches: a key whose pin starts low is a dead
-    /// key, not a stuck one.
     #[test]
-    fn every_key_idles_released_and_round_trips_its_code() {
+    fn model_9388_keypad_uses_port_d_and_rearms_on_the_opposite_edge() {
+        let mut soc = Soc::new_for(Board::Model9388);
+        let idle = soc.read_at(GPIO_BASE, 0x90, 4);
+        assert_eq!(idle & 0xff, 0xff);
+        soc.write_at(INTC_BASE, 0x0c, 4, 1 << irq::GPIO3);
+        soc.write_at(GPIO_BASE, 0xb0, 4, 0x7f);
+        for (key, bit) in [
+            (Key::Ok, 0),
+            (Key::Down, 1),
+            (Key::Right, 2),
+            (Key::Left, 4),
+            (Key::Cancel, 5),
+            (Key::Up, 6),
+        ] {
+            let mask = 1u32 << bit;
+            soc.write_at(GPIO_BASE, 0xa8, 4, 2 << (2 * bit));
+            soc.set_key(key, true);
+            assert_eq!(soc.read_at(GPIO_BASE, 0x90, 4), idle & !mask);
+            assert_eq!(soc.read_at(GPIO_BASE, 0xb8, 4), mask);
+            assert!(soc.intc_pending());
+            soc.write_at(GPIO_BASE, 0xb8, 4, mask);
+            soc.set_key(key, true);
+            assert!(!soc.intc_pending());
+
+            soc.write_at(GPIO_BASE, 0xa8, 4, 3 << (2 * bit));
+            soc.set_key(key, false);
+            assert_eq!(soc.read_at(GPIO_BASE, 0x90, 4), idle);
+            assert_eq!(soc.read_at(GPIO_BASE, 0xb8, 4), mask);
+            assert!(soc.intc_pending());
+            soc.write_at(GPIO_BASE, 0xb8, 4, mask);
+            assert!(!soc.intc_pending());
+        }
+    }
+
+    #[test]
+    fn model_9388_power_is_active_high_and_interrupts_only_on_press() {
+        let mut soc = Soc::new_for(Board::Model9388);
+        let idle = soc.read_at(GPIO_BASE, 0x60, 4);
+        let power = 1 << 26;
+        assert_eq!(idle & power, 0);
+        soc.write_at(GPIO_BASE, 0x7c, 4, 3 << 20);
+        soc.write_at(GPIO_BASE, 0x80, 4, power);
+        soc.set_key(Key::Power, true);
+        assert_eq!(soc.read_at(GPIO_BASE, 0x60, 4), idle | power);
+        assert_eq!(soc.read_at(GPIO_BASE, 0x88, 4), power);
+        assert_ne!(soc.irq & (1 << irq::GPIO2), 0);
+        soc.write_at(GPIO_BASE, 0x88, 4, power);
+        soc.set_key(Key::Power, false);
+        assert_eq!(soc.read_at(GPIO_BASE, 0x60, 4), idle);
+        assert_eq!(soc.read_at(GPIO_BASE, 0x88, 4), 0);
+        assert_eq!(soc.irq & (1 << irq::GPIO2), 0);
+    }
+
+    #[test]
+    fn model_9588_keys_idle_released_and_round_trip_their_codes() {
         let soc = Soc::new();
         let ports = soc.gpio_snapshot();
         for key in [
