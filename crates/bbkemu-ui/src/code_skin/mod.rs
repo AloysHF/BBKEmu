@@ -13,6 +13,7 @@ use super::{KeyRegion, Rect};
 mod bbk4980;
 mod bbk4988;
 mod bbk7980;
+mod bbk9388;
 mod bbk9588;
 mod font;
 
@@ -892,6 +893,17 @@ pub(super) fn draw_9588(canvas: &mut Canvas) -> Vec<KeyRegion> {
 pub(super) const BODY_9588: Rect = bbk9588::BODY;
 pub(super) const GLASS_9588: Rect = bbk9588::GLASS;
 pub(super) const MODEL_ID_9588: &str = bbk9588::MODEL_ID;
+
+/// Draw the 9388 shell. Like the 9588 it runs its own JZ47x0 machine and has
+/// its own entry point.
+pub(super) fn draw_9388(canvas: &mut Canvas) -> Vec<KeyRegion> {
+    bbk9388::draw(canvas)
+}
+
+/// The 9388's silhouette and panel glass, in its own 1073x1466 source space.
+pub(super) const BODY_9388: Rect = bbk9388::BODY;
+pub(super) const GLASS_9388: Rect = bbk9388::GLASS;
+pub(super) const MODEL_ID_9388: &str = bbk9388::MODEL_ID;
 
 #[cfg(test)]
 mod tests {

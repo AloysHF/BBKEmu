@@ -15,7 +15,7 @@ use super::cpu::Cpu;
 use super::dmac::{self, DmaJob};
 use super::lcd;
 use super::nand::{Nand, NAND_PAGE, NAND_PAGES_PER_BLOCK};
-use super::soc::{self, Key, Soc, SocHandle, SocWindow};
+use super::soc::{self, Board, Key, Soc, SocHandle, SocWindow};
 use crate::lcd::Frame;
 
 /// Reset PC used by the 9588 boot ROM: the first instruction of the first-stage
@@ -51,8 +51,17 @@ pub struct Machine {
 }
 
 impl Machine {
-    /// Build a machine from a raw NAND image.
+    /// Build a 9588 machine from a raw NAND image.
     pub fn new(image: Vec<u8>) -> Result<Self, BootError> {
+        Self::new_for_board(image, Board::Model9588)
+    }
+
+    /// Build a 9388 machine from a raw NAND image.
+    pub fn new_9388(image: Vec<u8>) -> Result<Self, BootError> {
+        Self::new_for_board(image, Board::Model9388)
+    }
+
+    fn new_for_board(image: Vec<u8>, board: Board) -> Result<Self, BootError> {
         let loader = boot::first_stage(&image)?;
         let mut bus = Bus::new();
         bus.load_phys(0, &loader);
@@ -65,12 +74,16 @@ impl Machine {
         bus.load_phys(0x12d8, &block_bytes.to_le_bytes());
         bus.load_phys(0x12dc, &1u32.to_le_bytes());
 
-        let soc: SocHandle = Rc::new(RefCell::new(Soc::new()));
+        let soc: SocHandle = Rc::new(RefCell::new(Soc::new_for(board)));
         for &(base, size) in SOC_WINDOWS {
             bus.map_device(base, size, Box::new(SocWindow::new(base, soc.clone())));
         }
         let nand = Nand::from_owned(image).with_soc(soc.clone());
-        bus.map_device(soc::NAND_BASE, 0x2_0000, Box::new(nand));
+        if board == Board::Model9388 {
+            nand.map_9388(&mut bus);
+        } else {
+            bus.map_device(soc::NAND_BASE, 0x2_0000, Box::new(nand));
+        }
 
         Ok(Self {
             cpu: Cpu::new(RESET_PC),
@@ -222,14 +235,10 @@ impl Machine {
         self.run(soc::PANEL_FRAME_CYCLES);
     }
 
-    /// Capture the panel as a model-neutral frame.
-    ///
-    /// The controller scans the RGB565 buffer straight out of SDRAM, and the
-    /// panel is mounted rotated in the shell: scan line zero is the bottom of
-    /// what the user sees. The capture undoes that so every frontend can draw
-    /// the frame top-down without knowing about the mounting.
+    /// Both panels scan bottom-up. Only the 9588 also reverses each row.
     pub fn frame(&self) -> Frame {
-        let lcd = &self.soc.borrow().lcd;
+        let soc = self.soc.borrow();
+        let lcd = &soc.lcd;
         let Some(base) = lcd.frame_address() else {
             return Frame::blank(lcd::geometry());
         };
@@ -237,7 +246,11 @@ impl Machine {
         for y in 0..lcd::HEIGHT {
             for x in 0..lcd::WIDTH {
                 let source = base.wrapping_add(y * lcd::STRIDE).wrapping_add(x * 2);
-                let index = (lcd::HEIGHT - 1 - y) * lcd::WIDTH + (lcd::WIDTH - 1 - x);
+                let column = match soc.board {
+                    Board::Model9388 => x,
+                    Board::Model9588 => lcd::WIDTH - 1 - x,
+                };
+                let index = (lcd::HEIGHT - 1 - y) * lcd::WIDTH + column;
                 let offset = index as usize * 2;
                 frame.pixels[offset] = self.read_phys_byte(source);
                 frame.pixels[offset + 1] = self.read_phys_byte(source + 1);
@@ -251,9 +264,7 @@ impl Machine {
         self.soc.borrow().lcd.frames
     }
 
-    /// Drive a front-panel key. The key pulls its GPIO pin low, which latches
-    /// the port and raises that port's INTC line; the firmware's interrupt
-    /// handler samples the pins and acknowledges through `DATS`.
+    /// Drive the selected board's front-panel GPIO input.
     pub fn set_key(&mut self, key: Key, down: bool) {
         self.soc.borrow_mut().set_key(key, down);
     }
@@ -290,6 +301,20 @@ impl Machine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn model_9388_scans_the_bottom_row_left_to_right() {
+        let mut machine = Machine::new_9388(boot::tests::synthetic_image()).unwrap();
+        let base = 0x1f8_0000;
+        {
+            let mut soc = machine.soc.borrow_mut();
+            soc.lcd.framebuffer = base;
+            soc.lcd.framebuffer_valid = true;
+        }
+        machine.bus.load_phys(base, &0x1234u16.to_le_bytes());
+        let frame = machine.frame();
+        assert_eq!(frame.rgb(0, frame.height() - 1), Some(0x1234));
+    }
 
     #[test]
     fn reset_state_installs_the_loader_at_physical_zero() {

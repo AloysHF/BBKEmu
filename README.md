@@ -16,7 +16,7 @@
   <a href="https://qm.qq.com/q/LAO7DKAWUC"><img src="https://img.shields.io/badge/QQ%E7%BE%A4-Join%20Us-12B7F5?logo=tencent-qq&logoColor=white" alt="QQ Group"></a>
 </p>
 
-BBK (步步高) electronic dictionary game emulator written in Rust. Plays `.gam` game files from BBK A4980 and A4988 dictionaries, and boots the firmware of the BBK 7980 study machine and the BBK 9588 dictionary.
+BBK (步步高) electronic dictionary game emulator written in Rust. Plays `.gam` game files from BBK A4980 and A4988 dictionaries, and boots the firmware of the BBK 7980 study machine and the BBK 9588 / 9388 dictionaries.
 
 ## Features
 
@@ -27,9 +27,9 @@ BBK (步步高) electronic dictionary game emulator written in Rust. Plays `.gam
 - **Keyboard input** — complete BBK key matrix emulation
 - **Audio system** — tone generation with configurable frequency and duration
 - **GAM file support** — loads BBK game files with automatic header parsing
-- **Multiple models** — supports the BBK A4980 and A4988 dictionaries, plus the 7980 study machine and the 9588 dictionary
+- **Multiple models** — supports the BBK A4980 and A4988 dictionaries, plus the 7980 study machine and the 9588 / 9388 dictionaries
 - **7980 study machine** — 65C02 core, 512 KiB NOR firmware, 128 KiB SRAM, 64 MiB NAND, a 240×120 four-shade panel and its 64-contact key matrix, drawn from the same measured shell pipeline
-- **9588 dictionary** — JZ4740 (MIPS32) core, 528 MiB NAND image, 240×320 RGB565 colour panel, seven-key shell, booting the stock firmware through BootROM and U-Boot
+- **9588 / 9388 dictionary** — JZ4740 (MIPS32) core, 528 MiB NAND image, 240×320 RGB565 colour panel, seven-key shell, booting the stock firmware through BootROM and U-Boot; each model has its own measured device skin
 - **RetroArch integration** — libretro core for use with RetroArch frontend
 - **Browser support** — WebAssembly core for EmulatorJS, no install required
 - **Developer tools** — debugger with breakpoints, watchpoints, and syscall logging
@@ -43,7 +43,7 @@ BBKEmu requires firmware from a physical BBK machine to run:
 - **E.BIN** — OS ROM (2 MiB), A-series
 - **syscode.bin** — NOR firmware (512 KiB), 7980
 - **nand.bin** — NAND image (optional), 7980
-- **nand.bin** — NAND image (528 MiB, whole system), 9588
+- **nand.bin** — NAND image (528 MiB, whole system), 9588 / 9388
 
 These files are not distributed with the emulator and must be obtained
 separately. Every frontend reads them from the same fixed location below its
@@ -61,15 +61,17 @@ system/
     ├── 7980/
     │   ├── syscode.bin
     │   └── nand.bin     (optional; a blank chip is formatted on boot)
-    └── 9588/
-        └── nand.bin     (`bbk9588_nand.bin` is also accepted)
+    ├── 9588/
+    │   └── nand.bin     (`bbk9588_nand.bin` is also accepted)
+    └── 9388/
+        └── nand.bin     (`bbk9388_nand.bin` is also accepted)
 ```
 
 The model is selected with `--model` (standalone), the `bbkemu_model` core
 option (RetroArch, RetroDroid) or the firmware archive layout (EmulatorJS).
 
-The A-series runs `.gam` game cards. The 7980 and 9588 have no card slot: they
-boot their own firmware and load their applications from NAND, so they are
+The A-series runs `.gam` game cards. The 7980, 9588 and 9388 have no card slot:
+they boot their own firmware and load their applications from NAND, so they are
 started without a game argument.
 
 The NAND image is what decides which 7980 titles exist. A stock chip carries the
@@ -109,6 +111,9 @@ bbk-emu --system-dir /path/to/system --model 7980
 
 # The 9588 dictionary boots its NAND image (no game card)
 bbk-emu --system-dir /path/to/system --model 9588
+
+# The 9388 dictionary boots its NAND image (no game card)
+bbk-emu --system-dir /path/to/system --model 9388
 ```
 
 **Keyboard shortcuts:** `F1` Power off/on | `F5` Save state | `F8` Load state | `F12` Screenshot | `Escape` Exit
@@ -164,9 +169,9 @@ setup and build instructions.
 - ✅ SRAM support (flash memory)
 - ✅ Cheat codes support
 
-Selecting the 7980 or 9588 in the model option gives video and input support
-only: neither board is covered by the A-series save-state payload, has a
-cheat engine or emulates the PSG yet, and the CPU/timer rate options do not
+Selecting the 7980, 9588 or 9388 in the model option gives video and input
+support only: neither board is covered by the A-series save-state payload, has
+a cheat engine or emulates the PSG yet, and the CPU/timer rate options do not
 apply to them.
 
 #### Core Options
@@ -263,9 +268,9 @@ crates/
 │       ├── font.rs            # Font rendering
 │       ├── font_data.rs       # Built-in font bitmap data
 │       ├── gam.rs             # GAM file loader and parser
-│       ├── model.rs           # BBK model definitions (A4980, A4988, 7980, 9588)
+│       ├── model.rs           # BBK model definitions (A4980, A4988, 7980, 9588, 9388)
 │       ├── bbk7980/           # 65C02 board: bus, LCD, NAND, key matrix
-│       ├── bbk9588/           # JZ4740 board: MIPS core, SoC, NAND boot
+│       ├── bbk9588/           # JZ4740 board: MIPS core, SoC, NAND boot (9588/9388)
 │       ├── debug.rs           # Debugger with breakpoints and watchpoints
 │       └── save.rs            # Save state serialization
 ├── bbkemu/                    # Standalone binary (-> bbk-emu)
@@ -300,12 +305,14 @@ window, and the panel is decoded as two-bit grey rather than as one bit per
 pixel. Frontends address both families through the same handle, so display,
 input and the main loop stay model-neutral.
 
-The 9588 is a third board: an Ingenic JZ4740 (MIPS32) runs BootROM, a
-first-stage loader, U-Boot and the firmware stored on a 528 MiB NAND image, and
-drives a 240×320 RGB565 colour panel with a seven-key panel. Its own MIPS
+The 9588 and 9388 share a third board: an Ingenic JZ4740 (MIPS32) runs BootROM,
+a first-stage loader, U-Boot and the firmware stored on a 528 MiB NAND image,
+and drives a 240×320 RGB565 colour panel with a seven-key panel. Its own MIPS
 interpreter, SoC (GPIO, INTC, TCU, RTC, LCD controller, AIC) and boot chain are
 self-contained; the same model-neutral handle, shell and input pipeline carry
-it in every frontend.
+it in every frontend. The two models differ only in a sampled boot-time GPIO
+strap and in their device skin, so selecting one reuses the whole board with
+its own measured shell.
 
 ## Game Compatibility
 

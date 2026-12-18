@@ -24,15 +24,15 @@ RetroArch's `cores/` directory, and copy `bbkemu_libretro.info` to its
 
 1. Open RetroArch and select **Load Core > BBKEmu**.
 2. Select **Load Content**.
-3. Choose a `.gam` file, or start the 7980 / 9588 without content (or with their
-   NAND dump) after selecting that model.
+3. Choose a `.gam` file, or start the 7980 / 9588 / 9388 without content (or
+   with their NAND dump) after selecting that model.
 
 ROM files (`8.BIN` and `E.BIN`) should be placed in RetroArch's
 `system/bbkemu/<model>/` directory (`system/bbkemu/4980/`,
 `system/bbkemu/4988/`, `system/bbkemu/7980/` for the study machine, or
-`system/bbkemu/9588/` for the 9588 dictionary, which holds `nand.bin`). Select
-the matching model in **Quick Menu > Core Options > BBK Model**. File names are
-case-sensitive.
+`system/bbkemu/9588/` / `system/bbkemu/9388/` for the dictionaries, which hold
+`nand.bin`). Select the matching model in **Quick Menu > Core Options > BBK
+Model**. File names are case-sensitive.
 
 ## Mobile Platforms
 
@@ -81,7 +81,7 @@ without reloading the game.
 
 | Option | Values | Default | Effect |
 |---|---|---|---|
-| BBK Model | 4980, 4988, 7980, 9588 | 4980 | Machine to emulate; selects the `bbkemu/<model>/` firmware folder |
+| BBK Model | 4980, 4988, 7980, 9588, 9388 | 4980 | Machine to emulate; selects the `bbkemu/<model>/` firmware folder |
 | Display Mode | device, lcd | device | Show the whole device or only the bare LCD (L3 toggles live) |
 | Swap LCD Width/Height | portrait, landscape | portrait | Swap display dimensions for landscape orientation |
 | CPU Clock Rate | 0.25, 0.50, 0.75, 1.00, 1.50, 2.00, 3.00, 4.00, 8.00 | 1.00 | CPU speed multiplier |
@@ -99,10 +99,12 @@ dump, rather than with a `.gam`.
 Only video and input are wired up for the 7980 so far: save states, cheats,
 audio and the CPU/timer rate options apply to the A-series only.
 
-The 9588 selects `system/bbkemu/9588/nand.bin` (a copy named
-`bbk9588_nand.bin` is also accepted) and boots that image on its JZ4740 board;
-the content file is the NAND dump when one is supplied. It likewise has video
-and input only so far: no save states, cheats, audio or CPU/timer rate options.
+The 9588 and 9388 select `system/bbkemu/9588/nand.bin` or
+`system/bbkemu/9388/nand.bin` (a copy named `bbk9588_nand.bin` or
+`bbk9388_nand.bin` is also accepted) and boot that image on their shared JZ4740
+board; the content file is the NAND dump when one is supplied. They likewise
+have video and input only so far: no save states, cheats, audio or CPU/timer
+rate options.
 
 Which 7980 titles exist is decided by the NAND image. A stock chip carries the
 built-in programs but not the dictionaries, so the dictionary entries answer

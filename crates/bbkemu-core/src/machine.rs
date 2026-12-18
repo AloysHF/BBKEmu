@@ -12,7 +12,7 @@ use crate::bbk9588::soc::Key as Key9588;
 use crate::emulator::Emulator;
 use crate::input::BbkKey;
 use crate::lcd::Frame;
-use crate::model::{BbkModel, MODEL_7980, MODEL_9588};
+use crate::model::{BbkModel, MODEL_7980, MODEL_9388, MODEL_9588};
 
 /// The board behind a [`Machine`].
 ///
@@ -31,14 +31,14 @@ pub struct Machine {
     /// Matrix position the 7980 is holding, so `key_up` releases the same
     /// contact the press selected.
     pressed_7980: Option<u8>,
-    /// Key the 9588 is holding, so `key_up` releases the same pin.
+    /// Key the JZ47x0 board is holding, so `key_up` releases the same pin.
     pressed_9588: Option<Key9588>,
+    /// The JZ47x0 board runs both the 9588 and the 9388 firmware; this records
+    /// which model id it reports to frontends.
+    jz_9388: bool,
 }
 
-/// Map a semantic key onto a 9588 front-panel key.
-///
-/// The 9588 panel has no letter keys, so only the navigation, confirm, exit
-/// and power keys exist; everything else is ignored.
+/// The 9388 and 9588 share front-panel codes. The SoC selects the wiring.
 fn key_9588(key: BbkKey) -> Option<Key9588> {
     Some(match key {
         BbkKey::OnOff => Key9588::Power,
@@ -65,6 +65,7 @@ impl Machine {
             board: Board::A(Box::new(emulator)),
             pressed_7980: None,
             pressed_9588: None,
+            jz_9388: false,
         }
     }
 
@@ -74,6 +75,7 @@ impl Machine {
             board: Board::B7980(Box::new(Bbk7980::new(nor, nand))),
             pressed_7980: None,
             pressed_9588: None,
+            jz_9388: false,
         }
     }
 
@@ -83,6 +85,18 @@ impl Machine {
             board: Board::Jz9588(Box::new(Bbk9588::new(image)?)),
             pressed_7980: None,
             pressed_9588: None,
+            jz_9388: false,
+        })
+    }
+
+    /// A 9388 board booting a raw NAND image. The 9388 shares the JZ47x0
+    /// board with the 9588; only the boot-time GPIO strapping differs.
+    pub fn new_9388(image: Vec<u8>) -> Result<Self, crate::bbk9588::boot::BootError> {
+        Ok(Self {
+            board: Board::Jz9588(Box::new(Bbk9588::new_9388(image)?)),
+            pressed_7980: None,
+            pressed_9588: None,
+            jz_9388: true,
         })
     }
 
@@ -90,7 +104,13 @@ impl Machine {
         match &self.board {
             Board::A(emu) => emu.model(),
             Board::B7980(_) => &MODEL_7980,
-            Board::Jz9588(_) => &MODEL_9588,
+            Board::Jz9588(_) => {
+                if self.jz_9388 {
+                    &MODEL_9388
+                } else {
+                    &MODEL_9588
+                }
+            }
         }
     }
 
@@ -100,6 +120,16 @@ impl Machine {
 
     /// True for the JZ4740 board that runs the 9588 firmware.
     pub fn is_9588(&self) -> bool {
+        matches!(self.board, Board::Jz9588(_)) && !self.jz_9388
+    }
+
+    /// True for the JZ4740 board that runs the 9388 firmware.
+    pub fn is_9388(&self) -> bool {
+        self.jz_9388
+    }
+
+    /// True for either model built on the JZ47x0 board.
+    pub fn is_jz47x0(&self) -> bool {
         matches!(self.board, Board::Jz9588(_))
     }
 
@@ -240,7 +270,7 @@ impl Machine {
         }
     }
 
-    /// Press a device key code (a skin click on the 7980 or 9588).
+    /// Press a device key code from a skin click.
     pub fn key_down_code(&mut self, code: u8) {
         match &mut self.board {
             Board::A(emu) => {
@@ -345,6 +375,65 @@ mod tests {
         assert_eq!(machine.key_code(BbkKey::Enter), Some(Key9588::Ok.code()));
         assert_eq!(machine.key_code(BbkKey::Insert), None);
         assert!(machine.board_7980().is_none());
+    }
+
+    /// The 9388 reuses the JZ47x0 board but reports its own model, and boots
+    /// with the 9388 card-detect strap set.
+    #[test]
+    fn the_9388_machine_reports_its_model_and_boots() {
+        let machine = Machine::new_9388(crate::bbk9588::boot::tests::synthetic_image())
+            .expect("machine must boot");
+        assert_eq!(machine.model().id, "9388");
+        assert!(machine.is_9388());
+        assert!(machine.is_jz47x0());
+        assert!(!machine.is_9588());
+        assert!(machine.emulator().is_none());
+        assert!(machine.board_9588().is_some());
+
+        // The 9388 boot strap holds PA24 high; the 9588 leaves port A low.
+        let strap = machine.board_9588().unwrap().soc.borrow().gpio_snapshot()[0].0;
+        assert_eq!(strap & 0x0100_0000, 0x0100_0000);
+
+        let m9588 = Machine::new_9588(crate::bbk9588::boot::tests::synthetic_image())
+            .expect("machine must boot");
+        let strap_9588 = m9588.board_9588().unwrap().soc.borrow().gpio_snapshot()[0].0;
+        assert_eq!(strap_9588 & 0x0100_0000, 0);
+    }
+
+    #[test]
+    fn model_9388_skin_and_semantic_keys_drive_the_same_pins() {
+        let mut machine =
+            Machine::new_9388(crate::bbk9588::boot::tests::synthetic_image()).unwrap();
+        let pins = |m: &Machine| {
+            m.board_9588()
+                .unwrap()
+                .soc
+                .borrow()
+                .gpio_snapshot()
+                .map(|p| p.0)
+        };
+        let released = pins(&machine);
+        for (code, key, port, bit) in [
+            (0, BbkKey::OnOff, 2, 26),
+            (1, BbkKey::Enter, 3, 0),
+            (2, BbkKey::Exit, 3, 5),
+            (3, BbkKey::Left, 3, 4),
+            (4, BbkKey::Down, 3, 1),
+            (5, BbkKey::Right, 3, 2),
+            (6, BbkKey::Up, 3, 6),
+        ] {
+            let mut pressed = released;
+            pressed[port] ^= 1 << bit;
+            assert_eq!(machine.key_code(key), Some(code));
+            machine.key_down_code(code);
+            assert_eq!(pins(&machine), pressed);
+            machine.key_up_code(code);
+            assert_eq!(pins(&machine), released);
+            machine.key_down(key);
+            assert_eq!(pins(&machine), pressed);
+            machine.key_up();
+            assert_eq!(pins(&machine), released);
+        }
     }
 
     /// A click on the 9588 shell is a click code; it has to pull that key's

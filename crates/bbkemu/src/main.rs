@@ -48,7 +48,7 @@ struct Cli {
     #[arg(short, long)]
     fullscreen: bool,
 
-    // BBK model: 4980, 4988, 7980 or 9588
+    // BBK model: 4980, 4988, 7980, 9588 or 9388
     #[arg(short, long, default_value = "4980")]
     model: String,
 
@@ -141,28 +141,37 @@ fn main() -> Result<()> {
     // Select model
     let bbk_model: &'static BbkModel = model::from_id(&cli.model).ok_or_else(|| {
         anyhow::anyhow!(
-            "unknown model '{}': expected 4980, 4988, 7980 or 9588",
+            "unknown model '{}': expected 4980, 4988, 7980, 9588 or 9388",
             cli.model
         )
     })?;
     let is_7980 = bbk_model.id == model::MODEL_7980.id;
-    let is_9588 = bbk_model.id == model::MODEL_9588.id;
+    let is_jz47x0 = bbk_model.id == model::MODEL_9588.id || bbk_model.id == model::MODEL_9388.id;
 
     log::info!("Creating emulator...");
-    let (mut machine, save_path, flash_path) = if is_9588 {
+    let (mut machine, save_path, flash_path) = if is_jz47x0 {
         if cli.game.is_some() {
             anyhow::bail!(
-                "the 9588 runs its own firmware and has no game-card slot; \
-                 run it without a GAME argument"
+                "the {} runs its own firmware and has no game-card slot; \
+                 run it without a GAME argument",
+                bbk_model.name
             );
         }
-        // The 9588 keeps its whole system on one NAND chip: the image is both
-        // firmware and storage, so there is no flash to write back.
-        let image = firmware::load_9588(&cli.system_dir)
-            .map_err(|error| anyhow::anyhow!("{}: {error}", bbk_model.name))?;
+        // Both JZ47x0 models keep their whole system on one NAND chip: the
+        // image is firmware and storage, so there is no flash to write back.
+        let image = if bbk_model.id == model::MODEL_9388.id {
+            firmware::load_9388(&cli.system_dir)
+        } else {
+            firmware::load_9588(&cli.system_dir)
+        }
+        .map_err(|error| anyhow::anyhow!("{}: {error}", bbk_model.name))?;
         log::info!("Firmware: {} byte NAND image", image.len());
-        let board = Machine::new_9588(image)
-            .map_err(|error| anyhow::anyhow!("{}: {error}", bbk_model.name))?;
+        let board = if bbk_model.id == model::MODEL_9388.id {
+            Machine::new_9388(image)
+        } else {
+            Machine::new_9588(image)
+        }
+        .map_err(|error| anyhow::anyhow!("{}: {error}", bbk_model.name))?;
         (board, PathBuf::new(), None)
     } else if is_7980 {
         if cli.game.is_some() {
@@ -302,7 +311,7 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
-    if !is_7980 && !is_9588 {
+    if !is_7980 && !is_jz47x0 {
         log::info!("Save file: {}", save_path.display());
     }
 
