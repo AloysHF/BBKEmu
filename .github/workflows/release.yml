@@ -769,6 +769,16 @@ jobs:
         with:
           path: artifacts
 
+      - name: Flatten artifacts
+        shell: bash
+        run: |
+          mkdir -p release-assets
+          find artifacts -type f \( \
+            -name '*.tar.gz' -o \
+            -name '*.zip' \
+          \) -exec cp {} release-assets/ \;
+          ls -la release-assets
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3
         with:
@@ -826,6 +836,6 @@ jobs:
             ### Browser (EmulatorJS)
             - `bbkemu-emulatorjs.zip` contains the wasm core bundles and
               metadata, ready to drop into an EmulatorJS `data/` directory.
-          files: artifacts/**/*
+          files: release-assets/*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
