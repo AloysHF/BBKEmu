@@ -164,23 +164,6 @@ impl Canvas {
         });
     }
 
-    fn ellipse_alpha(&mut self, cx: i32, cy: i32, rx: i32, ry: i32, color: u32, alpha: u32) {
-        if rx <= 0 || ry <= 0 {
-            return;
-        }
-        for y in cy - ry..=cy + ry {
-            for x in cx - rx..=cx + rx {
-                let dx = (x - cx) as i64;
-                let dy = (y - cy) as i64;
-                if dx * dx * (ry as i64 * ry as i64) + dy * dy * (rx as i64 * rx as i64)
-                    <= (rx as i64 * rx as i64 * ry as i64 * ry as i64)
-                {
-                    self.blend(x, y, color, alpha);
-                }
-            }
-        }
-    }
-
     fn ellipse_paint(
         &mut self,
         cx: i32,

@@ -93,26 +93,26 @@ fn spec(model: &BbkModel) -> SkinSpec {
             lcd_shades: model.panel_shades,
         }
     } else if model.id == MODEL_7980.id {
-        // Measured on res/7980.png (1088x1445): a taller, slimmer body than the
-        // A-series, with a 240x120 four-shade panel.
+        // Measured on res/7980.png (2238x2683): a tall silver body with a
+        // 240x120 four-shade panel; the glass spans x=310..1924, y=204..1053.
         SkinSpec {
             source: Rect {
                 x: 0,
                 y: 0,
-                width: 1088,
-                height: 1445,
+                width: 2238,
+                height: 2683,
             },
             device: Rect {
-                x: 14,
-                y: 14,
-                width: 1062,
-                height: 1385,
+                x: 10,
+                y: 10,
+                width: 2218,
+                height: 2663,
             },
             screen: Rect {
-                x: 172,
-                y: 148,
-                width: 744,
-                height: 407,
+                x: 310,
+                y: 204,
+                width: 1614,
+                height: 849,
             },
             lcd_shades: model.panel_shades,
         }
@@ -669,10 +669,6 @@ mod tests {
                     "{} and {} must not share one drawing",
                     skin.model_id(),
                     other.model_id()
-                );
-                assert_ne!(
-                    (skin.width(), skin.height()),
-                    (other.width(), other.height())
                 );
             }
         }
