@@ -10,12 +10,14 @@ use bbkemu_core::model::BbkModel;
 
 use super::{KeyRegion, Rect};
 
+mod bbk3288;
 mod bbk4980;
 mod bbk4988;
 mod bbk7980;
 mod bbk9388;
 mod bbk9588;
 mod font;
+mod kit;
 
 /// Letter, suffix and superscript sizes shared by the key caps of both models.
 pub(super) const SZ_LETTER: u8 = 42;
@@ -972,6 +974,37 @@ pub(super) fn draw_9588(canvas: &mut Canvas) -> Vec<KeyRegion> {
 pub(super) const BODY_9588: Rect = bbk9588::BODY;
 pub(super) const GLASS_9588: Rect = bbk9588::GLASS;
 pub(super) const MODEL_ID_9588: &str = bbk9588::MODEL_ID;
+
+/// Geometry and drawing entry point of a reference-measured shell.
+pub(super) struct NewShell {
+    pub(super) source: (usize, usize),
+    pub(super) device: Rect,
+    pub(super) glass: Rect,
+    pub(super) colour: bool,
+    pub(super) draw: fn(&mut Canvas) -> Vec<KeyRegion>,
+}
+
+macro_rules! new_shells {
+    ($($module:ident => $id:literal),* $(,)?) => {
+        /// Look up the measured shell of one of the newer models by its id.
+        pub(super) fn new_shell(id: &str) -> Option<NewShell> {
+            match id {
+                $($id => Some(NewShell {
+                    source: $module::SOURCE,
+                    device: $module::DEVICE,
+                    glass: $module::GLASS,
+                    colour: $module::COLOUR,
+                    draw: $module::draw,
+                }),)*
+                _ => None,
+            }
+        }
+    };
+}
+
+new_shells! {
+    bbk3288 => "3288",
+}
 
 /// Draw the 9388 shell. Like the 9588 it runs its own JZ47x0 machine and has
 /// its own entry point.

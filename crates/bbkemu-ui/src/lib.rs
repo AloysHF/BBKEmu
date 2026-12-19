@@ -63,6 +63,19 @@ struct SkinSpec {
 }
 
 fn spec(model: &BbkModel) -> SkinSpec {
+    if let Some(shell) = code_skin::new_shell(model.id) {
+        return SkinSpec {
+            source: Rect {
+                x: 0,
+                y: 0,
+                width: shell.source.0,
+                height: shell.source.1,
+            },
+            device: shell.device,
+            screen: shell.glass,
+            lcd_shades: model.panel_shades,
+        };
+    }
     if model.id == MODEL_9588.id {
         spec_9588()
     } else if model.id == MODEL_9388.id {
@@ -148,6 +161,13 @@ fn spec(model: &BbkModel) -> SkinSpec {
 /// A-series, four shades at 240x120 for the 7980. Frontends that show the bare
 /// LCD size their buffer and geometry from this.
 pub fn panel_geometry(model: &BbkModel) -> Geometry {
+    if let Some(shell) = code_skin::new_shell(model.id) {
+        return if shell.colour {
+            bbkemu_core::bbk9588::lcd::geometry()
+        } else {
+            Geometry::monochrome(usize::from(model.lcd_width), usize::from(model.lcd_height))
+        };
+    }
     if model.id == MODEL_7980.id {
         bbkemu_core::bbk7980::lcd::geometry()
     } else if model.id == MODEL_9588.id || model.id == MODEL_9388.id {
@@ -243,6 +263,9 @@ impl DeviceSkin {
     /// Render the shell of `model` at `display_scale` (same scale meaning as
     /// the LCD window: 4 produces a 600px-tall device image by default).
     pub fn code(model: &'static BbkModel, display_scale: u32) -> Result<Self> {
+        if let Some(shell) = code_skin::new_shell(model.id) {
+            return Self::shell_measured(model, shell, display_scale);
+        }
         if model.id == MODEL_9588.id {
             return Self::shell_9588(display_scale);
         }
@@ -264,6 +287,49 @@ impl DeviceSkin {
             height,
         );
 
+        Ok(Self {
+            model_id: model.id,
+            width,
+            height,
+            pixels,
+            spec,
+            panel: panel_geometry(model),
+            keys,
+        })
+    }
+
+    /// Render one of the reference-measured shells at `display_scale`.
+    fn shell_measured(
+        model: &'static BbkModel,
+        shell: code_skin::NewShell,
+        display_scale: u32,
+    ) -> Result<Self> {
+        anyhow::ensure!(
+            display_scale > 0,
+            "device skin scale must be greater than zero"
+        );
+        let spec = spec(model);
+        let height = (display_scale as usize)
+            .checked_mul(HEIGHT_PER_SCALE)
+            .context("device skin height overflow")?;
+        let width = spec
+            .device
+            .width
+            .checked_mul(height)
+            .context("device skin width overflow")?
+            / spec.device.height;
+        let mut canvas = code_skin::Canvas::new(spec.source.width, spec.source.height, 0x00EF_F1F4);
+        let keys = (shell.draw)(&mut canvas);
+        let pixels = canvas.resize(
+            (
+                spec.device.x,
+                spec.device.y,
+                spec.device.width,
+                spec.device.height,
+            ),
+            width,
+            height,
+        );
         Ok(Self {
             model_id: model.id,
             width,
@@ -878,6 +944,107 @@ mod tests {
                             (screen_x0..screen_x1).contains(&x)
                                 && (screen_y0..screen_y1).contains(&y),
                             "pixel ({x}, {y}) changed outside the screen rectangle"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// Models whose shells are measured from the newer reference art and
+    /// registered in `BbkModel` ahead of full machine support.
+    const NEW_MODEL_IDS: [&str; 1] = ["3288"];
+
+    fn new_models() -> Vec<&'static BbkModel> {
+        NEW_MODEL_IDS
+            .iter()
+            .map(|id| bbkemu_core::model::from_id(id).expect("model must be registered"))
+            .collect()
+    }
+
+    #[test]
+    fn new_models_render_distinct_measured_shells() {
+        let models = new_models();
+        let skins: Vec<DeviceSkin> = models
+            .iter()
+            .map(|model| DeviceSkin::code(model, 2).expect("skin must render"))
+            .collect();
+        for (index, skin) in skins.iter().enumerate() {
+            let model = models[index];
+            assert_eq!(skin.model_id(), model.id);
+            assert_eq!(skin.panel(), panel_geometry(model));
+            assert_eq!(skin.lcd_shades(), model.panel_shades);
+            assert!(skin.width() <= MAX_DEVICE_SIZE.0, "{} is wider", model.id);
+            for other in &skins[index + 1..] {
+                assert_ne!(
+                    fingerprint(&skin.pixels),
+                    fingerprint(&other.pixels),
+                    "{} and {} must not share one drawing",
+                    skin.model_id(),
+                    other.model_id()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn new_model_keys_are_clickable_and_clear_of_the_screen() {
+        for model in new_models() {
+            for scale in [1, 2, 4] {
+                let skin = DeviceSkin::code(model, scale).expect("skin must render");
+                for region in &skin.keys {
+                    for dx in [1, 2, 3] {
+                        for dy in [1, 2, 3] {
+                            let x = region.rect.x + region.rect.width * dx / 4;
+                            let y = region.rect.y + region.rect.height * dy / 4;
+                            assert_eq!(
+                                skin.hit_test(skin.scale_x(x), skin.scale_y(y)),
+                                Some(region.key),
+                                "{}/{} dead at scale {scale}",
+                                model.id,
+                                region.key.name()
+                            );
+                        }
+                    }
+                }
+                let screen = skin.spec.screen;
+                let x = skin.scale_x(screen.x + screen.width / 2);
+                let y = skin.scale_y(screen.y + screen.height / 2);
+                assert_eq!(
+                    skin.hit_test(x, y),
+                    None,
+                    "{} screen is clickable",
+                    model.id
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn new_model_lcd_overlay_stays_inside_the_screen() {
+        for model in new_models() {
+            let skin = DeviceSkin::code(model, 1).expect("skin must render");
+            let geometry = panel_geometry(model);
+            let blank = Frame::blank(geometry);
+            let mut output = Vec::new();
+            skin.render_into(&blank, None, &mut output);
+            let blank_buffer = output.clone();
+            let filled = Frame::new(geometry, vec![geometry.levels - 1; geometry.pixels()]);
+            skin.render_into(&filled, None, &mut output);
+            assert_ne!(blank_buffer, output, "{} LCD overlay must show", model.id);
+            let screen = skin.spec.screen;
+            let (x0, y0) = (skin.scale_x(screen.x), skin.scale_y(screen.y));
+            let (x1, y1) = (
+                skin.scale_x(screen.x + screen.width),
+                skin.scale_y(screen.y + screen.height),
+            );
+            for y in 0..skin.height() {
+                for x in 0..skin.width() {
+                    if blank_buffer[y * skin.width + x] != output[y * skin.width + x] {
+                        assert!(
+                            (x0..x1).contains(&x) && (y0..y1).contains(&y),
+                            "{} changed pixel ({x}, {y}) outside the screen",
+                            model.id
                         );
                     }
                 }
