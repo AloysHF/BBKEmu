@@ -12,6 +12,7 @@ use super::{KeyRegion, Rect};
 
 mod bbk3288;
 mod bbk3289;
+mod bbk3680;
 mod bbk4980;
 mod bbk4988;
 mod bbk7980;
@@ -1004,6 +1005,7 @@ macro_rules! new_shells {
 }
 
 new_shells! {
+    bbk3680 => "3680",
     bbk3289 => "3289",
     bbk3288 => "3288",
 }
