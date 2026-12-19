@@ -250,7 +250,7 @@ unsafe impl Sync for RetroVariable {}
 static CORE_OPTION_VARIABLES: &[RetroVariable] = &[
     RetroVariable {
         key: c"bbkemu_model".as_ptr(),
-        value: c"BBK Model; 4980|4988|7980|9588|9388|9188|9288|9288S|9288T".as_ptr(),
+        value: c"BBK Model; 4980|4988|7980|9588|9388|9188|9288|9288S|9288T|9688".as_ptr(),
     },
     #[cfg(not(target_os = "emscripten"))]
     RetroVariable {
@@ -985,8 +985,7 @@ pub unsafe extern "C" fn retro_load_game(info: *const RetroGameInfo) -> bool {
         #[cfg(not(target_os = "emscripten"))]
         let bbk_model = selected_model();
         let is_7980 = bbk_model.id == model::MODEL_7980.id;
-        let is_jz47x0 =
-            bbk_model.id == model::MODEL_9588.id || bbk_model.id == model::MODEL_9388.id;
+        let is_jz47x0 = matches!(bbk_model.id, "9588" | "9388" | "9688");
 
         let content_path = if info.is_null() || (*info).path.is_null() {
             None
@@ -1012,7 +1011,15 @@ pub unsafe extern "C" fn retro_load_game(info: *const RetroGameInfo) -> bool {
             .as_ref()
             .is_none_or(|machine| machine.model().id != bbk_model.id);
         if needs_model || is_7980 || is_jz47x0 || bbk_model.is_s1c33() || bbk_model.id == "9188" {
-            let machine = if bbk_model.id == "9188" {
+            let machine = if bbk_model.id == "9688" {
+                match firmware_root()
+                    .ok_or_else(|| "Missing system directory".to_string())
+                    .and_then(|dir| Machine::boot_9688(&dir, content.take()))
+                {
+                    Ok(board) => board,
+                    Err(e) => return fail(&e),
+                }
+            } else if bbk_model.id == "9188" {
                 match firmware_root()
                     .ok_or_else(|| "Missing system directory".to_string())
                     .and_then(|dir| Machine::boot_9188(&dir, content.take()))
@@ -1210,20 +1217,14 @@ pub unsafe extern "C" fn retro_load_game(info: *const RetroGameInfo) -> bool {
             apply_joypad_remapping_for_model(bbk_model);
             log_message(
                 RETRO_LOG_INFO,
-                &format!(
-                    "BBKEmu: {} firmware booted (content is the NAND image)",
-                    bbk_model.id
-                ),
+                &format!("BBKEmu: {} firmware booted", bbk_model.id),
             );
             return true;
         }
 
         if is_7980 {
             apply_joypad_remapping_for_model(bbk_model);
-            log_message(
-                RETRO_LOG_INFO,
-                "BBKEmu: 7980 firmware booted (content is the NAND image)",
-            );
+            log_message(RETRO_LOG_INFO, "BBKEmu: 7980 firmware booted");
             return true;
         }
 
@@ -1380,7 +1381,7 @@ pub extern "C" fn retro_run() {
 
                 // 2. Handle joypad input
                 if let Some(input_cb) = INPUT_STATE_CB {
-                    if machine.model().id == "9288S" {
+                    if machine.model().has_touch() {
                         const POINTER: u32 = 6;
                         let point = if input_cb(0, POINTER, 0, 2) != 0 {
                             let axis = |id| (input_cb(0, POINTER, 0, id) as i32 + 32768) as usize;
@@ -1388,7 +1389,10 @@ pub extern "C" fn retro_run() {
                             #[cfg(not(target_os = "emscripten"))]
                             let point = PRESENTATION.as_ref().and_then(|p| p.panel_point(x, y));
                             #[cfg(target_os = "emscripten")]
-                            let point = Some((x * 160 / 65536, y * 240 / 65536));
+                            let point = Some((
+                                x * machine.model().lcd_width as usize / 65536,
+                                y * machine.model().lcd_height as usize / 65536,
+                            ));
                             point
                         } else {
                             None

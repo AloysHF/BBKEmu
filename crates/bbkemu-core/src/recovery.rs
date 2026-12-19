@@ -1,4 +1,4 @@
-//! Build the 9188's FAT16 volume in memory from a recovery tree.
+//! Build FAT16 volumes in memory from a recovery tree.
 //! Guest writes never reach the host directory.
 use std::{
     fs,
@@ -6,13 +6,25 @@ use std::{
     path::Path,
 };
 
-const PART: usize = 31;
-const SECTORS: usize = 0x3cfe0;
-const FAT: usize = 32;
-const ROOT: usize = PART + 1 + 2 * FAT;
-const DATA: usize = ROOT + 28;
+#[derive(Clone, Copy)]
+struct Layout {
+    part: usize,
+    sectors: usize,
+    fat: usize,
+    root_sectors: usize,
+    large_page: bool,
+}
+impl Layout {
+    fn root(self) -> usize {
+        self.part + 1 + 2 * self.fat
+    }
+    fn data(self) -> usize {
+        self.root() + self.root_sectors
+    }
+}
 const CLUSTER: usize = 16384;
 struct Volume {
+    layout: Layout,
     image: Vec<u8>,
     fat: Vec<u8>,
     next: usize,
@@ -76,15 +88,41 @@ fn name_entries(name: &str, number: usize, entries: &mut Vec<u8>) -> io::Result<
 }
 impl Volume {
     fn write(&mut self, pos: usize, bytes: &[u8]) {
+        if self.layout.large_page {
+            return self.write_nand(pos, bytes);
+        }
         if pos + bytes.len() > self.image.len() {
             self.image.resize(pos + bytes.len(), 0);
         }
         self.image[pos..pos + bytes.len()].copy_from_slice(bytes)
     }
+    // The 9688 translation layer reads a generation and logical block
+    // number at spare offsets 58 and 60. Leave unused pages erased.
+    const STRIDE: usize = 2112;
+    fn write_nand(&mut self, mut pos: usize, mut bytes: &[u8]) {
+        const STRIDE: usize = Volume::STRIDE;
+        const BLOCK: usize = 113;
+        while !bytes.is_empty() {
+            let page = pos / 2048;
+            let off = pos % 2048;
+            let n = bytes.len().min(2048 - off);
+            let start = (page + BLOCK * 64) * STRIDE;
+            let data = &mut self.image[start..start + STRIDE];
+            if data[2049] == 255 {
+                data[..2048].fill(0);
+                data[2049..2052].copy_from_slice(&[0, 63, 0]);
+                data[2106..2108].copy_from_slice(&1u16.to_le_bytes());
+                data[2108..2110].copy_from_slice(&((page / 64) as u16).to_le_bytes());
+            }
+            data[off..off + n].copy_from_slice(&bytes[..n]);
+            pos += n;
+            bytes = &bytes[n..];
+        }
+    }
     fn allocate(&mut self, count: usize) -> io::Result<usize> {
         let start = self.next;
-        if count > 2 + (PART + SECTORS - DATA) / 32 - start {
-            return Err(io::Error::other("9188 recovery tree exceeds NAND capacity"));
+        if count > 2 + (self.layout.part + self.layout.sectors - self.layout.data()) / 32 - start {
+            return Err(io::Error::other("recovery tree exceeds NAND capacity"));
         }
         self.next += count;
         for i in start..self.next {
@@ -131,14 +169,17 @@ impl Volume {
                 for offset in (0..size).step_by(CLUSTER) {
                     let n = CLUSTER.min(size - offset);
                     file.read_exact(&mut buffer[..n])?;
-                    self.write(DATA * 512 + (first - 2) * CLUSTER + offset, &buffer[..n]);
+                    self.write(
+                        self.layout.data() * 512 + (first - 2) * CLUSTER + offset,
+                        &buffer[..n],
+                    );
                 }
                 (first, size)
             };
             entries.extend(entry(&alias, first, len, ty.is_dir()));
             if entries.len()
                 > if cluster == 0 {
-                    (DATA - ROOT) * 512
+                    self.layout.root_sectors * 512
                 } else {
                     CLUSTER
                 }
@@ -151,7 +192,7 @@ impl Volume {
         }
         entries.resize(
             if cluster == 0 {
-                (DATA - ROOT) * 512
+                self.layout.root_sectors * 512
             } else {
                 CLUSTER
             },
@@ -159,9 +200,9 @@ impl Volume {
         );
         self.write(
             if cluster == 0 {
-                ROOT * 512
+                self.layout.root() * 512
             } else {
-                DATA * 512 + (cluster - 2) * CLUSTER
+                self.layout.data() * 512 + (cluster - 2) * CLUSTER
             },
             &entries,
         );
@@ -170,33 +211,96 @@ impl Volume {
 }
 
 pub fn build(path: &Path) -> io::Result<Vec<u8>> {
+    build_fat(
+        path,
+        Layout {
+            part: 31,
+            sectors: 0x3cfe0,
+            fat: 32,
+            root_sectors: 28,
+            large_page: false,
+        },
+    )
+}
+
+pub fn build_9688(path: &Path) -> io::Result<Vec<u8>> {
+    build_fat(
+        path,
+        Layout {
+            part: 32,
+            sectors: 0xf7ae0,
+            fat: 124,
+            root_sectors: 32,
+            large_page: true,
+        },
+    )
+}
+
+fn build_fat(path: &Path, layout: Layout) -> io::Result<Vec<u8>> {
+    let Layout {
+        part,
+        sectors,
+        fat: fat_len,
+        root_sectors,
+        large_page,
+    } = layout;
     let mut v = Volume {
-        image: Vec::new(),
-        fat: vec![0; 512 * FAT],
+        layout,
+        image: if large_page {
+            vec![255; 4096 * 64 * Volume::STRIDE]
+        } else {
+            Vec::new()
+        },
+        fat: vec![0; 512 * fat_len],
         next: 2,
     };
     // OS2 checks the MBR prefix before accepting an existing disk.
     let mut mbr = [0; 512];
-    mbr[0] = 0xfb;
-    mbr[446..454].copy_from_slice(&[128, 1, 1, 0, 6, 4, 12, 15]);
-    mbr[454..458].copy_from_slice(&(PART as u32).to_le_bytes());
-    mbr[458..462].copy_from_slice(&(SECTORS as u32).to_le_bytes());
+    if large_page {
+        mbr[446..454].copy_from_slice(&[0, 1, 1, 0, 6, 254, 255, 255]);
+    } else {
+        mbr[0] = 0xfb;
+        mbr[446..454].copy_from_slice(&[128, 1, 1, 0, 6, 4, 12, 15]);
+    }
+    mbr[454..458].copy_from_slice(&(part as u32).to_le_bytes());
+    mbr[458..462].copy_from_slice(&(sectors as u32).to_le_bytes());
     mbr[510..].copy_from_slice(&[85, 170]);
     v.write(0, &mbr);
     let mut boot = [0; 512];
     boot[..11].copy_from_slice(b"\xeb\x3c\x90MSWIN4.1");
     boot[11..28].copy_from_slice(&[
-        0, 2, 32, 1, 0, 2, 192, 1, 0, 0, 248, FAT as u8, 0, 63, 0, 255, 0,
+        0,
+        2,
+        32,
+        1,
+        0,
+        2,
+        192,
+        1,
+        0,
+        0,
+        248,
+        fat_len as u8,
+        0,
+        63,
+        0,
+        255,
+        0,
     ]);
+    boot[17..19].copy_from_slice(&((root_sectors * 16) as u16).to_le_bytes());
     boot[28..36].copy_from_slice(&mbr[454..462]);
     boot[36..43].copy_from_slice(&[128, 0, 41, 64, 71, 136, 150]);
-    boot[43..62].copy_from_slice(b"BBK9188    FAT16   ");
+    boot[43..62].copy_from_slice(if large_page {
+        b"BBK9688    FAT16   "
+    } else {
+        b"BBK9188    FAT16   "
+    });
     boot[510..].copy_from_slice(&[85, 170]);
-    v.write(PART * 512, &boot);
+    v.write(part * 512, &boot);
     v.fat[..4].copy_from_slice(&[248, 255, 255, 255]);
     v.directory(path, 0, 0)?;
     let fat = std::mem::take(&mut v.fat);
-    for sector in [PART + 1, PART + 1 + FAT] {
+    for sector in [part + 1, part + 1 + fat_len] {
         v.write(sector * 512, &fat)
     }
     Ok(v.image)

@@ -20,6 +20,7 @@ use super::msc::Msc;
 pub enum Board {
     /// The 9588 board.
     Model9588,
+    Model9688,
     /// The 9388 board.
     Model9388,
 }
@@ -29,7 +30,7 @@ impl Board {
     pub fn gpio_pin(self) -> [u32; 4] {
         match self {
             // Port D bit 23 idles low; the 9588 firmware samples it at boot.
-            Board::Model9588 => [0, 0x7800_0000, 0x4800_0000, 0x2020_0000],
+            Board::Model9588 | Board::Model9688 => [0, 0x7800_0000, 0x4800_0000, 0x2020_0000],
             // PA24: no card. PC0/5/25: no alarm, pen or charger.
             // PC30 also supplies NAND ready to the shared boot loader.
             // PC26 idles low (power). PD0..6 idle high and PD7 is unlocked.
@@ -160,6 +161,17 @@ impl Key {
 
     /// GPIO port and bit mask on the selected board.
     pub const fn wiring_for(self, board: Board) -> (usize, u32) {
+        if let Board::Model9688 = board {
+            return match self {
+                Key::Power => (3, 1 << 29),
+                Key::Left => (1, 1 << 27),
+                Key::Cancel => (1, 1 << 28),
+                Key::Ok => (1, 1 << 29),
+                Key::Right => (1, 1 << 30),
+                Key::Up => (3, 1 << 21),
+                Key::Down => (2, 1 << 27),
+            };
+        }
         if let Board::Model9388 = board {
             // The 9388 keypad ISR labels PD3 as voice. Power has its own ISR.
             return match self {
@@ -576,6 +588,16 @@ impl Soc {
     /// machine; timer compare events raise TCU IRQs.
     pub fn advance(&mut self, cycles: u64) {
         self.cycles = self.cycles.wrapping_add(cycles);
+        if self.touch_down
+            && self.board == Board::Model9688
+            && self.cycles.is_multiple_of(200_000)
+            && self.sadc_control & 4 == 0
+        {
+            self.sadc_status |= 4;
+            self.sadc_touch_count = 2;
+            self.sadc_touch_head = 0;
+            self.set_irq(irq::SADC, true);
+        }
         if self.sadc_pending != 0 {
             if self.sadc_countdown <= cycles {
                 self.sadc_countdown = 0;
@@ -1240,7 +1262,7 @@ impl Soc {
             sadc::CONTROL => self.sadc_control,
             sadc::STATE => {
                 let mut status = self.sadc_status;
-                if self.touch_down {
+                if self.board != Board::Model9688 && self.touch_down {
                     status |= sadc::STATE_PEND;
                 }
                 status
@@ -1264,7 +1286,12 @@ impl Soc {
             }
             sadc::CONFIG => self.sadc_config = value,
             sadc::CONTROL => self.sadc_control = value & 0x1f,
-            sadc::STATE => self.sadc_status &= !(value & 0x1f),
+            sadc::STATE => {
+                self.sadc_status &= !(value & 0x1f);
+                if self.board == Board::Model9688 {
+                    self.set_irq(irq::SADC, false);
+                }
+            }
             sadc::SAME => self.sadc_same = value,
             sadc::WAIT => self.sadc_wait = value,
             sadc::TOUCH => {
@@ -1319,7 +1346,7 @@ impl Soc {
     /// also latches the port so a plugged cable wakes the idle loop.
     pub fn set_usb_power(&mut self, connected: bool) {
         let (port, mask) = match self.board {
-            Board::Model9588 => (1, 1 << 18),
+            Board::Model9588 | Board::Model9688 => (1, 1 << 18),
             Board::Model9388 => (2, 1 << 25),
         };
         self.drive_pin(port, mask, !connected);
@@ -1337,6 +1364,25 @@ impl Soc {
         } else {
             self.sadc_touch_count = 0;
             self.sadc_status &= !(sadc::STATE_PEND | sadc::STATE_PENU);
+        }
+    }
+
+    /// Pack X/Y and a pressure pair in the two SADC FIFO words.
+    pub fn touch_9688(&mut self, point: Option<(usize, usize)>) {
+        let down = point.is_some();
+        if let Some((x, y)) = point {
+            let x = 3884 - x.min(239) as u32 * 154 / 10;
+            let y = 132 + y.min(319) as u32 * 118 / 10;
+            self.sadc_touch = [x | (y << 16), 1024 | (2048 << 16)];
+        }
+        if self.touch_down != down {
+            self.touch_down = down;
+            self.sadc_status = if down {
+                sadc::STATE_PEND
+            } else {
+                sadc::STATE_PENU
+            };
+            self.set_irq(irq::SADC, true);
         }
     }
 
@@ -1358,7 +1404,9 @@ impl Soc {
         self.emc_regs[index] = value;
         // NFCR.START: the NAND transfer completes immediately in the model,
         // so raise NFINTS.DONE which the loader polls at +0x114.
-        if offset == 0x100 && value & 0x10 != 0 {
+        if offset == 0x100
+            && (value & 0x10 != 0 || self.board == Board::Model9688 && value & 1 != 0)
+        {
             self.emc_regs[0x114 / 4] |= 0x08 | 0x04;
         }
         if offset == 0x114 {
@@ -1583,6 +1631,20 @@ mod tests {
         assert_eq!(soc.read_at(GPIO_BASE, 0x60, 4), idle);
         assert_eq!(soc.read_at(GPIO_BASE, 0x88, 4), 0);
         assert_eq!(soc.irq & (1 << irq::GPIO2), 0);
+    }
+
+    #[test]
+    fn model_9688_touch_latches_coordinates_and_pressure_until_pen_up() {
+        let mut soc = Soc::new_for(Board::Model9688);
+        soc.touch_9688(Some((10, 10)));
+        assert_eq!(soc.sadc_read(sadc::STATE), sadc::STATE_PEND);
+        soc.sadc_write(sadc::STATE, sadc::STATE_PEND);
+        soc.advance(200_000);
+        assert_eq!(soc.sadc_read(sadc::STATE), 4);
+        assert_eq!(soc.sadc_read(sadc::TOUCH), 3730 | (250 << 16));
+        assert_eq!(soc.sadc_read(sadc::TOUCH), 1024 | (2048 << 16));
+        soc.touch_9688(None);
+        assert_eq!(soc.sadc_read(sadc::STATE), sadc::STATE_PENU);
     }
 
     #[test]

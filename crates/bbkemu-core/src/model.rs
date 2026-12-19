@@ -269,9 +269,7 @@ pub const MODEL_9288: BbkModel = BbkModel {
     panel_shades: [0x0088_9E95, 0x0010_1410, 0, 0],
 };
 
-/// BBK 9688. A direct-colour portrait dictionary. Its board is not wired up
-/// yet, so only the id, name and panel size are meaningful; the panel size is
-/// inferred from the reference art (240x320 colour like the 9588).
+/// BBK 9688 with a portrait RGB565 touch panel.
 pub const MODEL_9688: BbkModel = BbkModel {
     id: "9688",
     name: "9688",
@@ -308,6 +306,10 @@ pub const MODEL_9288S: BbkModel = BbkModel {
 };
 
 impl BbkModel {
+    pub fn has_touch(&self) -> bool {
+        matches!(self.id, "9288S" | "9688")
+    }
+
     pub fn is_s1c33(&self) -> bool {
         matches!(self.id, "9288" | "9288S" | "9288T")
     }

@@ -35,9 +35,6 @@ pub struct Machine {
     pressed_7980: Option<u8>,
     /// Key the JZ47x0 board is holding, so `key_up` releases the same pin.
     pressed_9588: Option<Key9588>,
-    /// The JZ47x0 board runs both the 9588 and the 9388 firmware; this records
-    /// which model id it reports to frontends.
-    jz_9388: bool,
 }
 
 /// The 9388 and 9588 share front-panel codes. The SoC selects the wiring.
@@ -67,7 +64,6 @@ impl Machine {
             board: Board::A(Box::new(emulator)),
             pressed_7980: None,
             pressed_9588: None,
-            jz_9388: false,
         }
     }
 
@@ -77,7 +73,6 @@ impl Machine {
             board: Board::B7980(Box::new(Bbk7980::new(nor, nand))),
             pressed_7980: None,
             pressed_9588: None,
-            jz_9388: false,
         }
     }
 
@@ -87,7 +82,6 @@ impl Machine {
             board: Board::Jz9588(Box::new(Bbk9588::new(image)?)),
             pressed_7980: None,
             pressed_9588: None,
-            jz_9388: false,
         })
     }
 
@@ -98,7 +92,22 @@ impl Machine {
             board: Board::Jz9588(Box::new(Bbk9588::new_9388(image)?)),
             pressed_7980: None,
             pressed_9588: None,
-            jz_9388: true,
+        })
+    }
+
+    pub fn boot_9688(root: &std::path::Path, kernel: Option<Vec<u8>>) -> Result<Self, String> {
+        let dir = crate::firmware::firmware_dir(root, &crate::model::MODEL_9688)
+            .ok_or("Missing 9688 firmware directory")?;
+        let path = dir.join("底层升级4740").join("C100.bin");
+        let kernel = match kernel {
+            Some(bytes) => bytes,
+            None => std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?,
+        };
+        let board = Bbk9588::new_9688(&kernel, &dir.join("系统数据"))?;
+        Ok(Self {
+            board: Board::Jz9588(Box::new(board)),
+            pressed_7980: None,
+            pressed_9588: None,
         })
     }
 
@@ -115,7 +124,6 @@ impl Machine {
             board: Board::B9188(Box::new(crate::bbk9188::Machine::new(image, &recovery)?)),
             pressed_7980: None,
             pressed_9588: None,
-            jz_9388: false,
         })
     }
 
@@ -142,7 +150,6 @@ impl Machine {
             board: Board::Epson(Box::new(crate::s1c33::Machine::new(model, image)?)),
             pressed_7980: None,
             pressed_9588: None,
-            jz_9388: false,
         })
     }
     pub fn s1c33(&self) -> Option<&crate::s1c33::Machine> {
@@ -158,11 +165,12 @@ impl Machine {
             Board::B7980(_) => &MODEL_7980,
             Board::B9188(_) => &crate::model::MODEL_9188,
             Board::Epson(b) => b.model,
-            Board::Jz9588(_) => {
-                if self.jz_9388 {
-                    &MODEL_9388
-                } else {
-                    &MODEL_9588
+            Board::Jz9588(board) => {
+                use crate::bbk9588::soc::Board::*;
+                match board.soc.borrow().board {
+                    Model9388 => &MODEL_9388,
+                    Model9588 => &MODEL_9588,
+                    Model9688 => &crate::model::MODEL_9688,
                 }
             }
         }
@@ -174,15 +182,15 @@ impl Machine {
 
     /// True for the JZ4740 board that runs the 9588 firmware.
     pub fn is_9588(&self) -> bool {
-        matches!(self.board, Board::Jz9588(_)) && !self.jz_9388
+        self.model().id == "9588"
     }
 
     /// True for the JZ4740 board that runs the 9388 firmware.
     pub fn is_9388(&self) -> bool {
-        self.jz_9388
+        self.model().id == "9388"
     }
 
-    /// True for either model built on the JZ47x0 board.
+    /// True for any model built on the JZ47x0 board.
     pub fn is_jz47x0(&self) -> bool {
         matches!(self.board, Board::Jz9588(_))
     }
@@ -294,13 +302,18 @@ impl Machine {
         match &self.board {
             Board::B9188(_) | Board::A(_) | Board::Epson(_) => Some(key as u8),
             Board::B7980(_) => bbk7980::position(key),
+            Board::Jz9588(_) if self.model().id == "9688" => Some(key as u8),
             Board::Jz9588(_) => key_9588(key).map(Key9588::code),
         }
     }
 
     pub fn set_touch(&mut self, point: Option<(usize, usize)>) {
-        if let Board::Epson(b) = &mut self.board {
-            b.set_touch(point)
+        match &mut self.board {
+            Board::Epson(b) => b.set_touch(point),
+            Board::Jz9588(b) if b.soc.borrow().board == crate::bbk9588::soc::Board::Model9688 => {
+                b.soc.borrow_mut().touch_9688(point)
+            }
+            _ => {}
         }
     }
 
@@ -346,6 +359,12 @@ impl Machine {
 
     /// Press a device key code from a skin click.
     pub fn key_down_code(&mut self, code: u8) {
+        if self.model().id == "9688" {
+            if let Some(key) = BbkKey::from_code(code) {
+                self.key_down(key)
+            }
+            return;
+        }
         match &mut self.board {
             Board::B9188(b) => b.set_key(BbkKey::from_code(code)),
             Board::Epson(b) => b.set_key(BbkKey::from_code(code)),
@@ -370,6 +389,9 @@ impl Machine {
 
     /// Release a device key code.
     pub fn key_up_code(&mut self, code: u8) {
+        if self.model().id == "9688" {
+            return self.key_up();
+        }
         match &mut self.board {
             Board::B9188(b) => b.set_key(None),
             Board::Epson(b) => b.set_key(None),
@@ -402,6 +424,56 @@ impl Machine {
 mod tests {
     use super::*;
     use crate::model::{MODEL_4980, MODEL_7980};
+
+    #[test]
+    #[ignore = "requires BBKEMU_SYSTEM_DIR and the 9688 JZ4740 recovery package"]
+    fn boot_9688_calibrate_and_open_desktop() {
+        let root = std::path::PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());
+        let mut machine = Machine::boot_9688(&root, None).unwrap();
+        assert_eq!(machine.model().id, "9688");
+        let run_to = |m: &mut Machine, millions: u64| {
+            let b = m.board_9588_mut().unwrap();
+            b.run(millions * 1_000_000 - b.steps);
+            assert!(!b.cpu.halted);
+            assert!(b.cpu.faults.is_empty());
+        };
+        for (t, x, y) in [
+            (309, 10, 10),
+            (394, 230, 10),
+            (479, 230, 310),
+            (564, 10, 310),
+            (679, 10, 310),
+        ] {
+            run_to(&mut machine, t);
+            machine.set_touch(Some((x, y)));
+            run_to(&mut machine, t + 28);
+            machine.set_touch(None);
+        }
+        run_to(&mut machine, 950);
+        let label = |m: &mut Machine| {
+            m.frame().pixels[240 * 2 * 140..240 * 2 * 174]
+                .iter()
+                .map(|&p| p as usize)
+                .sum::<usize>()
+        };
+        // The desktop carousel starts on the Searching application.
+        assert_eq!(label(&mut machine), 848017);
+        machine.key_down(BbkKey::Enter);
+        run_to(&mut machine, 990);
+        machine.key_up();
+        run_to(&mut machine, 1110);
+        // The dictionary opens its full on-screen keyboard.
+        let keys: usize = machine.frame().pixels[240 * 2 * 201..240 * 2 * 288]
+            .iter()
+            .map(|&p| p as usize)
+            .sum();
+        assert_eq!(keys, 3922545);
+        machine.key_down(BbkKey::Exit);
+        run_to(&mut machine, 1130);
+        machine.key_up();
+        run_to(&mut machine, 1280);
+        assert_eq!(label(&mut machine), 848017);
+    }
 
     #[test]
     fn the_machine_reports_the_model_it_runs() {

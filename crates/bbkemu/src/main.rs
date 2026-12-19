@@ -48,7 +48,7 @@ struct Cli {
     #[arg(short, long)]
     fullscreen: bool,
 
-    /// BBK model: 4980, 4988, 7980, 9588, 9388, 9188, 9288, 9288S or 9288T
+    /// BBK model: 4980, 4988, 7980, 9588, 9388, 9188, 9288, 9288S, 9288T or 9688
     #[arg(short, long, default_value = "4980")]
     model: String,
 
@@ -145,7 +145,7 @@ fn main() -> Result<()> {
     // Select model
     let bbk_model: &'static BbkModel = model::from_id(&cli.model).ok_or_else(|| {
         anyhow::anyhow!(
-            "unknown model '{}': expected 4980, 4988, 7980, 9588, 9388, 9188, 9288, 9288S or 9288T",
+            "unknown model '{}': expected 4980, 4988, 7980, 9588, 9388, 9188, 9288, 9288S, 9288T or 9688",
             cli.model
         )
     })?;
@@ -153,7 +153,16 @@ fn main() -> Result<()> {
     let is_jz47x0 = bbk_model.id == model::MODEL_9588.id || bbk_model.id == model::MODEL_9388.id;
 
     log::info!("Creating emulator...");
-    let (mut machine, save_path, flash_path) = if bbk_model.id == "9188" {
+    let (mut machine, save_path, flash_path) = if bbk_model.id == "9688" {
+        if cli.game.is_some() {
+            anyhow::bail!("9688 takes no GAME argument")
+        }
+        (
+            Machine::boot_9688(&cli.system_dir, None).map_err(anyhow::Error::msg)?,
+            PathBuf::new(),
+            None,
+        )
+    } else if bbk_model.id == "9188" {
         if cli.game.is_some() {
             anyhow::bail!("9188 takes no GAME argument")
         }
@@ -505,7 +514,7 @@ impl App {
 
     /// Translate a physical window coordinate into a virtual key press.
     fn press_at(&mut self, x: f64, y: f64) {
-        if self.model.id == "9288S" {
+        if self.model.has_touch() {
             let point = match &self.skin {
                 Some(skin) => skin.panel_point(x as usize, y as usize),
                 None => self.window.as_ref().and_then(|window| {
@@ -674,7 +683,7 @@ impl ApplicationHandler for App {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 // Mouse coordinates are physical pixels, matching the skin buffer.
-                if self.skin.is_some() || self.model.id == "9288S" {
+                if self.skin.is_some() || self.model.has_touch() {
                     self.cursor_position = Some((position.x, position.y));
                 }
             }
@@ -683,7 +692,7 @@ impl ApplicationHandler for App {
                 button: MouseButton::Left,
                 ..
             } => {
-                if self.skin.is_none() && self.model.id != "9288S" {
+                if self.skin.is_none() && !self.model.has_touch() {
                     return;
                 }
                 match state {

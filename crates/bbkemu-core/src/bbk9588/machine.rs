@@ -74,6 +74,37 @@ impl Machine {
         bus.load_phys(0x12d8, &block_bytes.to_le_bytes());
         bus.load_phys(0x12dc, &1u32.to_le_bytes());
 
+        Ok(Self::with_bus(bus, board, image, RESET_PC, loader.len()))
+    }
+
+    /// The recovery package supplies a linked kernel without the NAND boot stages.
+    pub fn new_9688(kernel: &[u8], tree: &std::path::Path) -> Result<Self, String> {
+        if !(0x4000..=0x800000).contains(&kernel.len())
+            || kernel[..8] != [0, 128, 31, 60, 0, 64, 255, 39]
+            || kernel[16..20] != [128, 0, 9, 60]
+        {
+            return Err("Expected the JZ4740 version of C100.bin for 9688".into());
+        }
+        let image =
+            crate::recovery::build_9688(tree).map_err(|e| format!("{}: {e}", tree.display()))?;
+        let mut bus = Bus::new();
+        bus.load_phys(0x4000, kernel);
+        Ok(Self::with_bus(
+            bus,
+            Board::Model9688,
+            image,
+            0x80004000,
+            kernel.len(),
+        ))
+    }
+
+    fn with_bus(
+        mut bus: Bus,
+        board: Board,
+        image: Vec<u8>,
+        entry: u32,
+        loader_size: usize,
+    ) -> Self {
         let soc: SocHandle = Rc::new(RefCell::new(Soc::new_for(board)));
         for &(base, size) in SOC_WINDOWS {
             bus.map_device(base, size, Box::new(SocWindow::new(base, soc.clone())));
@@ -85,13 +116,13 @@ impl Machine {
             bus.map_device(soc::NAND_BASE, 0x2_0000, Box::new(nand));
         }
 
-        Ok(Self {
-            cpu: Cpu::new(RESET_PC),
+        Self {
+            cpu: Cpu::new(entry),
             bus,
             soc,
-            loader_size: loader.len(),
+            loader_size,
             steps: 0,
-        })
+        }
     }
 
     /// Run one instruction and advance the peripherals by one CPU cycle.
@@ -248,7 +279,7 @@ impl Machine {
                 let source = base.wrapping_add(y * lcd::STRIDE).wrapping_add(x * 2);
                 let column = match soc.board {
                     Board::Model9388 => x,
-                    Board::Model9588 => lcd::WIDTH - 1 - x,
+                    Board::Model9588 | Board::Model9688 => lcd::WIDTH - 1 - x,
                 };
                 let index = (lcd::HEIGHT - 1 - y) * lcd::WIDTH + column;
                 let offset = index as usize * 2;

@@ -58,6 +58,7 @@ pub struct Bus {
     /// Main SDRAM, mirrored across the physical window.
     pub ram: Vec<u8>,
     windows: Vec<Window>,
+    first_device: u32,
     /// PC of the instruction currently executing, for I/O traces.
     pub trace_pc: u32,
     /// Record MMIO accesses when true.
@@ -80,6 +81,7 @@ impl Bus {
             big_endian: false,
             ram: vec![0; RAM_SIZE],
             windows: Vec::new(),
+            first_device: u32::MAX,
             trace_pc: 0,
             trace_io: false,
             io_log: Vec::new(),
@@ -89,6 +91,7 @@ impl Bus {
 
     /// Install a device at a physical window. Later windows take priority.
     pub fn map_device(&mut self, base: u32, size: u32, device: Box<dyn Device>) {
+        self.first_device = self.first_device.min(base);
         self.windows.push(Window { base, size, device });
     }
 
@@ -145,6 +148,9 @@ impl Bus {
     /// Read a physical address of `size` bytes from RAM or a device.
     pub fn read_phys(&mut self, phys: u32, size: u32) -> u32 {
         let phys = phys & 0x1fff_ffff;
+        if phys < self.first_device {
+            return read_le(&self.ram, self.ram_index(phys, size), size);
+        }
         for window in self.windows.iter_mut().rev() {
             if phys >= window.base && phys < window.base.wrapping_add(window.size) {
                 let value = window.device.read(phys - window.base, size);
