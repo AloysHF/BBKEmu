@@ -14,6 +14,8 @@
 //!     └── 7980/
 //!         ├── syscode.bin
 //!         └── nand.bin     (optional)
+//!     ├── 6988/系统/数据/kernel.bin
+//!     ├── 6988/系统/程序/
 //!     ├── 9188/9188_OS2.abs
 //!     ├── 9188/系统恢复目录/
 //!     ├── 9688/底层升级4740/C100.bin
@@ -86,6 +88,23 @@ pub fn read_image(root: &Path, model: &BbkModel, name: &str) -> Result<Vec<u8>, 
             )
         })?;
     std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// The 6988 ships as a system tree. Other Epson boards use raw NAND.
+pub fn load_s1c33(root: &Path, model: &BbkModel) -> Result<Vec<u8>, String> {
+    if model.id != "6988" {
+        return read_image(root, model, "nand.bin");
+    }
+    let dir = firmware_dir(root, model).ok_or("Missing bbkemu/6988 firmware directory")?;
+    let system = exact_child(&dir, "系统").ok_or("Missing bbkemu/6988/系统")?;
+    exact_child(&system, "数据")
+        .and_then(|data| exact_child(&data, "kernel.bin"))
+        .filter(|p| p.is_file())
+        .ok_or("Missing bbkemu/6988/系统/数据/kernel.bin")?;
+    exact_child(&system, "程序")
+        .filter(|p| p.is_dir())
+        .ok_or("Missing bbkemu/6988/系统/程序")?;
+    crate::recovery::build_6988(&dir).map_err(|e| format!("{}: {e}", system.display()))
 }
 
 /// Load both ROMs for `model`, reporting every missing file at once.

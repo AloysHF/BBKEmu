@@ -246,9 +246,9 @@ pub(super) fn draw(canvas: &mut Canvas) -> Vec<KeyRegion> {
 
     // Small function pills.
     for (index, (label, code)) in [
-        ("输入法", BbkKey::Modify),
+        ("输入法", BbkKey::Input),
         ("中英符", BbkKey::Insert),
-        ("帮助", BbkKey::Exit),
+        ("帮助", BbkKey::Help),
     ]
     .iter()
     .enumerate()

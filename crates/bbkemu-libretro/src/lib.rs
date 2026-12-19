@@ -64,18 +64,18 @@ const RETRO_MEMORY_SYSTEM_RAM: u32 = 2;
 const RETROK_RETURN: u32 = 13;
 const RETROK_ESCAPE: u32 = 27;
 const RETROK_SPACE: u32 = 32;
-const RETROK_LEFT: u32 = 0x250;
-const RETROK_UP: u32 = 0x251;
-const RETROK_RIGHT: u32 = 0x252;
-const RETROK_DOWN: u32 = 0x253;
-#[allow(dead_code)]
+const RETROK_UP: u32 = 273;
+const RETROK_DOWN: u32 = 274;
+const RETROK_RIGHT: u32 = 275;
+const RETROK_LEFT: u32 = 276;
 const RETROK_A: u32 = 97;
-#[allow(dead_code)]
 const RETROK_Z: u32 = 122;
+const RETROK_0: u32 = 48;
+const RETROK_9: u32 = 57;
 const RETROK_BACKSPACE: u32 = 8;
 const RETROK_DELETE: u32 = 127;
-const RETROK_PAGEUP: u32 = 0x254;
-const RETROK_PAGEDOWN: u32 = 0x255;
+const RETROK_PAGEUP: u32 = 280;
+const RETROK_PAGEDOWN: u32 = 281;
 /// SDL 1.2 `SDLK_F1`, i.e. the RetroArch `RETROK_F1` value.
 const RETROK_F1: u32 = 282;
 
@@ -250,7 +250,7 @@ unsafe impl Sync for RetroVariable {}
 static CORE_OPTION_VARIABLES: &[RetroVariable] = &[
     RetroVariable {
         key: c"bbkemu_model".as_ptr(),
-        value: c"BBK Model; 4980|4988|7980|9588|9388|9188|9288|9288S|9288T|9688".as_ptr(),
+        value: c"BBK Model; 4980|4988|6988|7980|9588|9388|9188|9288|9288S|9288T|9688".as_ptr(),
     },
     #[cfg(not(target_os = "emscripten"))]
     RetroVariable {
@@ -843,7 +843,14 @@ pub extern "C" fn retro_set_input_state(cb: RetroInputStateT) {
 
 /// Map RetroArch keyboard key to BBK key
 fn map_keyboard_to_bbk_key(keycode: u32) -> Option<BbkKey> {
+    use BbkKey::*;
+    const LETTERS: [BbkKey; 26] = [
+        A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q, R, S, T, U, V, W, X, Y, Z,
+    ];
+    const DIGITS: [BbkKey; 10] = [Key0, Key1, Key2, Key3, Key4, Key5, Key6, Key7, Key8, Key9];
     match keycode {
+        RETROK_A..=RETROK_Z => Some(LETTERS[(keycode - RETROK_A) as usize]),
+        RETROK_0..=RETROK_9 => Some(DIGITS[(keycode - RETROK_0) as usize]),
         RETROK_RETURN => Some(BbkKey::Enter),
         RETROK_ESCAPE => Some(BbkKey::Exit),
         RETROK_SPACE => Some(BbkKey::Space),
@@ -857,6 +864,23 @@ fn map_keyboard_to_bbk_key(keycode: u32) -> Option<BbkKey> {
         RETROK_F1 => Some(BbkKey::OnOff),
         _ => None,
     }
+}
+
+#[test]
+fn keyboard_lookup_and_navigation() {
+    for (code, expected) in [
+        (101, BbkKey::E),
+        (97, BbkKey::A),
+        (99, BbkKey::C),
+        (104, BbkKey::H),
+        (48, BbkKey::Key0),
+        (57, BbkKey::Key9),
+        (275, BbkKey::Right),
+        (281, BbkKey::PgDn),
+    ] {
+        assert_eq!(map_keyboard_to_bbk_key(code), Some(expected));
+    }
+    assert_eq!(map_keyboard_to_bbk_key(0x165), None);
 }
 
 /// Keyboard callback function
@@ -1032,7 +1056,7 @@ pub unsafe extern "C" fn retro_load_game(info: *const RetroGameInfo) -> bool {
                     Some(image) => image,
                     None => match firmware_root()
                         .ok_or("missing system directory".to_string())
-                        .and_then(|dir| firmware::read_image(&dir, bbk_model, "nand.bin"))
+                        .and_then(|dir| firmware::load_s1c33(&dir, bbk_model))
                     {
                         Ok(image) => image,
                         Err(e) => return fail(&e),

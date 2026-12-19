@@ -81,7 +81,7 @@ without reloading the game.
 
 | Option | Values | Default | Effect |
 |---|---|---|---|
-| BBK Model | 4980, 4988, 7980, 9188, 9288, 9288S, 9288T, 9688, 9588, 9388 | 4980 | Machine to emulate; selects the `bbkemu/<model>/` firmware folder |
+| BBK Model | 4980, 4988, 6988, 7980, 9188, 9288, 9288S, 9288T, 9688, 9588, 9388 | 4980 | Machine to emulate; selects the `bbkemu/<model>/` firmware folder |
 | Device Shell (Full Keyboard) | enabled, disabled | enabled | Show the full device shell with its on-screen keys or only the bare LCD (L3 toggles live) |
 | Swap LCD Width/Height | portrait, landscape | portrait | Swap display dimensions for landscape orientation |
 | CPU Clock Rate | 0.25, 0.50, 0.75, 1.00, 1.50, 2.00, 3.00, 4.00, 8.00 | 1.00 | CPU speed multiplier |
@@ -98,6 +98,13 @@ dump, rather than with a `.gam`.
 
 Only video and input are wired up for the 7980 so far: save states, cheats,
 audio and the CPU/timer rate options apply to the A-series only.
+
+For the 6988, copy the entire [CD system directory](9x88.md#6988) to
+`system/bbkemu/6988/系统/`, select 6988 and start without content.
+Modified NAND blocks go to the frontend save directory when available.
+If your frontend forwards keyboard events, use Enter for confirmation,
+Escape for Exit and the arrow keys for navigation. Type letters or numbers
+directly into the dictionary. Backspace and Delete erase a character.
 
 Select 9688 and start without content after installing the [JZ4740 recovery package](9x88.md#9688). Use the pointer to calibrate the LCD.
 

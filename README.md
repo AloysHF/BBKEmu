@@ -16,7 +16,7 @@
   <a href="https://qm.qq.com/q/LAO7DKAWUC"><img src="https://img.shields.io/badge/QQ%E7%BE%A4-Join%20Us-12B7F5?logo=tencent-qq&logoColor=white" alt="QQ Group"></a>
 </p>
 
-BBK (步步高) electronic dictionary game emulator written in Rust. Plays `.gam` game files from BBK A4980 and A4988 dictionaries, and boots the firmware of the BBK 7980 study machine and the BBK 9188, 9288, 9288S, 9288T, 9688, 9588 and 9388 dictionaries.
+BBK (步步高) electronic dictionary game emulator written in Rust. Plays `.gam` game files from BBK A4980 and A4988 dictionaries, and boots the firmware of the BBK 7980 study machine and the BBK 6988, 9188, 9288, 9288S, 9288T, 9688, 9588 and 9388 dictionaries.
 
 ## Features
 
@@ -27,9 +27,10 @@ BBK (步步高) electronic dictionary game emulator written in Rust. Plays `.gam
 - **Keyboard input** — model-specific keyboard matrices and front-panel buttons
 - **Audio system** — tone generation with configurable frequency and duration
 - **GAM file support** — loads BBK game files with automatic header parsing
-- **Multiple models** — supports the BBK A4980 and A4988 dictionaries, plus the 7980 study machine and the 9188, 9288, 9288S, 9288T, 9688, 9588 and 9388 dictionaries
+- **Multiple models** — supports the BBK A4980 and A4988 dictionaries, plus the 7980 study machine and the 6988, 9188, 9288, 9288S, 9288T, 9688, 9588 and 9388 dictionaries
 - **7980 study machine** — 65C02 core, 512 KiB NOR firmware, 128 KiB SRAM, 64 MiB NAND, a 240×120 four-shade panel and its 64-contact key matrix, drawn from the same measured shell pipeline
 - **9688** — JZ4740 recovery boot, 240×320 colour LCD and touch calibration. See [firmware setup](docs/9x88.md#9688).
+- **6988** — S1C33 firmware, 240×160 grayscale LCD, keyboard and Longman dictionary lookup. See [CD setup](docs/9x88.md#6988).
 - **9188** — big-endian MIPS and MIPS16, four-shade LCD and FAT16 recovery data. See [firmware setup](docs/9x88.md#9188).
 - **9288 / 9288S / 9288T** — S1C33L05, landscape and portrait grayscale LCDs, keyboard and touch input, NAND boot. See [firmware setup](docs/9x88.md).
 - **9588 / 9388 dictionary** — JZ4740 (MIPS32) core, 528 MiB NAND image, 240×320 RGB565 colour panel, seven-key shell, booting the stock firmware through BootROM and U-Boot; each model has its own measured device skin
@@ -40,10 +41,11 @@ BBK (步步高) electronic dictionary game emulator written in Rust. Plays `.gam
 
 ## Requirements
 
-BBKEmu requires firmware from a physical BBK machine to run:
+BBKEmu requires firmware for the selected model.
 
 - **8.BIN** — Font ROM (2 MiB), A-series
 - **E.BIN** — OS ROM (2 MiB), A-series
+- **系统/** — complete 6988 system directory from the installation CD
 - **syscode.bin** — NOR firmware (512 KiB), 7980
 - **nand.bin** — NAND image (optional), 7980
 - **nand.bin** — NAND image (528 MiB, whole system), 9588 / 9388
@@ -64,6 +66,8 @@ system/
     ├── 7980/
     │   ├── syscode.bin
     │   └── nand.bin     (optional; a blank chip is formatted on boot)
+    ├── 6988/系统/数据/kernel.bin
+    ├── 6988/系统/程序/
     ├── 9188/9188_OS2.abs
     ├── 9188/系统恢复目录/
     ├── 9288/nand.bin
@@ -80,7 +84,7 @@ system/
 The model is selected with `--model` (standalone), the `bbkemu_model` core
 option (RetroArch, RetroDroid) or the firmware archive layout (EmulatorJS).
 
-The A-series runs `.gam` game cards. The 7980, 9188, 9288, 9288S, 9288T, 9688, 9588 and 9388 have no card slot:
+The A-series runs `.gam` game cards. The 6988, 7980, 9188, 9288, 9288S, 9288T, 9688, 9588 and 9388 have no card slot:
 they boot their own firmware and load their applications from NAND, so they are
 started without a game argument.
 
@@ -118,6 +122,9 @@ bbk-emu --system-dir /path/to/system --model 4988
 
 # The 7980 study machine boots its own firmware (no game card)
 bbk-emu --system-dir /path/to/system --model 7980
+
+# Boot the 6988 with the installation CD files
+bbk-emu --system-dir /path/to/system --model 6988 --nand-save saves
 
 # Start the 9688 with its extracted recovery package
 bbk-emu --system-dir /path/to/system --model 9688
@@ -185,10 +192,9 @@ setup and build instructions.
 - ✅ SRAM support (flash memory)
 - ✅ Cheat codes support
 
-Selecting the 7980, 9188, 9288, 9288S, 9288T, 9688, 9588 or 9388 in the model option gives video and input
-support only: neither board is covered by the A-series save-state payload, has
-a cheat engine or emulates the PSG yet, and the CPU/timer rate options do not
-apply to them.
+Selecting the 6988, 7980, 9188, 9288, 9288S, 9288T, 9688, 9588 or 9388 in the model option gives video and input
+support. Save states, cheats, PSG audio and CPU/timer rate options are
+available on the A-series only.
 
 #### Core Options
 
@@ -284,7 +290,7 @@ crates/
 │       ├── font.rs            # Font rendering
 │       ├── font_data.rs       # Built-in font bitmap data
 │       ├── gam.rs             # GAM file loader and parser
-│       ├── model.rs           # BBK model definitions (A4980, A4988, 7980, 9188, 9288, 9288S, 9288T, 9688, 9588, 9388)
+│       ├── model.rs           # BBK model definitions (A4980, A4988, 6988, 7980, 9188, 9288, 9288S, 9288T, 9688, 9588, 9388)
 │       ├── bbk7980/           # 65C02 board: bus, LCD, NAND, key matrix
 │       ├── s1c33/            # S1C33 CPU and peripherals
 │       ├── bbk9588/           # JZ4740 board: MIPS core, SoC, NAND boot (9588/9388)

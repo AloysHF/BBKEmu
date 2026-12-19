@@ -7,12 +7,19 @@ use std::{
 };
 
 #[derive(Clone, Copy)]
+enum Storage {
+    Flat,
+    Epson,
+    Jz4740,
+}
+
+#[derive(Clone, Copy)]
 struct Layout {
     part: usize,
     sectors: usize,
     fat: usize,
     root_sectors: usize,
-    large_page: bool,
+    storage: Storage,
 }
 impl Layout {
     fn root(self) -> usize {
@@ -88,7 +95,7 @@ fn name_entries(name: &str, number: usize, entries: &mut Vec<u8>) -> io::Result<
 }
 impl Volume {
     fn write(&mut self, pos: usize, bytes: &[u8]) {
-        if self.layout.large_page {
+        if !matches!(self.layout.storage, Storage::Flat) {
             return self.write_nand(pos, bytes);
         }
         if pos + bytes.len() > self.image.len() {
@@ -96,19 +103,32 @@ impl Volume {
         }
         self.image[pos..pos + bytes.len()].copy_from_slice(bytes)
     }
-    // The 9688 translation layer reads a generation and logical block
-    // number at spare offsets 58 and 60. Leave unused pages erased.
     const STRIDE: usize = 2112;
     fn write_nand(&mut self, mut pos: usize, mut bytes: &[u8]) {
         const STRIDE: usize = Volume::STRIDE;
-        const BLOCK: usize = 113;
+        let first_block = match self.layout.storage {
+            Storage::Epson => 40,
+            Storage::Jz4740 => 113,
+            Storage::Flat => unreachable!(),
+        };
         while !bytes.is_empty() {
             let page = pos / 2048;
             let off = pos % 2048;
             let n = bytes.len().min(2048 - off);
-            let start = (page + BLOCK * 64) * STRIDE;
+            let start = (page + first_block * 64) * STRIDE;
             let data = &mut self.image[start..start + STRIDE];
-            if data[2049] == 255 {
+            if matches!(self.layout.storage, Storage::Epson) {
+                // Each 512-byte sector has two copies of the block tag
+                // with an even parity bit in the least significant position.
+                let block = (page / 64) as u16;
+                let tag = ((block << 1) | (block.count_ones() as u16 & 1)).to_le_bytes();
+                for spare in data[2048..].as_chunks_mut::<16>().0 {
+                    spare[1] = 0;
+                    spare[6..8].copy_from_slice(&tag);
+                    spare[11..13].copy_from_slice(&tag);
+                }
+            } else if data[2049] == 255 {
+                // The 9688 stores the generation and block at spare offsets 58 and 60.
                 data[..2048].fill(0);
                 data[2049..2052].copy_from_slice(&[0, 63, 0]);
                 data[2106..2108].copy_from_slice(&1u16.to_le_bytes());
@@ -142,6 +162,10 @@ impl Volume {
             entries.extend(entry(b"..         ", parent, 0, true));
         }
         let mut items = fs::read_dir(path)?.collect::<io::Result<Vec<_>>>()?;
+        // Exclude unrelated files before assigning aliases and hashing the volume.
+        if cluster == 0 && matches!(self.layout.storage, Storage::Epson) {
+            items.retain(|item| item.file_name() == "系统");
+        }
         items.sort_by_key(|i| i.file_name());
         for (number, item) in items.into_iter().enumerate() {
             let ty = item.file_type()?;
@@ -218,7 +242,20 @@ pub fn build(path: &Path) -> io::Result<Vec<u8>> {
             sectors: 0x3cfe0,
             fat: 32,
             root_sectors: 28,
-            large_page: false,
+            storage: Storage::Flat,
+        },
+    )
+}
+
+pub fn build_6988(path: &Path) -> io::Result<Vec<u8>> {
+    build_fat(
+        path,
+        Layout {
+            part: 32,
+            sectors: 1968 * 256 - 32,
+            fat: 64,
+            root_sectors: 32,
+            storage: Storage::Epson,
         },
     )
 }
@@ -231,7 +268,7 @@ pub fn build_9688(path: &Path) -> io::Result<Vec<u8>> {
             sectors: 0xf7ae0,
             fat: 124,
             root_sectors: 32,
-            large_page: true,
+            storage: Storage::Jz4740,
         },
     )
 }
@@ -242,21 +279,21 @@ fn build_fat(path: &Path, layout: Layout) -> io::Result<Vec<u8>> {
         sectors,
         fat: fat_len,
         root_sectors,
-        large_page,
+        storage,
     } = layout;
     let mut v = Volume {
         layout,
-        image: if large_page {
-            vec![255; 4096 * 64 * Volume::STRIDE]
-        } else {
-            Vec::new()
+        image: match storage {
+            Storage::Flat => Vec::new(),
+            Storage::Jz4740 => vec![255; 4096 * 64 * Volume::STRIDE],
+            Storage::Epson => vec![255; 2048 * 64 * Volume::STRIDE],
         },
         fat: vec![0; 512 * fat_len],
         next: 2,
     };
     // OS2 checks the MBR prefix before accepting an existing disk.
     let mut mbr = [0; 512];
-    if large_page {
+    if !matches!(storage, Storage::Flat) {
         mbr[446..454].copy_from_slice(&[0, 1, 1, 0, 6, 254, 255, 255]);
     } else {
         mbr[0] = 0xfb;
@@ -290,10 +327,10 @@ fn build_fat(path: &Path, layout: Layout) -> io::Result<Vec<u8>> {
     boot[17..19].copy_from_slice(&((root_sectors * 16) as u16).to_le_bytes());
     boot[28..36].copy_from_slice(&mbr[454..462]);
     boot[36..43].copy_from_slice(&[128, 0, 41, 64, 71, 136, 150]);
-    boot[43..62].copy_from_slice(if large_page {
-        b"BBK9688    FAT16   "
-    } else {
-        b"BBK9188    FAT16   "
+    boot[43..62].copy_from_slice(match storage {
+        Storage::Flat => b"BBK9188    FAT16   ",
+        Storage::Jz4740 => b"BBK9688    FAT16   ",
+        Storage::Epson => b"BBK6988    FAT16   ",
     });
     boot[510..].copy_from_slice(&[85, 170]);
     v.write(part * 512, &boot);
@@ -304,4 +341,37 @@ fn build_fat(path: &Path, layout: Layout) -> io::Result<Vec<u8>> {
         v.write(sector * 512, &fat)
     }
     Ok(v.image)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn epson_writes_data_and_redundant_tags_across_a_block_boundary() {
+        let stride = Volume::STRIDE;
+        let mut v = Volume {
+            layout: Layout {
+                part: 32,
+                sectors: 480,
+                fat: 1,
+                root_sectors: 32,
+                storage: Storage::Epson,
+            },
+            image: vec![255; 42 * 64 * stride],
+            fat: Vec::new(),
+            next: 2,
+        };
+        v.write(64 * 2048 - 1, &[42, 43]);
+        let boundary = 41 * 64 * stride;
+        assert_eq!(v.image[boundary - 65], 42);
+        assert_eq!(v.image[boundary], 43);
+        for (page, tag) in [(boundary - stride, 0), (boundary, 3)] {
+            for spare in v.image[page + 2048..page + stride].as_chunks::<16>().0 {
+                assert_eq!(spare[1], 0);
+                assert_eq!(&spare[6..8], &[tag, 0]);
+                assert_eq!(&spare[11..13], &[tag, 0]);
+            }
+        }
+    }
 }

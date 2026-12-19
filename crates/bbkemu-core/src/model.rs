@@ -232,14 +232,12 @@ pub const MODEL_6980: BbkModel = BbkModel {
     panel_shades: [0x005C_655B, 0x0010_1410, 0, 0],
 };
 
-/// BBK 6988. A monochrome flip-top dictionary. Its board is not wired up yet,
-/// so only the id, name and panel size are meaningful; the panel size is
-/// inferred from the reference art (159x96 like the A-series).
+/// BBK 6988 with a landscape four-shade panel.
 pub const MODEL_6988: BbkModel = BbkModel {
     id: "6988",
     name: "6988",
-    lcd_width: 159,
-    lcd_height: 96,
+    lcd_width: 240,
+    lcd_height: 160,
     bank_sys_d: 0,
     entry_point: 0,
     // Sampled from the unpowered glass in res/6988.png.
@@ -311,7 +309,7 @@ impl BbkModel {
     }
 
     pub fn is_s1c33(&self) -> bool {
-        matches!(self.id, "9288" | "9288S" | "9288T")
+        matches!(self.id, "6988" | "9288" | "9288S" | "9288T")
     }
 }
 

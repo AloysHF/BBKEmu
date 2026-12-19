@@ -48,7 +48,7 @@ struct Cli {
     #[arg(short, long)]
     fullscreen: bool,
 
-    /// BBK model: 4980, 4988, 7980, 9588, 9388, 9188, 9288, 9288S, 9288T or 9688
+    /// BBK model: 4980, 4988, 6988, 7980, 9588, 9388, 9188, 9288, 9288S, 9288T or 9688
     #[arg(short, long, default_value = "4980")]
     model: String,
 
@@ -145,7 +145,7 @@ fn main() -> Result<()> {
     // Select model
     let bbk_model: &'static BbkModel = model::from_id(&cli.model).ok_or_else(|| {
         anyhow::anyhow!(
-            "unknown model '{}': expected 4980, 4988, 7980, 9588, 9388, 9188, 9288, 9288S, 9288T or 9688",
+            "unknown model '{}': expected 4980, 4988, 6988, 7980, 9588, 9388, 9188, 9288, 9288S, 9288T or 9688",
             cli.model
         )
     })?;
@@ -175,8 +175,7 @@ fn main() -> Result<()> {
         if cli.game.is_some() {
             anyhow::bail!("{} takes no GAME argument", bbk_model.name)
         }
-        let image = firmware::read_image(&cli.system_dir, bbk_model, "nand.bin")
-            .map_err(anyhow::Error::msg)?;
+        let image = firmware::load_s1c33(&cli.system_dir, bbk_model).map_err(anyhow::Error::msg)?;
         let (board, path) = Machine::boot_s1c33(bbk_model, image, cli.nand_save.as_deref())
             .map_err(anyhow::Error::msg)?;
         (board, PathBuf::new(), path)

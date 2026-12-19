@@ -27,8 +27,7 @@ struct Bus {
     mem: Vec<u8>,
     ram: Vec<u8>,
     nand: Nand,
-    portrait: bool,
-    compact: bool,
+    model: &'static crate::BbkModel,
     touch: Option<(usize, usize)>,
     last_touch: (usize, usize),
     serial: u16,
@@ -39,7 +38,7 @@ struct Bus {
     dma_busy: bool,
 }
 
-fn matrix(key: BbkKey, compact: bool) -> Option<(usize, u8)> {
+fn matrix(key: BbkKey, model: &str) -> Option<(usize, u8)> {
     use BbkKey::*;
     const ROWS: [[BbkKey; 7]; 8] = [
         [Key0, Q, A, Z, O, Help, Exit],
@@ -61,10 +60,20 @@ fn matrix(key: BbkKey, compact: bool) -> Option<(usize, u8)> {
         [Key6, Y, G, V, Left, Up, P],
         [Key7, U, H, B, Down, PgDn, Ce],
     ];
+    const LONGMAN: [[BbkKey; 7]; 8] = [
+        [OnOff, I, K, OnOff, M, Key8, Key9],
+        [Key7, U, J, N, Space, Right, L],
+        [Key6, Y, H, B, Del, PgDn, Insert],
+        [Key5, T, G, V, Help, Left, Up],
+        [Key4, R, F, C, Modify, Down, Key0],
+        [Key3, E, D, X, Dlg, Enter, O],
+        [Key2, W, S, Z, HomeMenu, Exit, P],
+        [Key1, Q, A, Search, Input, Download, PgUp],
+    ];
     if key == OnOff {
         return None;
     }
-    if compact {
+    if model == "9288T" {
         // P0.7 carries the extra eighth column on the T board.
         if let Some(row) = [EcSj, Search, EcSw, Download, OnOff, OnOff, OnOff, Right]
             .iter()
@@ -73,7 +82,11 @@ fn matrix(key: BbkKey, compact: bool) -> Option<(usize, u8)> {
             return Some((row, 128));
         }
     }
-    let rows = if compact { COMPACT } else { ROWS };
+    let rows = match model {
+        "6988" => LONGMAN,
+        "9288T" => COMPACT,
+        _ => ROWS,
+    };
     rows.iter()
         .enumerate()
         .find_map(|(i, row)| row.iter().position(|k| *k == key).map(|j| (i, 1 << j)))
@@ -96,14 +109,13 @@ impl Machine {
             ram: vec![0; 8 << 20],
             nand: Nand::new(
                 image,
-                if model.id == "9288S" {
+                if matches!(model.id, "9288S" | "6988") {
                     0xecda1095
                 } else {
                     0xadda8015
                 },
             ),
-            portrait: model.id == "9288S",
-            compact: model.id == "9288T",
+            model,
             touch: None,
             last_touch: (80, 120),
             serial: 0,
@@ -127,12 +139,12 @@ impl Machine {
         {
             dst.copy_from_slice(&record[..16]);
         }
-        if !bus.portrait && bus.mem[..240].iter().all(|&v| v == 255) {
+        if !bus.file_boot() && bus.mem[..240].iter().all(|&v| v == 255) {
             return Err("Missing NAND boot records".into());
         }
         let mut cpu = Cpu::default();
         cpu.sp = 0x3f80;
-        if bus.portrait {
+        if bus.file_boot() {
             bus.boot_kernel(&mut cpu)?;
         }
         Ok(Self {
@@ -154,7 +166,7 @@ impl Machine {
             });
         let path = dir.join(format!("bbkemu_{}_{hash:016x}.nand", self.model.id));
         chip.restore(&path)?;
-        if self.bus.portrait {
+        if self.bus.file_boot() {
             self.bus
                 .boot_kernel(&mut self.cpu)
                 .map_err(std::io::Error::other)?;
@@ -187,7 +199,7 @@ impl Machine {
         }
     }
     pub fn set_touch(&mut self, point: Option<(usize, usize)>) {
-        if self.bus.portrait {
+        if self.model.id == "9288S" {
             if point.is_some() && self.bus.touch.is_none() {
                 self.bus.mem[IO + 0x287] |= 16;
             }
@@ -224,6 +236,16 @@ impl Machine {
     }
 }
 
+// The CD package stores only the first 32 header bytes in packed form.
+// Keep the file on the guest volume intact for the firmware's own loader.
+fn unpack_6988_header(kernel: &mut [u8]) -> Result<(), String> {
+    let header = kernel.get_mut(..32).ok_or("Truncated 6988 kernel header")?;
+    for (byte, mask) in header.iter_mut().zip(b"DWRD".iter().cycle()) {
+        *byte ^= mask;
+    }
+    Ok(())
+}
+
 impl Bus {
     #[inline]
     fn fetch(&self, pc: u32) -> u32 {
@@ -238,9 +260,15 @@ impl Bus {
             65535
         }
     }
+    fn file_boot(&self) -> bool {
+        matches!(self.model.id, "9288S" | "6988")
+    }
     fn boot_kernel(&mut self, cpu: &mut Cpu) -> Result<(), String> {
-        let kernel =
+        let mut kernel =
             fat::kernel(&self.nand.image).ok_or("Cannot read FAT16 kernel.bin from NAND")?;
+        if self.model.id == "6988" {
+            unpack_6988_header(&mut kernel)?;
+        }
         if kernel.len() < 68 || !kernel.starts_with(b"KNL ") {
             return Err("Invalid kernel.bin header".into());
         }
@@ -249,8 +277,8 @@ impl Bus {
             return Err("Invalid kernel.bin length".into());
         }
         // The file loader hands off an initialized, four-shade display.
-        self.mem[LCD + 0x42] = 19;
-        self.mem[LCD + 0x4c] = 239;
+        self.mem[LCD + 0x42] = (self.model.lcd_width / 8 - 1) as u8;
+        self.mem[LCD + 0x4c] = (self.model.lcd_height - 1) as u8;
         self.mem[LCD + 0x200] = 1;
         for index in 0..4 {
             self.mem[LCD + 0x401 + 4 * index] = 84 * index as u8
@@ -264,7 +292,7 @@ impl Bus {
         Ok(())
     }
     fn columns(&self) -> u8 {
-        if self.portrait {
+        if self.model.id == "9288S" {
             return match self.key {
                 Some(BbkKey::Right) => 1,
                 Some(BbkKey::Left) => 2,
@@ -275,7 +303,7 @@ impl Bus {
                 _ => 0,
             };
         }
-        match self.key.and_then(|k| matrix(k, self.compact)) {
+        match self.key.and_then(|k| matrix(k, self.model.id)) {
             Some((row, col)) if self.mem[EXT + 0xf46] & (1 << row) == 0 => col,
             _ => 0,
         }
@@ -313,7 +341,7 @@ impl Bus {
             0x402d1 | 0x402d5 | 0x402d9 | 0x402dd => {
                 let ctrl = self.mem[a + 1];
                 let input = if a == 0x402d1 {
-                    !(self.columns() & if self.compact { 0xf0 } else { 0x70 })
+                    !(self.columns() & if self.model.id == "9288T" { 0xf0 } else { 0x70 })
                         & if self.touch.is_some() { 0xbf } else { 255 }
                 } else {
                     255
@@ -353,7 +381,7 @@ impl Bus {
                 }
                 self.nand.write(pins, v)
             }
-            0x300020 if self.portrait => {
+            0x300020 if self.model.id == "9288S" => {
                 let old = self.mem[a];
                 self.mem[a] = (v & !16) | (old & 16);
                 if v & 128 != 0 && old & 128 == 0 {
@@ -566,6 +594,73 @@ impl Bus {
 mod tests {
     use super::*;
     use crate::model::MODEL_9288;
+
+    #[test]
+    fn longman_keyboard_contacts() {
+        use BbkKey::*;
+        assert_eq!(matrix(Enter, "6988"), Some((5, 32)));
+        assert_eq!(matrix(Exit, "6988"), Some((6, 32)));
+        assert_eq!(matrix(Right, "6988"), Some((1, 32)));
+        assert_eq!(matrix(E, "6988"), Some((5, 2)));
+        assert_eq!(matrix(Key0, "6988"), Some((4, 64)));
+        assert_eq!(matrix(OnOff, "6988"), None);
+    }
+
+    #[test]
+    fn longman_header_preserves_the_reset_vector() {
+        let mut kernel = [0; 68];
+        kernel[..4].copy_from_slice(&[15, 25, 30, 100]);
+        kernel[64..].copy_from_slice(&SDRAM.to_le_bytes());
+        assert!(unpack_6988_header(&mut kernel[..31]).is_err());
+        unpack_6988_header(&mut kernel).unwrap();
+        assert_eq!(&kernel[..4], b"KNL ");
+        assert_eq!(&kernel[32..64], &[0; 32]);
+        assert_eq!(&kernel[64..], &SDRAM.to_le_bytes());
+    }
+
+    #[test]
+    #[ignore = "requires BBKEMU_SYSTEM_DIR and the 6988 CD system tree"]
+    fn boot_6988_and_look_up_a_word() {
+        let model = &crate::model::MODEL_6988;
+        let root = std::path::PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());
+        let image = crate::firmware::load_s1c33(&root, model).unwrap();
+        let mut m = Machine::new(model, image).unwrap();
+        assert_eq!(m.pc(), 0x020f4870);
+        for _ in 0..30 {
+            m.run_frame()
+        }
+        fn press(m: &mut Machine, key: BbkKey) {
+            m.set_key(Some(key));
+            for _ in 0..12 {
+                m.run_frame()
+            }
+            m.set_key(None);
+            for _ in 0..24 {
+                m.run_frame()
+            }
+        }
+        assert_eq!(m.frame().geometry(), Geometry::rgb565(240, 160));
+        press(&mut m, BbkKey::Enter);
+        let saturday = m.frame();
+        press(&mut m, BbkKey::Right);
+        let sunday = m.frame();
+        assert_eq!(saturday.rgb(215, 69), Some(0));
+        assert_eq!(sunday.rgb(89, 84), Some(0));
+        assert_ne!(saturday.rgb(89, 84), sunday.rgb(89, 84));
+        press(&mut m, BbkKey::Exit);
+        press(&mut m, BbkKey::Enter);
+        // Check the decoded entries in the dictionary's result buffer.
+        let results = b"E,e\0E1\0E2\0*each1\0each2\0";
+        let found = |m: &Machine| {
+            m.bus.ram[0x24a1cc..]
+                .windows(results.len())
+                .any(|row| row == results)
+        };
+        assert!(!found(&m));
+        press(&mut m, BbkKey::E);
+        assert!(found(&m));
+    }
+
     #[test]
     #[ignore = "requires BBKEMU_SYSTEM_DIR and 9288S firmware"]
     fn boot_9288s_and_calibrate() {
@@ -629,9 +724,9 @@ mod tests {
     }
     #[test]
     fn scan_lines_distinguish_navigation_and_confirmation() {
-        assert_eq!(matrix(BbkKey::Right, false), Some((7, 64)));
-        assert_eq!(matrix(BbkKey::Enter, false), Some((1, 64)));
-        assert_eq!(matrix(BbkKey::Exit, false), Some((0, 64)));
+        assert_eq!(matrix(BbkKey::Right, "9288"), Some((7, 64)));
+        assert_eq!(matrix(BbkKey::Enter, "9288"), Some((1, 64)));
+        assert_eq!(matrix(BbkKey::Exit, "9288"), Some((0, 64)));
     }
     #[test]
     fn nand_program_erase_and_overlay() {
