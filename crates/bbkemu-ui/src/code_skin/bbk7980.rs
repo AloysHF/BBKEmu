@@ -171,8 +171,6 @@ const GREY_KEY_EDGE: u32 = 0x0044_4648;
 const RED: u32 = 0x00E8_1E14;
 const WHITE: u32 = 0x00FF_FFFF;
 const LABEL: u32 = 0x0020_2022;
-/// Small function legends printed directly on the blue deck.
-const DECK_INK: u32 = 0x0028_2A2C;
 const LOGO_INK: u32 = 0x004E_4F56;
 
 // Text sizes, calibrated against the ink heights on the photograph.
@@ -453,6 +451,8 @@ pub(super) fn draw(canvas: &mut Canvas, screen: Rect) -> Vec<KeyRegion> {
     draw_home_row(canvas, &mut keys);
     draw_bottom_row(canvas, &mut keys);
     draw_side_keys(canvas, &mut keys);
+    draw_qwerty_small_legends(canvas);
+    draw_home_small_legends(canvas);
     draw_flat_row(canvas, &mut keys);
     draw_speaker_deck(canvas);
     draw_esc_and_enter(canvas, &mut keys);
@@ -948,7 +948,16 @@ fn draw_digit_row(canvas: &mut Canvas, keys: &mut Vec<KeyRegion>) {
     for (index, (digit, key, code)) in DIGITS.iter().enumerate() {
         let x = DIGIT_X[index];
         white_key(canvas, x, DIGIT_Y, width, height);
-        canvas.text_centered_bold(digit, x, DIGIT_Y, SZ_NUM, RED, 3, 2);
+        // The 8 and 9 keys print a small dark symbol beside the red numeral.
+        let (numeral_x, suffix) = match *digit {
+            "8" => (x - 8, Some("?")),
+            "9" => (x - 9, Some("*")),
+            _ => (x, None),
+        };
+        canvas.text_centered_bold(digit, numeral_x, DIGIT_Y, SZ_NUM, RED, 3, 2);
+        if let Some(suffix) = suffix {
+            canvas.text_centered_bold(suffix, x + 25, DIGIT_Y + 1, SZ_NUM - 8, LABEL, 3, 2);
+        }
         add_key_code(keys, *key, *code, x, DIGIT_Y, width, height);
     }
     draw_power(canvas, keys);
@@ -1002,25 +1011,24 @@ fn draw_qwerty_row(canvas: &mut Canvas, keys: &mut Vec<KeyRegion>) {
         );
         add_key_code(keys, *key, *code, x, Q_Y, width, height);
     }
-    draw_qwerty_small_legends(canvas);
 }
 
 /// Small maths legends printed on the deck between the QWERTY and home rows.
 fn draw_qwerty_small_legends(canvas: &mut Canvas) {
-    let y = 1819;
+    let y = 1785;
     let items: [(&str, &str, i32); 9] = [
         ("sin", "-1", 280),
-        ("cos", "-1", 469),
+        ("cos", "-1", 470),
         ("tan", "-1", 660),
         ("hyp", "", 848),
         ("10", "x", 1038),
         ("e", "x", 1223),
-        ("√y", "x", 1405),
+        ("√y", "x", 1410),
         ("x", "2", 1592),
         ("x", "!", 1780),
     ];
     for (base, sup, x) in items {
-        superscript_label(canvas, base, sup, SZ_SMALL, SZ_SMALL - 6, DECK_INK, x, y);
+        superscript_label(canvas, base, sup, 34, 24, WHITE, x, y);
     }
 }
 
@@ -1043,28 +1051,27 @@ fn draw_home_row(canvas: &mut Canvas, keys: &mut Vec<KeyRegion>) {
         );
         add_key_code(keys, *key, *code, x, A_Y, width, height);
     }
-    draw_home_small_legends(canvas);
 }
 
 /// Small punctuation and tone marks printed on the deck between the home and
 /// bottom letter rows.
 fn draw_home_small_legends(canvas: &mut Canvas) {
-    let y = 1950;
-    for (mark, x) in [(")", 340), (",", 560), (".", 760), ("/", 1135)] {
-        canvas.text_centered(mark, x, y, SZ_SMALL + 6, DECK_INK);
+    for (mark, x, y) in [(")", 376, 1913), (",", 566, 1922), ("/", 1132, 1912)] {
+        canvas.text_centered(mark, x, y, SZ_SMALL + 8, WHITE);
     }
+    canvas.ellipse(754, 1919, 4, 4, WHITE);
     canvas.rounded(
         Rect {
-            x: 905,
-            y: (y - 14) as usize,
-            width: 76,
-            height: 8,
+            x: 927,
+            y: 1910,
+            width: 32,
+            height: 4,
         },
-        4,
-        DECK_INK,
+        2,
+        WHITE,
     );
-    canvas.text_centered("O'///", 1694, 1930, SZ_SMALL, DECK_INK);
-    canvas.text_centered("调音", 2080, 1928, SZ_SMALL, DECK_INK);
+    canvas.text_centered("O'///", 1696, 1911, SZ_SMALL - 4, WHITE);
+    canvas.text_centered("调音", 2079, 1912, SZ_SMALL, WHITE);
 }
 
 fn draw_bottom_row(canvas: &mut Canvas, keys: &mut Vec<KeyRegion>) {
