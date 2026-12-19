@@ -22,6 +22,7 @@ mod bbk4988;
 mod bbk5980;
 mod bbk5988;
 mod bbk6980;
+mod bbk6988;
 mod bbk7980;
 mod bbk9388;
 mod bbk9588;
@@ -1012,6 +1013,7 @@ macro_rules! new_shells {
 }
 
 new_shells! {
+    bbk6988 => "6988",
     bbk6980 => "6980",
     bbk5988 => "5988",
     bbk5980 => "5980",
