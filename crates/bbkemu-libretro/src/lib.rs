@@ -254,8 +254,8 @@ static CORE_OPTION_VARIABLES: &[RetroVariable] = &[
     },
     #[cfg(not(target_os = "emscripten"))]
     RetroVariable {
-        key: c"bbkemu_display".as_ptr(),
-        value: c"Display Mode; device|lcd".as_ptr(),
+        key: c"bbkemu_device_shell".as_ptr(),
+        value: c"Device Shell (Full Keyboard); enabled|disabled".as_ptr(),
     },
     RetroVariable {
         key: c"bbkemu_lcd_color".as_ptr(),
