@@ -106,6 +106,20 @@ pub const MODEL_3288: BbkModel = BbkModel {
     panel_shades: [0x006A_7869, 0x0010_1410, 0, 0],
 };
 
+/// BBK 3289. A monochrome flip-top dictionary. Its board is not wired up yet,
+/// so only the id, name and panel size are meaningful; the panel size is
+/// inferred from the reference art (159x96 like the A-series).
+pub const MODEL_3289: BbkModel = BbkModel {
+    id: "3289",
+    name: "3289",
+    lcd_width: 159,
+    lcd_height: 96,
+    bank_sys_d: 0,
+    entry_point: 0,
+    // Sampled from the unpowered glass in res/3289.png.
+    panel_shades: [0x006f_807a, 0x0010_1410, 0, 0],
+};
+
 /// Look up a model by its stable id. Names are matched byte-for-byte; the
 /// same lowercase ids name the model folders below the system directory.
 pub fn from_id(id: &str) -> Option<&'static BbkModel> {
@@ -116,6 +130,7 @@ pub fn from_id(id: &str) -> Option<&'static BbkModel> {
         "9588" => Some(&MODEL_9588),
         "9388" => Some(&MODEL_9388),
         "3288" => Some(&MODEL_3288),
+        "3289" => Some(&MODEL_3289),
         _ => None,
     }
 }
