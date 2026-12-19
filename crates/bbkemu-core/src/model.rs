@@ -302,6 +302,20 @@ pub const MODEL_9288T: BbkModel = BbkModel {
     panel_shades: [0x0080_9696, 0x0010_1410, 0, 0],
 };
 
+/// BBK 9288S. A direct-colour portrait dictionary. Its board is not wired up
+/// yet, so only the id, name and panel size are meaningful; the panel size is
+/// inferred from the reference art (240x320 colour like the 9588).
+pub const MODEL_9288S: BbkModel = BbkModel {
+    id: "9288S",
+    name: "9288S",
+    lcd_width: 240,
+    lcd_height: 320,
+    bank_sys_d: 0,
+    entry_point: 0,
+    // A colour panel has no shade palette; the entries stay empty.
+    panel_shades: [0; 4],
+};
+
 /// Look up a model by its stable id. Names are matched byte-for-byte; the
 /// same lowercase ids name the model folders below the system directory.
 pub fn from_id(id: &str) -> Option<&'static BbkModel> {
@@ -324,6 +338,7 @@ pub fn from_id(id: &str) -> Option<&'static BbkModel> {
         "6988" => Some(&MODEL_6988),
         "9188" => Some(&MODEL_9188),
         "9288" => Some(&MODEL_9288),
+        "9288S" => Some(&MODEL_9288S),
         "9288T" => Some(&MODEL_9288T),
         "9688" => Some(&MODEL_9688),
         _ => None,
