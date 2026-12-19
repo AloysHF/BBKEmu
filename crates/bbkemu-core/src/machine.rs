@@ -274,6 +274,12 @@ impl Machine {
         }
     }
 
+    pub fn set_touch(&mut self, point: Option<(usize, usize)>) {
+        if let Board::Epson(b) = &mut self.board {
+            b.set_touch(point)
+        }
+    }
+
     pub fn key_down(&mut self, key: BbkKey) {
         match &mut self.board {
             Board::A(emu) => emu.key_down(key),

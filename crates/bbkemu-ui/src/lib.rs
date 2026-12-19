@@ -478,8 +478,23 @@ impl DeviceSkin {
         self.region_at(x, y).map(|region| region.key)
     }
 
-    /// Translate a window-buffer coordinate into a device key code. For the
-    /// 7980 this is the matrix position the frontend feeds to the board.
+    /// Map a point on the glass to native LCD coordinates.
+    pub fn panel_point(&self, x: usize, y: usize) -> Option<(usize, usize)> {
+        let screen = self.spec.screen;
+        let (x0, y0) = (self.scale_x(screen.x), self.scale_y(screen.y));
+        let (x1, y1) = (
+            self.scale_x(screen.x + screen.width),
+            self.scale_y(screen.y + screen.height),
+        );
+        if !(x0..x1).contains(&x) || !(y0..y1).contains(&y) {
+            return None;
+        }
+        Some((
+            (x - x0) * self.panel.width / (x1 - x0),
+            (y - y0) * self.panel.height / (y1 - y0),
+        ))
+    }
+    /// Map a click to a physical key code.
     pub fn hit_test_code(&self, x: usize, y: usize) -> Option<u8> {
         self.region_at(x, y).map(|region| region.code)
     }

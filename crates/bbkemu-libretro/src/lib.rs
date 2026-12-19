@@ -250,7 +250,7 @@ unsafe impl Sync for RetroVariable {}
 static CORE_OPTION_VARIABLES: &[RetroVariable] = &[
     RetroVariable {
         key: c"bbkemu_model".as_ptr(),
-        value: c"BBK Model; 4980|4988|7980|9588|9388|9288".as_ptr(),
+        value: c"BBK Model; 4980|4988|7980|9588|9388|9288|9288S".as_ptr(),
     },
     #[cfg(not(target_os = "emscripten"))]
     RetroVariable {
@@ -1372,6 +1372,21 @@ pub extern "C" fn retro_run() {
 
                 // 2. Handle joypad input
                 if let Some(input_cb) = INPUT_STATE_CB {
+                    if machine.model().id == "9288S" {
+                        const POINTER: u32 = 6;
+                        let point = if input_cb(0, POINTER, 0, 2) != 0 {
+                            let axis = |id| (input_cb(0, POINTER, 0, id) as i32 + 32768) as usize;
+                            let (x, y) = (axis(0), axis(1));
+                            #[cfg(not(target_os = "emscripten"))]
+                            let point = PRESENTATION.as_ref().and_then(|p| p.panel_point(x, y));
+                            #[cfg(target_os = "emscripten")]
+                            let point = Some((x * 160 / 65536, y * 240 / 65536));
+                            point
+                        } else {
+                            None
+                        };
+                        machine.set_touch(point);
+                    }
                     // Check if previously pressed button is still held
                     if JOYPAD_PRESSED >= 0 {
                         if input_cb(0, RETRO_DEVICE_JOYPAD, 0, JOYPAD_PRESSED as u32) == 0 {

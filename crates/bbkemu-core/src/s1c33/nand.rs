@@ -43,6 +43,30 @@ impl Nand {
             0x30 | 0x35 => {
                 let off = self.page * PAGE;
                 self.cache.copy_from_slice(&self.image[off..off + PAGE]);
+                // Some file-assembled dumps omit ECC on programmed sectors.
+                if self.col >= 2048 && self.id[0] == 0xec {
+                    for sector in 0..4 {
+                        let spare = 2048 + sector * 16;
+                        if self.cache[spare + 1] != 0
+                            || self.cache[spare + 8..spare + 11] != [255; 3]
+                            || self.cache[spare + 13..spare + 16] != [255; 3]
+                        {
+                            continue;
+                        }
+                        let mut regs = [0; 0x10a];
+                        regs[0x102] = 1;
+                        let count = self.ecc_count;
+                        self.reset_ecc(&mut regs);
+                        for i in sector * 512..(sector + 1) * 512 {
+                            self.ecc(&mut regs, self.cache[i]);
+                        }
+                        self.ecc_count = count;
+                        regs[0x104..0x107].rotate_left(1);
+                        regs[0x107..0x10a].rotate_left(1);
+                        self.cache[spare + 8..spare + 11].copy_from_slice(&regs[0x107..0x10a]);
+                        self.cache[spare + 13..spare + 16].copy_from_slice(&regs[0x104..0x107]);
+                    }
+                }
             }
             0x10 | 0x15 => {
                 let off = self.page * PAGE;

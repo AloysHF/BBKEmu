@@ -148,6 +148,15 @@ impl Presentation {
         }
     }
 
+    pub(super) fn panel_point(&self, x: usize, y: usize) -> Option<(usize, usize)> {
+        let (w, h) = self.size_for(self.shell_mode);
+        let point = (x * w / 65536, y * h / 65536);
+        match self.shell_mode {
+            ShellMode::Full => self.skin.panel_point(point.0, point.1),
+            ShellMode::LcdOnly => Some(point),
+        }
+    }
+
     pub(super) fn geometry(&self) -> RetroGameGeometry {
         self.geometry_for(self.shell_mode)
     }

@@ -1,5 +1,6 @@
 //! Epson S1C33L05 dictionary board.
 mod cpu;
+mod fat;
 mod nand;
 use crate::{
     input::BbkKey,
@@ -26,6 +27,11 @@ struct Bus {
     mem: Vec<u8>,
     ram: Vec<u8>,
     nand: Nand,
+    portrait: bool,
+    touch: Option<(usize, usize)>,
+    last_touch: (usize, usize),
+    serial: u16,
+    bit: u8,
     key: Option<BbkKey>,
     latch: usize,
     phase: [u64; 10],
@@ -67,7 +73,19 @@ impl Machine {
         let mut bus = Bus {
             mem: vec![0; BOARD + 65536],
             ram: vec![0; 8 << 20],
-            nand: Nand::new(image, 0xadda8015),
+            nand: Nand::new(
+                image,
+                if model.id == "9288S" {
+                    0xecda1095
+                } else {
+                    0xadda8015
+                },
+            ),
+            portrait: model.id == "9288S",
+            touch: None,
+            last_touch: (80, 120),
+            serial: 0,
+            bit: 0,
             key: None,
             latch: 4,
             phase: [0; 10],
@@ -87,11 +105,14 @@ impl Machine {
         {
             dst.copy_from_slice(&record[..16]);
         }
-        if bus.mem[..240].iter().all(|&v| v == 255) {
+        if !bus.portrait && bus.mem[..240].iter().all(|&v| v == 255) {
             return Err("Missing NAND boot records".into());
         }
         let mut cpu = Cpu::default();
         cpu.sp = 0x3f80;
+        if bus.portrait {
+            bus.boot_kernel(&mut cpu)?;
+        }
         Ok(Self {
             model,
             cpu,
@@ -111,6 +132,11 @@ impl Machine {
             });
         let path = dir.join(format!("bbkemu_{}_{hash:016x}.nand", self.model.id));
         chip.restore(&path)?;
+        if self.bus.portrait {
+            self.bus
+                .boot_kernel(&mut self.cpu)
+                .map_err(std::io::Error::other)?;
+        }
         Ok(path)
     }
     pub fn save_blocks(&self, path: &std::path::Path) -> std::io::Result<()> {
@@ -136,6 +162,17 @@ impl Machine {
                 self.cpu.step(&mut self.bus)
             }
             self.cycles += 1000;
+        }
+    }
+    pub fn set_touch(&mut self, point: Option<(usize, usize)>) {
+        if self.bus.portrait {
+            if point.is_some() && self.bus.touch.is_none() {
+                self.bus.mem[IO + 0x287] |= 16;
+            }
+            if let Some(pos) = point {
+                self.bus.last_touch = pos;
+            }
+            self.bus.touch = point;
         }
     }
     pub fn set_key(&mut self, key: Option<BbkKey>) {
@@ -179,7 +216,43 @@ impl Bus {
             65535
         }
     }
+    fn boot_kernel(&mut self, cpu: &mut Cpu) -> Result<(), String> {
+        let kernel =
+            fat::kernel(&self.nand.image).ok_or("Cannot read FAT16 kernel.bin from NAND")?;
+        if kernel.len() < 68 || !kernel.starts_with(b"KNL ") {
+            return Err("Invalid kernel.bin header".into());
+        }
+        let size = u32::from_le_bytes(kernel[20..24].try_into().unwrap()) as usize;
+        if size > self.ram.len() || size != kernel.len() - 64 {
+            return Err("Invalid kernel.bin length".into());
+        }
+        // The file loader hands off an initialized, four-shade display.
+        self.mem[LCD + 0x42] = 19;
+        self.mem[LCD + 0x4c] = 239;
+        self.mem[LCD + 0x200] = 1;
+        for index in 0..4 {
+            self.mem[LCD + 0x401 + 4 * index] = 84 * index as u8
+        }
+        self.mem[..240].fill(0);
+        self.ram[..size].copy_from_slice(&kernel[64..]);
+        cpu.pc = u32::from_le_bytes(self.ram[..4].try_into().unwrap());
+        if !(SDRAM..SDRAM + size as u32).contains(&cpu.pc) || cpu.pc & 1 != 0 {
+            return Err("Invalid kernel reset vector".into());
+        }
+        Ok(())
+    }
     fn columns(&self) -> u8 {
+        if self.portrait {
+            return match self.key {
+                Some(BbkKey::Right) => 1,
+                Some(BbkKey::Left) => 2,
+                Some(BbkKey::Down) => 4,
+                Some(BbkKey::Up) => 8,
+                Some(BbkKey::Exit) if self.mem[IO + 0x2d5] & 8 == 0 => 16,
+                Some(BbkKey::Enter) if self.mem[IO + 0x2d5] & 8 == 0 => 32,
+                _ => 0,
+            };
+        }
         match self.key.and_then(matrix) {
             Some((row, col)) if self.mem[EXT + 0xf46] & (1 << row) == 0 => col,
             _ => 0,
@@ -210,11 +283,15 @@ impl Bus {
                 x
             }
             0x402c1 => 0x1f & !self.mem[a - 1] & !(self.columns() & 15),
-            0x402c4 => !self.mem[a - 1] & if self.key.is_some() { 0xef } else { 255 },
+            0x402c4 => {
+                !self.mem[a - 1]
+                    & if self.touch.is_some() { 0xbf } else { 255 }
+                    & if self.key.is_some() { 0xef } else { 255 }
+            }
             0x402d1 | 0x402d5 | 0x402d9 | 0x402dd => {
                 let ctrl = self.mem[a + 1];
                 let input = if a == 0x402d1 {
-                    !(self.columns() & 0x70)
+                    !(self.columns() & 0x70) & if self.touch.is_some() { 0xbf } else { 255 }
                 } else {
                     255
                 };
@@ -252,6 +329,35 @@ impl Bus {
                     self.nand.ecc(&mut self.mem[EXT..], v)
                 }
                 self.nand.write(pins, v)
+            }
+            0x300020 if self.portrait => {
+                let old = self.mem[a];
+                self.mem[a] = (v & !16) | (old & 16);
+                if v & 128 != 0 && old & 128 == 0 {
+                    // Wait for the ADC start bit before sampling the command.
+                    if self.bit == 0 && self.mem[IO + 0x2d5] & 8 == 0 {
+                        return;
+                    }
+                    let mut out = 0;
+                    match self.bit {
+                        0..=7 => {
+                            self.serial =
+                                (self.serial << 1) | ((self.mem[IO + 0x2d5] >> 3) & 1) as u16;
+                            if self.bit == 7 {
+                                let (x, y) = self.last_touch;
+                                self.serial = match self.serial & 0xf0 {
+                                    0xd0 => ((x.min(159) * 1023 + 79) / 159 * 4) as u16,
+                                    0x90 => (((239 - y.min(239)) * 1023 + 119) / 239 * 4) as u16,
+                                    _ => 0,
+                                };
+                            }
+                        }
+                        9..=20 => out = ((self.serial >> (20 - self.bit)) as u8 & 1) << 4,
+                        _ => {}
+                    }
+                    self.mem[a] = (v & !16) | out;
+                    self.bit = (self.bit + 1) % 24;
+                }
             }
             0x300101 if v & 1 != 0 => self.nand.reset_ecc(&mut self.mem[EXT..]),
             0x1000082 => {
@@ -437,6 +543,33 @@ impl Bus {
 mod tests {
     use super::*;
     use crate::model::MODEL_9288;
+    #[test]
+    #[ignore = "requires BBKEMU_SYSTEM_DIR and 9288S firmware"]
+    fn boot_9288s_and_calibrate() {
+        let model = &crate::model::MODEL_9288S;
+        let root = std::path::PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());
+        let image = crate::firmware::read_image(&root, model, "nand.bin").unwrap();
+        let mut m = Machine::new(model, image).unwrap();
+        for point in [(15, 23), (143, 215), (80, 120)] {
+            for _ in 0..15 {
+                m.run_frame()
+            }
+            m.set_touch(Some(point));
+            for _ in 0..20 {
+                m.run_frame()
+            }
+            m.set_touch(None);
+            for _ in 0..15 {
+                m.run_frame()
+            }
+        }
+        // Calibration stores the three raw samples in screen order.
+        let samples = &m.bus.ram[0x292328..0x292334];
+        assert_eq!(samples[0..4], [8, 3, 232, 28]);
+        assert_eq!(samples[4..8], [24, 16, 232, 15]);
+        assert_eq!(samples[8..12], [192, 28, 56, 3]);
+        assert_eq!(m.frame().geometry(), Geometry::rgb565(160, 240));
+    }
     #[test]
     fn rejects_a_partial_dump() {
         assert!(Machine::new(&MODEL_9288, vec![0; 240]).is_err());

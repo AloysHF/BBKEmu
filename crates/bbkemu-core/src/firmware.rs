@@ -15,6 +15,7 @@
 //!         ├── syscode.bin
 //!         └── nand.bin     (optional)
 //!     ├── 9288/nand.bin
+//!     ├── 9288S/nand.bin
 //!     ├── 9588/
 //!     │   └── nand.bin     (the whole system)
 //!     └── 9388/

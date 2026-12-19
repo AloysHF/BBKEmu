@@ -48,7 +48,7 @@ struct Cli {
     #[arg(short, long)]
     fullscreen: bool,
 
-    /// BBK model: 4980, 4988, 7980, 9588, 9388 or 9288
+    /// BBK model: 4980, 4988, 7980, 9588, 9388 9288 or 9288S
     #[arg(short, long, default_value = "4980")]
     model: String,
 
@@ -145,7 +145,7 @@ fn main() -> Result<()> {
     // Select model
     let bbk_model: &'static BbkModel = model::from_id(&cli.model).ok_or_else(|| {
         anyhow::anyhow!(
-            "unknown model '{}': expected 4980, 4988, 7980, 9588, 9388 or 9288",
+            "unknown model '{}': expected 4980, 4988, 7980, 9588, 9388 9288 or 9288S",
             cli.model
         )
     })?;
@@ -496,6 +496,25 @@ impl App {
 
     /// Translate a physical window coordinate into a virtual key press.
     fn press_at(&mut self, x: f64, y: f64) {
+        if self.model.id == "9288S" {
+            let point = match &self.skin {
+                Some(skin) => skin.panel_point(x as usize, y as usize),
+                None => self.window.as_ref().and_then(|window| {
+                    let size = window.inner_size();
+                    if size.width == 0 || size.height == 0 {
+                        return None;
+                    }
+                    Some((
+                        x as usize * self.model.lcd_width as usize / size.width as usize,
+                        y as usize * self.model.lcd_height as usize / size.height as usize,
+                    ))
+                }),
+            };
+            if point.is_some() {
+                self.machine.set_touch(point);
+                return;
+            }
+        }
         let Some(skin) = &self.skin else {
             return;
         };
@@ -507,6 +526,7 @@ impl App {
     }
 
     fn release_key(&mut self) {
+        self.machine.set_touch(None);
         match self.pressed_code.take() {
             Some(code) => self.machine.key_up_code(code),
             None => self.machine.key_up(),
@@ -645,7 +665,7 @@ impl ApplicationHandler for App {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 // Mouse coordinates are physical pixels, matching the skin buffer.
-                if self.skin.is_some() {
+                if self.skin.is_some() || self.model.id == "9288S" {
                     self.cursor_position = Some((position.x, position.y));
                 }
             }
@@ -654,7 +674,7 @@ impl ApplicationHandler for App {
                 button: MouseButton::Left,
                 ..
             } => {
-                if self.skin.is_none() {
+                if self.skin.is_none() && self.model.id != "9288S" {
                     return;
                 }
                 match state {
