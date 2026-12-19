@@ -32,8 +32,8 @@ pub const MODEL_4980: BbkModel = BbkModel {
     lcd_height: 96,
     bank_sys_d: 0x0EA8,
     entry_point: 0x350,
-    // Sampled from the unpowered glass in res/4980.png: ~#718677.
-    panel_shades: [0x0076_897A, 0x0010_1410, 0, 0],
+    // Sampled from the unpowered glass in res/4980.png: ~#8A988D.
+    panel_shades: [0x008A_988D, 0x0010_1410, 0, 0],
 };
 
 /// BBK A4988 model

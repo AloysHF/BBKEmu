@@ -81,9 +81,9 @@ fn spec(model: &BbkModel) -> SkinSpec {
     } else if model.id == MODEL_9388.id {
         spec_9388()
     } else if model.id == MODEL_4988.id {
-        // Measured on res/4988.png (2220x2666): the device fills the frame
-        // inside a 2 px transparent margin; the glass spans x=318..1906,
-        // y=214..954.
+        // Measured on res/4988.png (2220x2666), device from (2,2); the glass
+        // spans x=314..1906, y=220..956 and the active panel sits 10 px inside
+        // it, leaving the glass edge and its soft inner shadow visible.
         SkinSpec {
             source: Rect {
                 x: 0,
@@ -98,16 +98,16 @@ fn spec(model: &BbkModel) -> SkinSpec {
                 height: 2662,
             },
             screen: Rect {
-                x: 318,
-                y: 214,
-                width: 1588,
-                height: 740,
+                x: 324,
+                y: 230,
+                width: 1572,
+                height: 716,
             },
             lcd_shades: model.panel_shades,
         }
     } else if model.id == MODEL_7980.id {
-        // Measured on res/7980.png (2238x2683): a tall silver body with a
-        // 240x120 four-shade panel; the glass spans x=310..1924, y=204..1053.
+        // Measured on res/7980.png (2238x2683): a tall silver clamshell with a
+        // 240x120 four-shade panel; the glass spans x=310..1923, y=203..1055.
         SkinSpec {
             source: Rect {
                 x: 0,
@@ -117,22 +117,22 @@ fn spec(model: &BbkModel) -> SkinSpec {
             },
             device: Rect {
                 x: 10,
-                y: 10,
+                y: 5,
                 width: 2218,
-                height: 2663,
+                height: 2674,
             },
             screen: Rect {
-                x: 310,
-                y: 204,
-                width: 1614,
-                height: 849,
+                x: 324,
+                y: 223,
+                width: 1588,
+                height: 829,
             },
             lcd_shades: model.panel_shades,
         }
     } else {
-        // Measured on res/4980.png (2181x2550): the device fills the frame
-        // inside a 2 px transparent margin, and the LCD glass spans
-        // x=194..1554, y=265..937.
+        // Measured on res/4980.png (2181x2550), device from (2,2); the glass
+        // spans x=188..1566, y=272..946 and the active panel sits 10 px inside
+        // it, leaving the glass edge and its soft inner shadow visible.
         SkinSpec {
             source: Rect {
                 x: 0,
@@ -147,10 +147,10 @@ fn spec(model: &BbkModel) -> SkinSpec {
                 height: 2546,
             },
             screen: Rect {
-                x: 194,
-                y: 265,
-                width: 1360,
-                height: 672,
+                x: 198,
+                y: 282,
+                width: 1358,
+                height: 654,
             },
             lcd_shades: model.panel_shades,
         }
@@ -621,7 +621,7 @@ mod tests {
         assert_eq!(skin.pixels.len(), 128 * 150);
         assert_eq!(
             fingerprint(&skin.pixels),
-            0x4445_e32d_0b6a_57d0,
+            0x8338_e6ba_477d_8bc8,
             "the A4980 shell changed; re-check every measured coordinate"
         );
     }
@@ -636,7 +636,7 @@ mod tests {
         assert!(skin.panel().is_color());
         assert_eq!(
             fingerprint(&skin.pixels),
-            0x5cf1_eaeb_dc64_e80b,
+            0x39a6_1c15_d8e7_313f,
             "the 9588 shell changed; re-check every measured coordinate"
         );
     }
@@ -682,7 +682,7 @@ mod tests {
         assert!(skin.panel().is_color());
         assert_eq!(
             fingerprint(&skin.pixels),
-            0x9bc6_6c4c_786e_f88e,
+            0xe931_3a56_a32b_8f63,
             "the 9388 shell changed; re-check every measured coordinate"
         );
     }

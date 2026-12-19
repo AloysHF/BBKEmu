@@ -34,10 +34,33 @@ mod bbk9688;
 mod font;
 mod kit;
 
-/// Letter, suffix and superscript sizes shared by the key caps of both models.
-pub(super) const SZ_LETTER: u8 = 42;
-pub(super) const SZ_SUB: u8 = 20;
-pub(super) const SZ_SUP: u8 = 14;
+/// Glyph sizes stored in the generated font table. `font::glyph` only knows
+/// exact sizes; when a shell asks for an in-between size the nearest stored
+/// glyph is returned together with the scale factor that stretches it to the
+/// requested size.
+const GLYPH_SIZES: [u8; 20] = [
+    14, 18, 20, 22, 24, 26, 28, 30, 32, 34, 36, 38, 42, 44, 52, 54, 62, 78, 96, 104,
+];
+
+fn glyph_scaled(ch: char, size: u8) -> Option<(&'static font::Glyph, f32)> {
+    if let Some(glyph) = font::glyph(ch, size) {
+        return Some((glyph, 1.0));
+    }
+    let mut best: Option<(u8, &'static font::Glyph)> = None;
+    for candidate in GLYPH_SIZES {
+        if let Some(glyph) = font::glyph(ch, candidate) {
+            let distance = (i32::from(candidate) - i32::from(size)).abs();
+            let replace = match best {
+                None => true,
+                Some((current, _)) => distance < (i32::from(current) - i32::from(size)).abs(),
+            };
+            if replace {
+                best = Some((candidate, glyph));
+            }
+        }
+    }
+    best.map(|(actual, glyph)| (glyph, size as f32 / actual as f32))
+}
 
 fn mix(first: u32, second: u32, first_weight: u32, second_weight: u32) -> u32 {
     let total = first_weight + second_weight;
@@ -47,10 +70,6 @@ fn mix(first: u32, second: u32, first_weight: u32, second_weight: u32) -> u32 {
             / total
     };
     (channel(16) << 16) | (channel(8) << 8) | channel(0)
-}
-
-fn shade_color(color: u32, weight: u32) -> u32 {
-    mix(color, 0x000000, 255 - weight, weight)
 }
 
 fn tint(color: u32, weight: u32) -> u32 {
@@ -143,6 +162,65 @@ impl Canvas {
         }
     }
 
+    /// Rounded rectangle with an individual radius per corner, ordered
+    /// top-left, top-right, bottom-right, bottom-left. The 4988 silhouette is
+    /// narrower at the lid than at the deck and pinches in at the hinge, so a
+    /// single radius cannot trace it.
+    fn rounded_corners_paint(
+        &mut self,
+        rect: Rect,
+        radii: [usize; 4],
+        color: impl Fn(usize) -> u32,
+    ) {
+        let x1 = (rect.x + rect.width).min(self.width);
+        let y1 = (rect.y + rect.height).min(self.height);
+        for y in rect.y.min(self.height)..y1 {
+            let color = color(y - rect.y);
+            for x in rect.x.min(self.width)..x1 {
+                if inside_rounded_corners(x, y, rect, radii) {
+                    self.pixels[y * self.width + x] = color;
+                }
+            }
+        }
+    }
+
+    fn rounded_corners_vgrad(&mut self, rect: Rect, radii: [usize; 4], top: u32, bottom: u32) {
+        let span = rect.height.max(1) - 1;
+        self.rounded_corners_paint(rect, radii, |row| {
+            let weight = row.min(span) as u32;
+            mix(top, bottom, span as u32 - weight, weight)
+        });
+    }
+
+    fn rounded_corners_ring(
+        &mut self,
+        rect: Rect,
+        radii: [usize; 4],
+        thickness: usize,
+        color: u32,
+    ) {
+        let inner = Rect {
+            x: rect.x + thickness,
+            y: rect.y + thickness,
+            width: rect.width.saturating_sub(thickness * 2),
+            height: rect.height.saturating_sub(thickness * 2),
+        };
+        let inner_radii = radii.map(|r| r.saturating_sub(thickness));
+        let x1 = (rect.x + rect.width).min(self.width);
+        let y1 = (rect.y + rect.height).min(self.height);
+        for y in rect.y.min(self.height)..y1 {
+            for x in rect.x.min(self.width)..x1 {
+                if !inside_rounded_corners(x, y, rect, radii) {
+                    continue;
+                }
+                if inside_rounded_corners(x, y, inner, inner_radii) {
+                    continue;
+                }
+                self.pixels[y * self.width + x] = color;
+            }
+        }
+    }
+
     /// Outline drawn inside `rect`, `thickness` pixels wide.
     fn rounded_ring(&mut self, rect: Rect, radius: usize, thickness: usize, color: u32) {
         let outer = rect;
@@ -171,6 +249,23 @@ impl Canvas {
 
     fn ellipse(&mut self, cx: i32, cy: i32, rx: i32, ry: i32, color: u32) {
         self.ellipse_paint(cx, cy, rx, ry, |_, _| color);
+    }
+
+    fn ellipse_alpha(&mut self, cx: i32, cy: i32, rx: i32, ry: i32, color: u32, alpha: u32) {
+        if rx <= 0 || ry <= 0 {
+            return;
+        }
+        for y in cy - ry..=cy + ry {
+            for x in cx - rx..=cx + rx {
+                let dx = (x - cx) as i64;
+                let dy = (y - cy) as i64;
+                if dx * dx * (ry as i64 * ry as i64) + dy * dy * (rx as i64 * rx as i64)
+                    <= (rx as i64 * rx as i64 * ry as i64 * ry as i64)
+                {
+                    self.blend(x, y, color, alpha);
+                }
+            }
+        }
     }
 
     fn ellipse_vgrad(&mut self, cx: i32, cy: i32, rx: i32, ry: i32, top: u32, bottom: u32) {
@@ -217,6 +312,40 @@ impl Canvas {
                     continue;
                 }
                 self.put(x, y, color);
+            }
+        }
+    }
+
+    /// Elliptical arc: the part of the `rx`/`ry` ellipse outline of the given
+    /// `thickness` whose polar angle lies between `start` and `end` degrees
+    /// (0 at the right, growing clockwise on screen).
+    #[allow(clippy::too_many_arguments)]
+    fn ellipse_arc(
+        &mut self,
+        cx: i32,
+        cy: i32,
+        rx: i32,
+        ry: i32,
+        thickness: i32,
+        start: f32,
+        end: f32,
+        color: u32,
+    ) {
+        for y in cy - ry..=cy + ry {
+            for x in cx - rx..=cx + rx {
+                if !in_ellipse(x, y, cx, cy, rx, ry) {
+                    continue;
+                }
+                if in_ellipse(x, y, cx, cy, rx - thickness, ry - thickness) {
+                    continue;
+                }
+                let mut angle = ((y - cy) as f32).atan2((x - cx) as f32).to_degrees();
+                if angle < 0.0 {
+                    angle += 360.0;
+                }
+                if angle >= start && angle <= end {
+                    self.put(x, y, color);
+                }
             }
         }
     }
@@ -277,59 +406,6 @@ impl Canvas {
         }
     }
 
-    /// Guitar-pick shape of the navigation keys: a triangle dilated by a
-    /// radius, which gives the rounded moulded silhouette of the real keys.
-    /// `half` is half the key's height; the dilation makes the corners as
-    /// round as the photograph's keys, which are almost circular with a point.
-    fn pick_shape(cx: i32, cy: i32, half: i32, direction: (i32, i32)) -> PickShape {
-        let (dx, dy) = direction;
-        let (px, py) = (-dy, dx);
-        let radius = half as f32 * 0.56;
-        let reach = half - radius as i32;
-        let spread = half * 55 / 100;
-        let tip = (cx + dx * reach, cy + dy * reach);
-        let base_x = cx - dx * reach;
-        let base_y = cy - dy * reach;
-        let a = (base_x + px * spread, base_y + py * spread);
-        let b = (base_x - px * spread, base_y - py * spread);
-        PickShape { tip, a, b, radius }
-    }
-
-    fn pick(&mut self, cx: i32, cy: i32, half: i32, direction: (i32, i32), color: u32) {
-        let shape = Self::pick_shape(cx, cy, half, direction);
-        let (min_x, min_y, max_x, max_y) = shape.bounds();
-        for y in min_y..=max_y {
-            for x in min_x..=max_x {
-                if shape.coverage((x, y)) <= shape.radius {
-                    self.put(x, y, color);
-                }
-            }
-        }
-    }
-
-    fn pick_vgrad(
-        &mut self,
-        cx: i32,
-        cy: i32,
-        half: i32,
-        direction: (i32, i32),
-        top: u32,
-        bottom: u32,
-    ) {
-        let shape = Self::pick_shape(cx, cy, half, direction);
-        let (min_x, min_y, max_x, max_y) = shape.bounds();
-        let span = (max_y - min_y).max(1) as u32;
-        for y in min_y..=max_y {
-            let down = ((y - min_y) as u32 * 255) / span;
-            let color = mix(top, bottom, 255 - down, down);
-            for x in min_x..=max_x {
-                if shape.coverage((x, y)) <= shape.radius {
-                    self.put(x, y, color);
-                }
-            }
-        }
-    }
-
     fn triangle(&mut self, cx: i32, cy: i32, size: i32, direction: (i32, i32), color: u32) {
         let (dx, dy) = direction;
         let tip = (cx + dx * size, cy + dy * size);
@@ -369,12 +445,13 @@ impl Canvas {
         let count = text.chars().count();
         let mut width = 0;
         for (index, ch) in text.chars().enumerate() {
-            match font::glyph(ch, size) {
-                Some(glyph) => {
+            match glyph_scaled(ch, size) {
+                Some((glyph, scale)) => {
                     if index + 1 == count {
-                        width += glyph.x_offset + glyph.width as i32;
+                        width += (glyph.x_offset as f32 * scale).round() as i32
+                            + (glyph.width as f32 * scale).round() as i32;
                     } else {
-                        width += glyph.advance;
+                        width += (glyph.advance as f32 * scale).round() as i32;
                     }
                 }
                 None => width += size as i32 / 2,
@@ -415,14 +492,92 @@ impl Canvas {
     ) {
         let mut pen = x;
         for ch in text.chars() {
-            match font::glyph(ch, size) {
-                Some(glyph) => {
-                    let origin_x = pen + (glyph.x_offset as f32 * stretch) as i32;
-                    let origin_y = baseline + glyph.y_offset;
-                    self.draw_glyph(glyph, origin_x, origin_y, baseline, color, shear, stretch);
-                    pen += (glyph.advance as f32 * stretch).round() as i32;
+            match glyph_scaled(ch, size) {
+                Some((glyph, scale)) => {
+                    let horizontal = stretch * scale;
+                    let origin_x = pen + (glyph.x_offset as f32 * horizontal) as i32;
+                    let origin_y = baseline + (glyph.y_offset as f32 * scale) as i32;
+                    self.draw_glyph(
+                        glyph, origin_x, origin_y, baseline, color, shear, horizontal, scale,
+                    );
+                    pen += (glyph.advance as f32 * horizontal).round() as i32;
                 }
                 None => pen += (size as f32 * stretch / 2.0) as i32,
+            }
+        }
+    }
+
+    /// Bold text: the glyph is stamped on a small grid, the way the shells
+    /// thicken their legends to match the weight printed on the device.
+    #[allow(clippy::too_many_arguments)]
+    fn text_bold(
+        &mut self,
+        text: &str,
+        x: i32,
+        baseline: i32,
+        size: u8,
+        color: u32,
+        weight_x: i32,
+        weight_y: i32,
+    ) {
+        for dy in 0..weight_y {
+            for dx in 0..weight_x {
+                self.text(text, x + dx, baseline + dy, size, color);
+            }
+        }
+    }
+
+    /// Centred variant of [`Canvas::text_bold`].
+    #[allow(clippy::too_many_arguments)]
+    fn text_centered_bold(
+        &mut self,
+        text: &str,
+        center_x: i32,
+        center_y: i32,
+        size: u8,
+        color: u32,
+        weight_x: i32,
+        weight_y: i32,
+    ) {
+        for dy in 0..weight_y {
+            for dx in 0..weight_x {
+                self.text_centered(
+                    text,
+                    center_x + dx - (weight_x - 1) / 2,
+                    center_y + dy - (weight_y - 1) / 2,
+                    size,
+                    color,
+                );
+            }
+        }
+    }
+
+    /// Stretched bold text on a horizontally stretched face, for legends
+    /// printed wider than the base font.
+    #[allow(clippy::too_many_arguments)]
+    fn text_centered_bold_stretched(
+        &mut self,
+        text: &str,
+        center_x: i32,
+        center_y: i32,
+        size: u8,
+        color: u32,
+        shear: f32,
+        stretch: f32,
+        weight_x: i32,
+        weight_y: i32,
+    ) {
+        for dy in 0..weight_y {
+            for dx in 0..weight_x {
+                self.text_centered_stretched(
+                    text,
+                    center_x + dx - (weight_x - 1) / 2,
+                    center_y + dy - (weight_y - 1) / 2,
+                    size,
+                    color,
+                    shear,
+                    stretch,
+                );
             }
         }
     }
@@ -455,12 +610,12 @@ impl Canvas {
         stretch: f32,
     ) {
         let width = (Self::text_width(text, size) as f32 * stretch).round() as i32;
-        let (top, bottom) = text.chars().filter_map(|ch| font::glyph(ch, size)).fold(
+        let (top, bottom) = text.chars().filter_map(|ch| glyph_scaled(ch, size)).fold(
             (i32::MAX, i32::MIN),
-            |(top, bottom), glyph| {
+            |(top, bottom), (glyph, scale)| {
                 (
-                    top.min(glyph.y_offset),
-                    bottom.max(glyph.y_offset + glyph.height as i32),
+                    top.min((glyph.y_offset as f32 * scale) as i32),
+                    bottom.max(((glyph.y_offset + glyph.height as i32) as f32 * scale) as i32),
                 )
             },
         );
@@ -514,20 +669,27 @@ impl Canvas {
         color: u32,
         shear: f32,
         stretch: f32,
+        scale_y: f32,
     ) {
-        for row in 0..glyph.height {
-            let pixel_y = y + row as i32;
+        let out_width = (glyph.width as f32 * stretch).ceil() as i32;
+        let out_height = (glyph.height as f32 * scale_y).ceil() as i32;
+        for row in 0..out_height {
+            let pixel_y = y + row;
             let slant = if shear == 0.0 {
                 0
             } else {
                 (shear * (baseline - pixel_y) as f32) as i32
             };
-            for column in 0..glyph.width {
-                let alpha = glyph.alpha[row * glyph.width + column] as u32;
+            let source_row =
+                (((row as f32 + 0.5) / scale_y) as usize).min(glyph.height.saturating_sub(1));
+            for column in 0..out_width {
+                let source_column =
+                    (((column as f32 + 0.5) / stretch) as usize).min(glyph.width.saturating_sub(1));
+                let alpha = glyph.alpha[source_row * glyph.width + source_column] as u32;
                 if alpha == 0 {
                     continue;
                 }
-                let pixel_x = x + (column as f32 * stretch) as i32 + slant;
+                let pixel_x = x + column + slant;
                 if pixel_x < 0
                     || pixel_x >= self.width as i32
                     || pixel_y < 0
@@ -689,62 +851,32 @@ fn point_in_polygon(points: &[(i32, i32)], x: i32, y: i32) -> bool {
     inside
 }
 
-/// The dilated triangle that defines a navigation key's outline: the tip and
-/// the two base corners of the source triangle, plus the dilation radius.
-struct PickShape {
-    tip: (i32, i32),
-    a: (i32, i32),
-    b: (i32, i32),
-    radius: f32,
-}
-
-impl PickShape {
-    fn bounds(&self) -> (i32, i32, i32, i32) {
-        let radius = self.radius as i32;
-        let min_x = self.tip.0.min(self.a.0).min(self.b.0) - radius;
-        let max_x = self.tip.0.max(self.a.0).max(self.b.0) + radius;
-        let min_y = self.tip.1.min(self.a.1).min(self.b.1) - radius;
-        let max_y = self.tip.1.max(self.a.1).max(self.b.1) + radius;
-        (min_x, min_y, max_x, max_y)
+/// Per-corner rounded-rectangle test. `radii` is ordered top-left, top-right,
+/// bottom-right, bottom-left.
+fn inside_rounded_corners(x: usize, y: usize, rect: Rect, radii: [usize; 4]) -> bool {
+    if x < rect.x || y < rect.y || x >= rect.x + rect.width || y >= rect.y + rect.height {
+        return false;
     }
-
-    /// Distance from `point` to the shape's outline, zero when inside.
-    fn coverage(&self, point: (i32, i32)) -> f32 {
-        if point_in_triangle(point, self.tip, self.a, self.b) {
-            return 0.0;
-        }
-        distance_to_segment(point, self.tip, self.a)
-            .min(distance_to_segment(point, self.a, self.b))
-            .min(distance_to_segment(point, self.b, self.tip))
-    }
-}
-
-fn point_in_triangle(point: (i32, i32), a: (i32, i32), b: (i32, i32), c: (i32, i32)) -> bool {
-    let sign = |p1: (i32, i32), p2: (i32, i32), p3: (i32, i32)| {
-        (p1.0 - p3.0) * (p2.1 - p3.1) - (p2.0 - p3.0) * (p1.1 - p3.1)
-    };
-    let d1 = sign(point, a, b);
-    let d2 = sign(point, b, c);
-    let d3 = sign(point, c, a);
-    let negative = d1 < 0 || d2 < 0 || d3 < 0;
-    let positive = d1 > 0 || d2 > 0 || d3 > 0;
-    !(negative && positive)
-}
-
-fn distance_to_segment(point: (i32, i32), a: (i32, i32), b: (i32, i32)) -> f32 {
-    let px = (point.0 - a.0) as f32;
-    let py = (point.1 - a.1) as f32;
-    let bx = (b.0 - a.0) as f32;
-    let by = (b.1 - a.1) as f32;
-    let length = bx * bx + by * by;
-    let t = if length <= 0.0 {
-        0.0
+    let ix = x as i32;
+    let iy = y as i32;
+    let left = rect.x as i32;
+    let top = rect.y as i32;
+    let right = (rect.x + rect.width) as i32;
+    let bottom = (rect.y + rect.height) as i32;
+    let limit = (rect.width / 2).min(rect.height / 2);
+    let r = radii.map(|r| r.min(limit) as i32);
+    let (dx, dy, radius) = if ix < left + r[0] && iy < top + r[0] {
+        (left + r[0] - ix, top + r[0] - iy, r[0])
+    } else if ix >= right - r[1] && iy < top + r[1] {
+        (ix - (right - r[1] - 1), top + r[1] - iy, r[1])
+    } else if ix >= right - r[2] && iy >= bottom - r[2] {
+        (ix - (right - r[2] - 1), iy - (bottom - r[2] - 1), r[2])
+    } else if ix < left + r[3] && iy >= bottom - r[3] {
+        (left + r[3] - ix, iy - (bottom - r[3] - 1), r[3])
     } else {
-        ((px * bx + py * by) / length).clamp(0.0, 1.0)
+        return true;
     };
-    let dx = px - bx * t;
-    let dy = py - by * t;
-    (dx * dx + dy * dy).sqrt()
+    dx * dx + dy * dy <= radius * radius
 }
 
 fn in_ellipse(x: i32, y: i32, cx: i32, cy: i32, rx: i32, ry: i32) -> bool {
@@ -891,7 +1023,9 @@ pub(super) struct KeyText<'a> {
 }
 
 /// A capsule key with a big letter on the left and a small suffix at the
-/// bottom right, exactly like the printed letter keys.
+/// bottom right, exactly like the printed letter keys. `stretch` widens the
+/// letter face, `sub_size` and `sup_size` scale with the source photo the
+/// shell is drawn in.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn letter_cap(
     canvas: &mut Canvas,
@@ -900,6 +1034,9 @@ pub(super) fn letter_cap(
     width: i32,
     height: i32,
     size: u8,
+    stretch: f32,
+    sub_size: u8,
+    sup_size: u8,
     style: CapStyle,
     ink: u32,
     text: KeyText<'_>,
@@ -910,32 +1047,50 @@ pub(super) fn letter_cap(
         superscript,
     } = text;
     cap(canvas, center_x, center_y, width, height, style);
-    let letter_width = Canvas::text_width(letter, size);
+    let letter_width = (Canvas::text_width(letter, size) as f32 * stretch).round() as i32;
     let suffix_width = if suffix.is_empty() {
         0
     } else {
-        Canvas::text_width(suffix, SZ_SUB)
+        Canvas::text_width(suffix, sub_size)
     };
     let sup_width = if superscript.is_empty() {
         0
     } else {
-        Canvas::text_width(superscript, SZ_SUP)
+        Canvas::text_width(superscript, sup_size)
     };
     let total = letter_width + suffix_width + sup_width + 2;
     let left = center_x - total / 2;
-    // The printed legends lean slightly to the right.
-    canvas.text_sheared(letter, left, center_y + 12, size, ink, 0.08);
+    let baseline = center_y + height * 13 / 100;
+    // The printed legends lean slightly to the right and are printed in a
+    // heavy face, so the glyphs are stamped on a small grid to thicken them.
+    for dy in 0..2 {
+        for dx in 0..3 {
+            canvas.text_sheared_scaled(letter, left + dx, baseline + dy, size, ink, 0.08, stretch);
+        }
+    }
     if !suffix.is_empty() {
-        canvas.text(suffix, left + letter_width + 1, center_y + 13, SZ_SUB, ink);
+        for dy in 0..2 {
+            for dx in 0..2 {
+                canvas.text(
+                    suffix,
+                    left + letter_width + 1 + dx,
+                    baseline + height * 2 / 100 + dy,
+                    sub_size,
+                    ink,
+                );
+            }
+        }
     }
     if !superscript.is_empty() {
-        canvas.text(
-            superscript,
-            left + letter_width + suffix_width,
-            center_y + 7,
-            SZ_SUP,
-            ink,
-        );
+        for dx in 0..2 {
+            canvas.text(
+                superscript,
+                left + letter_width + suffix_width + dx,
+                center_y + height * 4 / 100,
+                sup_size,
+                ink,
+            );
+        }
     }
 }
 
@@ -951,6 +1106,23 @@ pub(super) fn superscript_label(
     center_x: i32,
     y: i32,
 ) {
+    superscript_label_raised(canvas, base, sup, base_size, sup_size, ink, center_x, y, 8);
+}
+
+/// [`superscript_label`] with an explicit rise of the superscript, for shells
+/// whose source photo is large enough that 8 px is no longer the right lift.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn superscript_label_raised(
+    canvas: &mut Canvas,
+    base: &str,
+    sup: &str,
+    base_size: u8,
+    sup_size: u8,
+    ink: u32,
+    center_x: i32,
+    y: i32,
+    rise: i32,
+) {
     let base_width = Canvas::text_width(base, base_size);
     let sup_width = if sup.is_empty() {
         0
@@ -960,7 +1132,7 @@ pub(super) fn superscript_label(
     let left = center_x - (base_width + sup_width) / 2;
     canvas.text(base, left, y, base_size, ink);
     if !sup.is_empty() {
-        canvas.text(sup, left + base_width, y - 8, sup_size, ink);
+        canvas.text(sup, left + base_width, y - rise, sup_size, ink);
     }
 }
 
@@ -975,6 +1147,7 @@ pub(super) fn draw(model: &BbkModel, canvas: &mut Canvas, screen: Rect) -> Vec<K
     } else if model.id == bbk7980::MODEL_ID {
         bbk7980::draw(canvas, screen)
     } else {
+        debug_assert_eq!(model.id, bbk4980::MODEL_ID);
         bbk4980::draw(canvas, screen)
     }
 }

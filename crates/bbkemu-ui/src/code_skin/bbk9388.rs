@@ -55,7 +55,7 @@ const KEY_FACE_BOTTOM: u32 = 0x00C4_C4C8;
 const KEY_EDGE: u32 = 0x004E_4E52;
 const INK: u32 = 0x001A_1A1C;
 
-const SZ_LABEL: u8 = 56;
+const SZ_LABEL: u8 = 52;
 
 // ---------------------------------------------------------------------------
 // Layout

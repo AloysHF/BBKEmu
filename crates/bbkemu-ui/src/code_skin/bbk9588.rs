@@ -38,13 +38,12 @@ const WORDMARK: u32 = 0x00D8_D8DA;
 const GLASS_TOP: u32 = 0x006F_807A;
 const GLASS_BOTTOM: u32 = 0x005E_6E6B;
 
-const LOGO: u32 = 0x004F_5056;
+const LOGO: u32 = 0x0034_363C;
 const MIC_HOLE: u32 = 0x002A_2223;
 
 const CAP_TOP: u32 = 0x00E9_EAEF;
 const CAP_BOTTOM: u32 = 0x00DA_DBE2;
 const CAP_EDGE: u32 = 0x0025_211E;
-const CAP_FILL: u32 = 0x00E2_E3E8;
 
 const RING_EDGE: u32 = 0x0088_1C04;
 const PLATE_TOP: u32 = 0x00EC_EDF2;
@@ -350,55 +349,62 @@ fn cap_outline(rect: Rect, flat_left: bool) -> Vec<(i32, i32)> {
     points
 }
 
-/// A squared-off U-turn: two runs joined by a hook, with one run carrying the
-/// arrow head, the way the photograph's caps are printed. `tip_x` is the point
-/// of the arrow head, `hook_x` the outer edge of the hook, and `cy` the middle
-/// of the U.
+/// A squared-off U-turn: two runs joined by a hooked end, with one run
+/// carrying the arrow head, the way the photograph's caps are printed.
+/// `tip_x` is the point of the arrow head, `hook_x` the outer edge of the
+/// hook, and `cy` the middle of the U.
 fn draw_return_arrow(canvas: &mut Canvas, tip_x: i32, hook_x: i32, cy: i32, head_on_top: bool) {
-    let half = 8;
-    let reach = 25;
-    let head = 44;
-    let (top, bottom) = (cy - reach, cy + reach);
-    let hook_centre = hook_x - reach - half;
+    let half = 12;
+    let reach = 24;
+    let head = 48;
+    let outer = reach + half;
+    let inner = reach - half;
+    let hook_centre = hook_x - outer;
+    let head_base = tip_x + head;
+    let tail_x = tip_x + 6;
 
-    // Runs from the open end of the U to the hook's centre line.
-    let (head_run, tail_run) = if head_on_top {
-        ((top, tip_x + head), (bottom, tip_x + 5))
-    } else {
-        ((top, tip_x + 5), (bottom, tip_x + head))
-    };
-    for (run_y, run_left) in [head_run, tail_run] {
-        canvas.rounded(
-            Rect {
-                x: run_left.max(0) as usize,
-                y: (run_y - half).max(0) as usize,
-                width: (hook_centre - run_left + 1).max(1) as usize,
-                height: (half * 2 + 1) as usize,
-            },
-            half as usize,
-            ARROW,
+    // Trace the whole arrow as one simple outline: upper outer run, outer
+    // hook, lower outer run, round tail, lower inner run, inner hook, upper
+    // inner run and finally the arrow head. The polygon is mirrored vertically
+    // for caps whose arrow head sits on the lower run.
+    let mut points = Vec::new();
+    let mut push = |x: i32, y: i32| points.push((x, y));
+    push(head_base, cy - outer);
+    for step in 0..=18 {
+        let angle = -std::f32::consts::FRAC_PI_2 + step as f32 * (std::f32::consts::PI / 18.0);
+        push(
+            hook_centre + (outer as f32 * angle.cos()) as i32,
+            cy + (outer as f32 * angle.sin()) as i32,
         );
     }
-    // The hook: a filled disc whose centre is cleared back to the cap face so
-    // only the right-hand arc of the U remains.
-    canvas.ellipse(hook_centre, cy, reach + half, reach + half, ARROW);
-    canvas.ellipse(
-        hook_centre,
-        cy,
-        reach - half + 1,
-        reach - half + 1,
-        CAP_FILL,
-    );
+    push(tail_x, cy + outer);
+    for step in 0..=12 {
+        let angle = std::f32::consts::FRAC_PI_2 + step as f32 * (std::f32::consts::PI / 12.0);
+        push(
+            tail_x + (half as f32 * angle.cos()) as i32,
+            cy + reach + (half as f32 * angle.sin()) as i32,
+        );
+    }
+    push(hook_centre, cy + inner);
+    for step in 0..=18 {
+        let angle = std::f32::consts::FRAC_PI_2 - step as f32 * (std::f32::consts::PI / 18.0);
+        push(
+            hook_centre + (inner as f32 * angle.cos()) as i32,
+            cy + (inner as f32 * angle.sin()) as i32,
+        );
+    }
+    push(head_base, cy - inner);
+    push(head_base, cy);
+    push(tip_x, cy - reach);
+    push(head_base, cy - reach - 24);
+    push(head_base, cy - outer);
 
-    let head_y = if head_on_top { top } else { bottom };
-    canvas.poly(
-        &[
-            (tip_x, head_y),
-            (tip_x + head, head_y - 12),
-            (tip_x + head, head_y + 12),
-        ],
-        ARROW,
-    );
+    if !head_on_top {
+        for point in &mut points {
+            point.1 = cy - (point.1 - cy);
+        }
+    }
+    canvas.poly(&points, ARROW);
 }
 
 /// The brand wordmark and the microphone hole.
