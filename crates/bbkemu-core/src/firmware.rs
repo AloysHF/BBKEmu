@@ -14,6 +14,7 @@
 //!     └── 7980/
 //!         ├── syscode.bin
 //!         └── nand.bin     (optional)
+//!     ├── 9188/9188_OS2.abs
 //!     ├── 9288/nand.bin
 //!     ├── 9288S/nand.bin
 //!     ├── 9288T/nand.bin

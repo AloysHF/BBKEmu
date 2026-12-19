@@ -73,6 +73,7 @@ pub const VECTOR_BASE_BEV0: u32 = 0x8000_0000;
 
 #[derive(Clone, Debug)]
 pub struct Cp0 {
+    pub(crate) legacy: bool,
     /// CP0 register file indexed by `encode(rd, sel)`.
     regs: [u32; 256],
     /// Random register counter for TLB fills.
@@ -100,6 +101,7 @@ impl Cp0 {
         regs[reg::WIRED as usize] = 0;
         regs[reg::RANDOM as usize] = 0;
         Self {
+            legacy: false,
             regs,
             random: 0,
             waiting: false,
@@ -139,7 +141,11 @@ impl Cp0 {
             }
             reg::STATUS => {
                 // Honour the hardware's RW bitmask.
-                self.regs[reg::STATUS as usize] = value & 0x1278_ff17;
+                self.regs[reg::STATUS as usize] = if self.legacy {
+                    value
+                } else {
+                    value & 0x1278_ff17
+                };
             }
             _ => self.regs[reg_num as usize] = value,
         }
@@ -224,7 +230,9 @@ impl Cp0 {
         } else {
             VECTOR_BASE_BEV0
         };
-        if exc_code == exc::INT {
+        if self.legacy {
+            base + 0x80
+        } else if exc_code == exc::INT {
             base + 0x180
         } else {
             base
@@ -244,7 +252,11 @@ impl Cp0 {
         // verbatim and returns with ERET, so IE has to survive the exception:
         // EXL alone keeps the core from nesting until that ERET runs.
         let status = self.status();
-        self.regs[reg::STATUS as usize] = status | (1 << 1);
+        self.regs[reg::STATUS as usize] = if self.legacy {
+            (status & !63) | ((status << 2) & 63)
+        } else {
+            status | (1 << 1)
+        };
         self.waiting = false;
         self.exception_vector(exc_code)
     }

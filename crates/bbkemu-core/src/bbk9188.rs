@@ -1,0 +1,372 @@
+//! 9188 big-endian MIPS board with a small-page NAND on the external bus.
+use crate::bbk9588::{
+    bus::{Bus, Device},
+    cpu::Cpu,
+};
+use crate::input::BbkKey;
+use crate::lcd::{Frame, Geometry};
+use std::{cell::Cell, collections::BTreeMap, rc::Rc};
+
+const PAGE: usize = 528;
+const PAGES: usize = 8192 * 32;
+const LCD: usize = 0x03f0_0000;
+pub const FRAME_STEPS: u64 = 1_500_000;
+
+#[derive(Default)]
+struct Nand {
+    pins: Rc<Cell<u8>>,
+    pages: BTreeMap<usize, Box<[u8; PAGE]>>,
+    command: u8,
+    row: usize,
+    column: usize,
+    area: usize,
+    cycles: usize,
+    buffer: Vec<u8>,
+}
+impl Nand {
+    fn with_volume(pins: Rc<Cell<u8>>, volume: Vec<u8>) -> Self {
+        let mut nand = Self {
+            pins,
+            ..Self::default()
+        };
+        // Physical block 384 holds the logical-to-physical block map.
+        // Two copies of the usable count follow the last block number.
+        const COUNT: usize = 7807;
+        for i in 0..=COUNT + 1 {
+            let page = nand
+                .pages
+                .entry(0x3000 + i / 256)
+                .or_insert_with(|| Box::new([255; PAGE]));
+            let block = if i >= COUNT { COUNT } else { 384 + i };
+            let offset = i % 256 * 2;
+            page[offset..offset + 2].copy_from_slice(&(block as u16).to_be_bytes());
+        }
+        for (i, bytes) in volume.as_chunks::<512>().0.iter().enumerate() {
+            let mut data = Box::new([255; PAGE]);
+            data[..512].copy_from_slice(bytes);
+            nand.pages.insert(0x3020 + i, data);
+        }
+        nand
+    }
+
+    fn command(&mut self, value: u8) {
+        match value {
+            0x00 | 0x01 | 0x50 => {
+                self.area = match value {
+                    0 => 0,
+                    1 => 256,
+                    _ => 512,
+                }
+            }
+            0x10 if self.command == 0x80 && self.cycles >= 4 => {
+                let data = self
+                    .pages
+                    .entry(self.row)
+                    .or_insert_with(|| Box::new([255; PAGE]));
+                for (dst, src) in data.iter_mut().skip(self.column).zip(&self.buffer) {
+                    *dst &= *src
+                }
+                self.area = 0;
+            }
+            0xd0 if self.command == 0x60 && self.cycles >= 3 => {
+                let block = self.row & !31;
+                for i in block..block + 32 {
+                    self.pages.remove(&i);
+                }
+            }
+            0xff => self.area = 0,
+            _ => {}
+        }
+        self.command = value;
+        self.cycles = 0;
+        self.buffer.clear();
+        self.row = 0;
+        self.column = 0;
+    }
+    fn address(&mut self, value: u8) {
+        let col = usize::from(self.command != 0x60);
+        if self.cycles < col {
+            self.column = self.area + value as usize
+        } else if self.cycles < col + 3 {
+            self.row |= (value as usize) << (8 * (self.cycles - col));
+            self.row &= PAGES - 1;
+        }
+        self.cycles += 1;
+    }
+}
+impl Device for Nand {
+    fn read(&mut self, _: u32, _: u32) -> u32 {
+        let byte = match self.command {
+            0x90 => [0xec, 0x79, 0, 0x15]
+                .get(self.column)
+                .copied()
+                .unwrap_or(255),
+            0x70 => return 0xc0,
+            0x00 | 0x01 | 0x50 => self
+                .pages
+                .get(&self.row)
+                .and_then(|p| p.get(self.column))
+                .copied()
+                .unwrap_or(255),
+            _ => 255,
+        };
+        self.column += 1;
+        if self.column >= PAGE {
+            self.row = (self.row + 1) & (PAGES - 1);
+            self.column = if self.area == 512 { 512 } else { 0 };
+        }
+        byte as u32
+    }
+    fn write(&mut self, _: u32, _: u32, value: u32) {
+        match self.pins.get() & 7 {
+            4 => self.command(value as u8),
+            2 => self.address(value as u8),
+            0 if self.command == 0x80 && self.buffer.len() < PAGE => self.buffer.push(value as u8),
+            _ => {}
+        }
+    }
+}
+
+#[derive(Default)]
+struct Input {
+    key: Cell<Option<u8>>,
+    timer: Cell<bool>,
+    key_irq: Cell<bool>,
+}
+fn contact(key: BbkKey) -> Option<u8> {
+    use BbkKey::*;
+    let code = match key {
+        Key1 | Key2 | Key3 | Key4 | Key5 | Key6 | Key7 | Key8 => 6 + key as u8 - Key1 as u8,
+        Key9 => 14,
+        Key0 => 15,
+        Q | W | E | R | T | Y | U | I => 16 + key as u8 - Q as u8,
+        O => 24,
+        P => 25,
+        A | S | D | F | G | H | J | K => 26 + key as u8 - A as u8,
+        L => 34,
+        Space => 35,
+        Z | X | C | V | B | N | M => 39 + key as u8 - Z as u8,
+        OnOff => 0,
+        Input => 36,
+        Del => 37,
+        Exit => 38,
+        HomeMenu => 49,
+        Up => 46,
+        Down => 47,
+        Left => 56,
+        Right => 57,
+        Enter => 55,
+        _ => return None,
+    };
+    Some(code)
+}
+
+struct Registers {
+    input: Rc<Input>,
+    data: Vec<u8>,
+    pins: Rc<Cell<u8>>,
+}
+impl Device for Registers {
+    fn read(&mut self, offset: u32, size: u32) -> u32 {
+        if offset == 0x6c && self.input.timer.replace(false) {
+            return 1 << 18;
+        }
+        if offset == 0x20 && self.input.key_irq.replace(false) {
+            self.data[0x20] |= 1;
+        }
+        self.data[0xa7] |= 15;
+        if let Some(code) = self.input.key.get() {
+            // The four sense lines span three active-low row latches.
+            let (port, bit) = match code & 15 {
+                r @ 0..=5 => (0xb7, r),
+                r @ 6..=7 => (0xaf, r - 6),
+                r => (0xbb, r - 8),
+            };
+            if self.data[port] & (1 << bit) == 0 {
+                self.data[0xa7] &= !(1 << (code / 16));
+            }
+        }
+        self.data[0xa3] |= 8; // NAND ready
+        self.data[0x80] |= 0x20; // UART TX ready
+        self.data
+            .iter()
+            .skip(offset as usize)
+            .take(size as usize)
+            .fold(0, |v, &b| v << 8 | b as u32)
+    }
+    fn write(&mut self, offset: u32, size: u32, value: u32) {
+        for (dst, src) in self
+            .data
+            .iter_mut()
+            .skip(offset as usize)
+            .zip(&value.to_be_bytes()[4 - size as usize..])
+        {
+            *dst = *src;
+        }
+        self.pins.set(self.data[0xa3]);
+    }
+}
+
+pub struct Machine {
+    pub cpu: Cpu,
+    input: Rc<Input>,
+    pub frames: u64,
+    bus: Bus,
+}
+impl Machine {
+    pub fn new(mut image: Vec<u8>, recovery: &std::path::Path) -> Result<Self, String> {
+        if !(0x190..=0x400000).contains(&image.len())
+            || image[4..8] != 0x10000062u32.to_be_bytes()
+            || !image.len().is_multiple_of(4)
+        {
+            return Err("Expected the 9188 big-endian OS2 executable".into());
+        }
+        for word in image.as_chunks_mut::<4>().0 {
+            word.reverse()
+        }
+        let mut bus = Bus::new();
+        bus.big_endian = true;
+        bus.load_phys(0x10000, &image);
+        let input = Rc::new(Input::default());
+        let pins = Rc::new(Cell::new(1));
+        bus.map_device(
+            0x1fbf0000,
+            65536,
+            Box::new(Registers {
+                input: input.clone(),
+                pins: pins.clone(),
+                data: vec![0; 65536],
+            }),
+        );
+        bus.map_device(
+            0x10000001,
+            1,
+            Box::new(Nand::with_volume(
+                pins,
+                crate::recovery::build(recovery)
+                    .map_err(|e| format!("{}: {e}", recovery.display()))?,
+            )),
+        );
+        let mut cpu = Cpu::new(0x80010004);
+        cpu.cp0.legacy = true;
+        Ok(Self {
+            input,
+            frames: 0,
+            cpu,
+            bus,
+        })
+    }
+    pub fn set_key(&self, key: Option<BbkKey>) {
+        let key = key.and_then(contact);
+        if self.input.key.replace(key) != key && key.is_some() {
+            self.input.key_irq.set(true)
+        }
+    }
+    pub fn run_frame(&mut self) {
+        self.frames += 1;
+        if self.cpu.cp0.status() & 0x400 != 0 {
+            self.input.timer.set(true);
+            self.cpu.cp0.set_irq(10);
+        }
+        if self.input.key_irq.get() {
+            self.cpu.cp0.set_irq(11);
+        }
+
+        for _ in 0..FRAME_STEPS {
+            if !self.input.timer.get() {
+                self.cpu.cp0.clear_irq(10)
+            }
+            if !self.input.key_irq.get() {
+                self.cpu.cp0.clear_irq(11)
+            }
+            if self.cpu.halted || self.cpu.cp0.wait_blocks() {
+                break;
+            }
+            self.cpu.step(&mut self.bus);
+            self.cpu.cp0.tick();
+        }
+    }
+    pub fn frame(&self) -> Frame {
+        let pixels = (0..320 * 240)
+            .map(|i| (self.bus.ram[LCD + ((i / 4) ^ 3)] >> (6 - 2 * (i % 4))) & 3)
+            .collect();
+        Frame::new(Geometry::shades(320, 240, 4), pixels)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn program_confirm_and_block_erase() {
+        let mut nand = Nand::default();
+        let select = |n: &mut Nand, cmd: u8| {
+            n.command(cmd);
+            if cmd != 0x60 {
+                n.address(7);
+            }
+            for byte in [34, 0, 1] {
+                n.address(byte);
+            }
+        };
+        select(&mut nand, 0x80);
+        nand.write(0, 1, 0x5a);
+        assert!(nand.pages.is_empty());
+        nand.command(0x10);
+        select(&mut nand, 0);
+        assert_eq!(nand.read(0, 1), 0x5a);
+        select(&mut nand, 0x60);
+        nand.command(0xd0);
+        select(&mut nand, 0);
+        assert_eq!(nand.read(0, 1), 0xff);
+    }
+
+    #[test]
+    fn jalx_runs_delay_slot_before_compressed_code() {
+        let mut bus = Bus::new();
+        bus.big_endian = true;
+        bus.write_phys(0, 4, 0x7400_0004);
+        bus.write_phys(4, 4, 0x2402_0007);
+        bus.write_phys(16, 2, 0x4a02); // ADDIU v0, 2
+        let mut cpu = Cpu::new(0x80000000);
+        for _ in 0..3 {
+            cpu.step(&mut bus);
+        }
+        assert_eq!(cpu.gpr[31], 0x80000008);
+        assert_eq!(cpu.gpr[2], 9);
+        assert_eq!(cpu.pc, 0x80000013);
+    }
+
+    #[test]
+    #[ignore = "requires BBKEMU_SYSTEM_DIR and 9188 recovery data"]
+    fn boot_9188_open_longman() {
+        let root = std::path::PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());
+        let mut m = crate::machine::Machine::boot_9188(&root, None).unwrap();
+        for _ in 0..150 {
+            m.run_frame();
+        }
+        let desktop = m.frame();
+        assert_eq!(
+            desktop.pixels[69 * 320 + 9..69 * 320 + 64]
+                .iter()
+                .filter(|&&p| p == 3)
+                .count(),
+            51
+        );
+        m.key_down(BbkKey::Enter);
+        for _ in 0..28 {
+            m.run_frame();
+        }
+        m.key_up();
+        for _ in 0..150 {
+            m.run_frame();
+        }
+        let dictionary = m.frame();
+        // The Longman title and logo occupy the right half of the input screen.
+        let ink: usize = dictionary.pixels[80 * 320..180 * 320]
+            .iter()
+            .map(|&p| p as usize)
+            .sum();
+        assert_eq!(ink, 31787);
+    }
+}

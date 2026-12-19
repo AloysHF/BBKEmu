@@ -246,18 +246,15 @@ pub const MODEL_6988: BbkModel = BbkModel {
     panel_shades: [0x006D_7864, 0x0010_1410, 0, 0],
 };
 
-/// BBK 9188. A monochrome flip-top dictionary. Its board is not wired up yet,
-/// so only the id, name and panel size are meaningful; the panel size is
-/// inferred from the reference art (159x96 like the A-series).
+/// BBK 9188 with a four-shade landscape display.
 pub const MODEL_9188: BbkModel = BbkModel {
     id: "9188",
     name: "9188",
-    lcd_width: 159,
-    lcd_height: 96,
+    lcd_width: 320,
+    lcd_height: 240,
     bank_sys_d: 0,
     entry_point: 0,
-    // Sampled from the unpowered glass in res/9188.png.
-    panel_shades: [0x0094_A29C, 0x0010_1410, 0, 0],
+    panel_shades: [0x0094_A29C, 0x0068_756F, 0x003C_4540, 0x0010_1410],
 };
 
 /// BBK 9288 with a landscape S1C33 LCD controller.

@@ -31,6 +31,8 @@ from a fixed, case-sensitive location below the system directory:
     ├── 7980/
     │   ├── syscode.bin
     │   └── nand.bin      # optional
+    ├── 9188/9188_OS2.abs
+    ├── 9188/系统恢复目录/
     ├── 9288/nand.bin
     ├── 9288S/nand.bin
     ├── 9288T/nand.bin
@@ -76,6 +78,8 @@ the serial download path that would fill the gap is not emulated.
 The 7980 has no save state, no cheat engine and no audio output yet, so `F5`,
 `F8` and `--cheat` do not apply to it; the `--swap-lcd`, `--cpu-rate` and
 `--timer-rate` options are A-series only as well.
+
+Use `--model 9188` to test [9188 OS startup](9x88.md#9188).
 
 ### The 9288 family
 
@@ -143,13 +147,13 @@ bbk-emu [OPTIONS] [GAME_PATH]
 | `--system-dir <DIR>` | path | `system` | Root directory of the firmware tree (`<DIR>/bbkemu/<model>/`). |
 | `-s, --scale <N>` | `1`–`16` | `4` | Integer scaling factor for the window. |
 | `-f, --fullscreen` | flag | off | Run in borderless fullscreen at the desktop resolution. |
-| `-m, --model <MODEL>` | `4980`, `4988`, `7980`, `9288`, `9288S`, `9288T`, `9588`, `9388` | `4980` | BBK model to emulate; also selects the firmware folder. |
+| `-m, --model <MODEL>` | `4980`, `4988`, `7980`, `9188`, `9288`, `9288S`, `9288T`, `9588`, `9388` | `4980` | BBK model to emulate; also selects the firmware folder. |
 | `-d, --debug` | flag | off | Enable debug logging output. |
 | `-o, --output <PATH>` | path | `output.png` | Output file path for headless mode screenshots. |
 | `--frames <N>` | integer | — | Run headless for N frames, save screenshot, then exit. |
 | `--swap-lcd` | flag | off | Swap LCD width and height for landscape display. |
 | `--nand-save <DIR>` | directory | off | Store S1C33 NAND changes separately from the dump. |
-| `--lcd-only` | flag | off | Show only the LCD (159×96, 240×120 for the 7980, 320×240 for the 9288, 240×320 for the 9588/9388) instead of the whole device. |
+| `--lcd-only` | flag | off | Show only the LCD (159×96, 240×120 for the 7980, 320×240 for the 9188/9288, 160×240 for the 9288S, 240×160 for the 9288T, 240×320 for the 9588/9388) instead of the whole device. |
 | `--cpu-rate <N>` | `0.25`–`8.0` | `1.0` | CPU clock rate multiplier. |
 | `--timer-rate <N>` | `0.25`–`8.0` | `1.0` | Timer clock rate multiplier. |
 | `--key-repeat-interval <N>` | integer (ms) | `0` | Minimum key repeat interval in milliseconds (0 = no limit). |

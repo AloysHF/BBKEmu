@@ -48,7 +48,7 @@ struct Cli {
     #[arg(short, long)]
     fullscreen: bool,
 
-    /// BBK model: 4980, 4988, 7980, 9588, 9388 9288 9288S or 9288T
+    /// BBK model: 4980, 4988, 7980, 9588, 9388, 9188, 9288, 9288S or 9288T
     #[arg(short, long, default_value = "4980")]
     model: String,
 
@@ -145,7 +145,7 @@ fn main() -> Result<()> {
     // Select model
     let bbk_model: &'static BbkModel = model::from_id(&cli.model).ok_or_else(|| {
         anyhow::anyhow!(
-            "unknown model '{}': expected 4980, 4988, 7980, 9588, 9388 9288 9288S or 9288T",
+            "unknown model '{}': expected 4980, 4988, 7980, 9588, 9388, 9188, 9288, 9288S or 9288T",
             cli.model
         )
     })?;
@@ -153,7 +153,16 @@ fn main() -> Result<()> {
     let is_jz47x0 = bbk_model.id == model::MODEL_9588.id || bbk_model.id == model::MODEL_9388.id;
 
     log::info!("Creating emulator...");
-    let (mut machine, save_path, flash_path) = if bbk_model.is_s1c33() {
+    let (mut machine, save_path, flash_path) = if bbk_model.id == "9188" {
+        if cli.game.is_some() {
+            anyhow::bail!("9188 takes no GAME argument")
+        }
+        (
+            Machine::boot_9188(&cli.system_dir, None).map_err(anyhow::Error::msg)?,
+            PathBuf::new(),
+            None,
+        )
+    } else if bbk_model.is_s1c33() {
         if cli.game.is_some() {
             anyhow::bail!("{} takes no GAME argument", bbk_model.name)
         }

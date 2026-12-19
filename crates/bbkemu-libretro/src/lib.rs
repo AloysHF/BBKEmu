@@ -250,7 +250,7 @@ unsafe impl Sync for RetroVariable {}
 static CORE_OPTION_VARIABLES: &[RetroVariable] = &[
     RetroVariable {
         key: c"bbkemu_model".as_ptr(),
-        value: c"BBK Model; 4980|4988|7980|9588|9388|9288|9288S|9288T".as_ptr(),
+        value: c"BBK Model; 4980|4988|7980|9588|9388|9188|9288|9288S|9288T".as_ptr(),
     },
     #[cfg(not(target_os = "emscripten"))]
     RetroVariable {
@@ -1011,8 +1011,16 @@ pub unsafe extern "C" fn retro_load_game(info: *const RetroGameInfo) -> bool {
         let needs_model = EMULATOR
             .as_ref()
             .is_none_or(|machine| machine.model().id != bbk_model.id);
-        if needs_model || is_7980 || is_jz47x0 || bbk_model.is_s1c33() {
-            let machine = if bbk_model.is_s1c33() {
+        if needs_model || is_7980 || is_jz47x0 || bbk_model.is_s1c33() || bbk_model.id == "9188" {
+            let machine = if bbk_model.id == "9188" {
+                match firmware_root()
+                    .ok_or_else(|| "Missing system directory".to_string())
+                    .and_then(|dir| Machine::boot_9188(&dir, content.take()))
+                {
+                    Ok(board) => board,
+                    Err(e) => return fail(&e),
+                }
+            } else if bbk_model.is_s1c33() {
                 let image = match content.take() {
                     Some(image) => image,
                     None => match firmware_root()
@@ -1196,7 +1204,7 @@ pub unsafe extern "C" fn retro_load_game(info: *const RetroGameInfo) -> bool {
             );
         }
 
-        if is_jz47x0 || bbk_model.is_s1c33() {
+        if is_jz47x0 || bbk_model.is_s1c33() || bbk_model.id == "9188" {
             // The joypad's directions, A and B land on the seven keys the
             // JZ47x0 panel carries; the A-series faces have no such pin.
             apply_joypad_remapping_for_model(bbk_model);

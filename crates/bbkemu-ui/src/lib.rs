@@ -161,6 +161,9 @@ fn spec(model: &BbkModel) -> SkinSpec {
 /// A-series, four shades at 240x120 for the 7980. Frontends that show the bare
 /// LCD size their buffer and geometry from this.
 pub fn panel_geometry(model: &BbkModel) -> Geometry {
+    if model.id == "9188" {
+        return Geometry::shades(320, 240, 4);
+    }
     if model.is_s1c33() {
         return Geometry::rgb565(model.lcd_width.into(), model.lcd_height.into());
     }
