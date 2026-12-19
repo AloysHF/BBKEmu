@@ -68,25 +68,27 @@ fn spec(model: &BbkModel) -> SkinSpec {
     } else if model.id == MODEL_9388.id {
         spec_9388()
     } else if model.id == MODEL_4988.id {
-        // Measured on res/4988.png (1295x1214), device from (51,16).
+        // Measured on res/4988.png (2220x2666): the device fills the frame
+        // inside a 2 px transparent margin; the glass spans x=318..1906,
+        // y=214..954.
         SkinSpec {
             source: Rect {
                 x: 0,
                 y: 0,
-                width: 1295,
-                height: 1214,
+                width: 2220,
+                height: 2666,
             },
             device: Rect {
-                x: 51,
-                y: 16,
-                width: 1193,
-                height: 1188,
+                x: 2,
+                y: 2,
+                width: 2216,
+                height: 2662,
             },
             screen: Rect {
-                x: 205,
-                y: 108,
-                width: 884,
-                height: 314,
+                x: 318,
+                y: 214,
+                width: 1588,
+                height: 740,
             },
             lcd_shades: model.panel_shades,
         }
