@@ -164,8 +164,8 @@ fn spec_9588() -> SkinSpec {
         source: Rect {
             x: 0,
             y: 0,
-            width: 1086,
-            height: 1448,
+            width: 1804,
+            height: 2824,
         },
         device: code_skin::BODY_9588,
         screen: code_skin::GLASS_9588,
@@ -570,7 +570,7 @@ mod tests {
         assert!(skin.panel().is_color());
         assert_eq!(
             fingerprint(&skin.pixels),
-            0xd21e_83cc_1590_ab8e,
+            0x5cf1_eaeb_dc64_e80b,
             "the 9588 shell changed; re-check every measured coordinate"
         );
     }

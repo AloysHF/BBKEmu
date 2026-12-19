@@ -231,20 +231,29 @@ impl Canvas {
         let max_y = points.iter().map(|p| p.1).max().unwrap_or(0);
         for y in min_y..=max_y {
             for x in min_x..=max_x {
-                let mut inside = false;
-                let mut previous = points.len() - 1;
-                for current in 0..points.len() {
-                    let (xi, yi) = points[current];
-                    let (xj, yj) = points[previous];
-                    if (yi > y) != (yj > y) {
-                        let t = (y - yi) as f32 / (yj - yi) as f32;
-                        if (x as f32) < xi as f32 + t * (xj - xi) as f32 {
-                            inside = !inside;
-                        }
-                    }
-                    previous = current;
+                if point_in_polygon(points, x, y) {
+                    self.put(x, y, color);
                 }
-                if inside {
+            }
+        }
+    }
+
+    /// Polygon filled with a vertical gradient, used for the D-shaped shoulder
+    /// caps whose flat edge and curved side have to be painted as one shape.
+    fn poly_vgrad(&mut self, points: &[(i32, i32)], top: u32, bottom: u32) {
+        if points.len() < 3 {
+            return;
+        }
+        let min_x = points.iter().map(|p| p.0).min().unwrap_or(0);
+        let max_x = points.iter().map(|p| p.0).max().unwrap_or(0);
+        let min_y = points.iter().map(|p| p.1).min().unwrap_or(0);
+        let max_y = points.iter().map(|p| p.1).max().unwrap_or(0);
+        let span = (max_y - min_y).max(1) as u32;
+        for y in min_y..=max_y {
+            let down = ((y - min_y) as u32 * 255) / span;
+            let color = mix(top, bottom, 255 - down, down);
+            for x in min_x..=max_x {
+                if point_in_polygon(points, x, y) {
                     self.put(x, y, color);
                 }
             }
@@ -370,16 +379,33 @@ impl Canvas {
         color: u32,
         shear: f32,
     ) {
+        self.text_sheared_scaled(text, x, baseline, size, color, shear, 1.0);
+    }
+
+    /// Sheared text with an optional horizontal stretch. The 9588's silk
+    /// screen prints a wide brand wordmark and a wide URL, so their glyphs are
+    /// stretched sideways to match the ink width on the photograph.
+    #[allow(clippy::too_many_arguments)]
+    fn text_sheared_scaled(
+        &mut self,
+        text: &str,
+        x: i32,
+        baseline: i32,
+        size: u8,
+        color: u32,
+        shear: f32,
+        stretch: f32,
+    ) {
         let mut pen = x;
         for ch in text.chars() {
             match font::glyph(ch, size) {
                 Some(glyph) => {
-                    let origin_x = pen + glyph.x_offset;
+                    let origin_x = pen + (glyph.x_offset as f32 * stretch) as i32;
                     let origin_y = baseline + glyph.y_offset;
-                    self.draw_glyph(glyph, origin_x, origin_y, baseline, color, shear);
-                    pen += glyph.advance;
+                    self.draw_glyph(glyph, origin_x, origin_y, baseline, color, shear, stretch);
+                    pen += (glyph.advance as f32 * stretch).round() as i32;
                 }
-                None => pen += size as i32 / 2,
+                None => pen += (size as f32 * stretch / 2.0) as i32,
             }
         }
     }
@@ -397,7 +423,21 @@ impl Canvas {
         color: u32,
         shear: f32,
     ) {
-        let width = Self::text_width(text, size);
+        self.text_centered_stretched(text, center_x, center_y, size, color, shear, 1.0);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn text_centered_stretched(
+        &mut self,
+        text: &str,
+        center_x: i32,
+        center_y: i32,
+        size: u8,
+        color: u32,
+        shear: f32,
+        stretch: f32,
+    ) {
+        let width = (Self::text_width(text, size) as f32 * stretch).round() as i32;
         let (top, bottom) = text.chars().filter_map(|ch| font::glyph(ch, size)).fold(
             (i32::MAX, i32::MIN),
             |(top, bottom), glyph| {
@@ -411,7 +451,15 @@ impl Canvas {
             return;
         }
         let baseline = center_y - (top + bottom) / 2;
-        self.text_sheared(text, center_x - width / 2, baseline, size, color, shear);
+        self.text_sheared_scaled(
+            text,
+            center_x - width / 2,
+            baseline,
+            size,
+            color,
+            shear,
+            stretch,
+        );
     }
 
     /// One glyph per line, centred on `center_x`; used for the vertical
@@ -439,6 +487,7 @@ impl Canvas {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn draw_glyph(
         &mut self,
         glyph: &font::Glyph,
@@ -447,6 +496,7 @@ impl Canvas {
         baseline: i32,
         color: u32,
         shear: f32,
+        stretch: f32,
     ) {
         for row in 0..glyph.height {
             let pixel_y = y + row as i32;
@@ -460,7 +510,7 @@ impl Canvas {
                 if alpha == 0 {
                     continue;
                 }
-                let pixel_x = x + column as i32 + slant;
+                let pixel_x = x + (column as f32 * stretch) as i32 + slant;
                 if pixel_x < 0
                     || pixel_x >= self.width as i32
                     || pixel_y < 0
@@ -602,6 +652,24 @@ fn lanczos3_resize(
         }
     }
     out
+}
+
+/// Even-odd test for a point against a closed polygon.
+fn point_in_polygon(points: &[(i32, i32)], x: i32, y: i32) -> bool {
+    let mut inside = false;
+    let mut previous = points.len() - 1;
+    for current in 0..points.len() {
+        let (xi, yi) = points[current];
+        let (xj, yj) = points[previous];
+        if (yi > y) != (yj > y) {
+            let t = (y - yi) as f32 / (yj - yi) as f32;
+            if (x as f32) < xi as f32 + t * (xj - xi) as f32 {
+                inside = !inside;
+            }
+        }
+        previous = current;
+    }
+    inside
 }
 
 /// The dilated triangle that defines a navigation key's outline: the tip and
@@ -900,7 +968,7 @@ pub(super) fn draw_9588(canvas: &mut Canvas) -> Vec<KeyRegion> {
     bbk9588::draw(canvas)
 }
 
-/// The 9588's silhouette and panel glass, in its own 1086x1448 source space.
+/// The 9588's silhouette and panel glass, in its own 1804x2824 source space.
 pub(super) const BODY_9588: Rect = bbk9588::BODY;
 pub(super) const GLASS_9588: Rect = bbk9588::GLASS;
 pub(super) const MODEL_ID_9588: &str = bbk9588::MODEL_ID;

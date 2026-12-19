@@ -71,6 +71,11 @@ for size in CJK_SIZES:
 for size in BRAND_SIZES:
     for ch in BRAND_CHARS:
         jobs[(ch, size)] = BRAND_FONT
+# Oversized wordmarks printed on the colour shells (see res/9588.png).
+for ch in "步步高":
+    jobs[(ch, 104)] = BRAND_FONT
+for ch in "www.eebbk.com":
+    jobs[(ch, 78)] = LATIN_FONT
 
 ordered = sorted(jobs.items(), key=lambda item: (ord(item[0][0]), item[0][1]))
 
