@@ -33,6 +33,7 @@ from a fixed, case-sensitive location below the system directory:
     │   └── nand.bin      # optional
     ├── 9288/nand.bin
     ├── 9288S/nand.bin
+    ├── 9288T/nand.bin
     ├── 9588/
     │   └── nand.bin      # whole system
     └── 9388/
@@ -142,7 +143,7 @@ bbk-emu [OPTIONS] [GAME_PATH]
 | `--system-dir <DIR>` | path | `system` | Root directory of the firmware tree (`<DIR>/bbkemu/<model>/`). |
 | `-s, --scale <N>` | `1`–`16` | `4` | Integer scaling factor for the window. |
 | `-f, --fullscreen` | flag | off | Run in borderless fullscreen at the desktop resolution. |
-| `-m, --model <MODEL>` | `4980`, `4988`, `7980`, `9288`, `9288S`, `9588`, `9388` | `4980` | BBK model to emulate; also selects the firmware folder. |
+| `-m, --model <MODEL>` | `4980`, `4988`, `7980`, `9288`, `9288S`, `9288T`, `9588`, `9388` | `4980` | BBK model to emulate; also selects the firmware folder. |
 | `-d, --debug` | flag | off | Enable debug logging output. |
 | `-o, --output <PATH>` | path | `output.png` | Output file path for headless mode screenshots. |
 | `--frames <N>` | integer | — | Run headless for N frames, save screenshot, then exit. |

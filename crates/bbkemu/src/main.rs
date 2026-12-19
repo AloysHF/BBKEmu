@@ -48,7 +48,7 @@ struct Cli {
     #[arg(short, long)]
     fullscreen: bool,
 
-    /// BBK model: 4980, 4988, 7980, 9588, 9388 9288 or 9288S
+    /// BBK model: 4980, 4988, 7980, 9588, 9388 9288 9288S or 9288T
     #[arg(short, long, default_value = "4980")]
     model: String,
 
@@ -145,7 +145,7 @@ fn main() -> Result<()> {
     // Select model
     let bbk_model: &'static BbkModel = model::from_id(&cli.model).ok_or_else(|| {
         anyhow::anyhow!(
-            "unknown model '{}': expected 4980, 4988, 7980, 9588, 9388 9288 or 9288S",
+            "unknown model '{}': expected 4980, 4988, 7980, 9588, 9388 9288 9288S or 9288T",
             cli.model
         )
     })?;

@@ -81,7 +81,7 @@ without reloading the game.
 
 | Option | Values | Default | Effect |
 |---|---|---|---|
-| BBK Model | 4980, 4988, 7980, 9288, 9288S, 9588, 9388 | 4980 | Machine to emulate; selects the `bbkemu/<model>/` firmware folder |
+| BBK Model | 4980, 4988, 7980, 9288, 9288S, 9288T, 9588, 9388 | 4980 | Machine to emulate; selects the `bbkemu/<model>/` firmware folder |
 | Device Shell (Full Keyboard) | enabled, disabled | enabled | Show the full device shell with its on-screen keys or only the bare LCD (L3 toggles live) |
 | Swap LCD Width/Height | portrait, landscape | portrait | Swap display dimensions for landscape orientation |
 | CPU Clock Rate | 0.25, 0.50, 0.75, 1.00, 1.50, 2.00, 3.00, 4.00, 8.00 | 1.00 | CPU speed multiplier |

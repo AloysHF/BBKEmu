@@ -250,7 +250,7 @@ unsafe impl Sync for RetroVariable {}
 static CORE_OPTION_VARIABLES: &[RetroVariable] = &[
     RetroVariable {
         key: c"bbkemu_model".as_ptr(),
-        value: c"BBK Model; 4980|4988|7980|9588|9388|9288|9288S".as_ptr(),
+        value: c"BBK Model; 4980|4988|7980|9588|9388|9288|9288S|9288T".as_ptr(),
     },
     #[cfg(not(target_os = "emscripten"))]
     RetroVariable {

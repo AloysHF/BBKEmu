@@ -28,6 +28,7 @@ struct Bus {
     ram: Vec<u8>,
     nand: Nand,
     portrait: bool,
+    compact: bool,
     touch: Option<(usize, usize)>,
     last_touch: (usize, usize),
     serial: u16,
@@ -38,7 +39,7 @@ struct Bus {
     dma_busy: bool,
 }
 
-fn matrix(key: BbkKey) -> Option<(usize, u8)> {
+fn matrix(key: BbkKey, compact: bool) -> Option<(usize, u8)> {
     use BbkKey::*;
     const ROWS: [[BbkKey; 7]; 8] = [
         [Key0, Q, A, Z, O, Help, Exit],
@@ -50,10 +51,30 @@ fn matrix(key: BbkKey) -> Option<(usize, u8)> {
         [Key6, U, J, M, OnOff, Space, OnOff],
         [Key7, I, K, Up, Down, Left, Right],
     ];
+    const COMPACT: [[BbkKey; 7]; 8] = [
+        [Dlg, Modify, Space, OnOff, Help, J, Key8],
+        [Key1, Q, OnOff, OnOff, Del, K, Key9],
+        [Key2, W, A, Input, Insert, L, Key0],
+        [Key3, E, S, Z, HomeMenu, PgUp, Spk],
+        [Key4, R, D, X, Exit, N, I],
+        [Key5, T, F, C, Enter, M, O],
+        [Key6, Y, G, V, Left, Up, P],
+        [Key7, U, H, B, Down, PgDn, Ce],
+    ];
     if key == OnOff {
         return None;
     }
-    ROWS.iter()
+    if compact {
+        // P0.7 carries the extra eighth column on the T board.
+        if let Some(row) = [EcSj, Search, EcSw, Download, OnOff, OnOff, OnOff, Right]
+            .iter()
+            .position(|&v| v == key)
+        {
+            return Some((row, 128));
+        }
+    }
+    let rows = if compact { COMPACT } else { ROWS };
+    rows.iter()
         .enumerate()
         .find_map(|(i, row)| row.iter().position(|k| *k == key).map(|j| (i, 1 << j)))
 }
@@ -82,6 +103,7 @@ impl Machine {
                 },
             ),
             portrait: model.id == "9288S",
+            compact: model.id == "9288T",
             touch: None,
             last_touch: (80, 120),
             serial: 0,
@@ -253,7 +275,7 @@ impl Bus {
                 _ => 0,
             };
         }
-        match self.key.and_then(matrix) {
+        match self.key.and_then(|k| matrix(k, self.compact)) {
             Some((row, col)) if self.mem[EXT + 0xf46] & (1 << row) == 0 => col,
             _ => 0,
         }
@@ -291,7 +313,8 @@ impl Bus {
             0x402d1 | 0x402d5 | 0x402d9 | 0x402dd => {
                 let ctrl = self.mem[a + 1];
                 let input = if a == 0x402d1 {
-                    !(self.columns() & 0x70) & if self.touch.is_some() { 0xbf } else { 255 }
+                    !(self.columns() & if self.compact { 0xf0 } else { 0x70 })
+                        & if self.touch.is_some() { 0xbf } else { 255 }
                 } else {
                     255
                 };
@@ -571,14 +594,44 @@ mod tests {
         assert_eq!(m.frame().geometry(), Geometry::rgb565(160, 240));
     }
     #[test]
+    #[ignore = "requires BBKEMU_SYSTEM_DIR and 9288T firmware"]
+    fn boot_9288t_and_select_second_dictionary() {
+        let model = &crate::model::MODEL_9288T;
+        let root = std::path::PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());
+        let image = crate::firmware::read_image(&root, model, "nand.bin").unwrap();
+        let mut m = Machine::new(model, image).unwrap();
+        for _ in 0..100 {
+            m.run_frame()
+        }
+        assert_eq!(m.bus.mem[LCD + 0x42], 29);
+        assert_eq!(m.bus.mem[LCD + 0x4c], 159);
+        let mut press = |key| {
+            m.set_key(Some(key));
+            for _ in 0..12 {
+                m.run_frame()
+            }
+            m.set_key(None);
+            for _ in 0..24 {
+                m.run_frame()
+            }
+            m.frame()
+        };
+        press(BbkKey::Enter);
+        let first = press(BbkKey::Enter);
+        let second = press(BbkKey::Right);
+        assert_eq!(first.rgb(13, 22), Some(0));
+        assert_eq!(second.rgb(90, 22), Some(0));
+        assert_ne!(first.rgb(90, 22), second.rgb(90, 22));
+    }
+    #[test]
     fn rejects_a_partial_dump() {
         assert!(Machine::new(&MODEL_9288, vec![0; 240]).is_err());
     }
     #[test]
     fn scan_lines_distinguish_navigation_and_confirmation() {
-        assert_eq!(matrix(BbkKey::Right), Some((7, 64)));
-        assert_eq!(matrix(BbkKey::Enter), Some((1, 64)));
-        assert_eq!(matrix(BbkKey::Exit), Some((0, 64)));
+        assert_eq!(matrix(BbkKey::Right, false), Some((7, 64)));
+        assert_eq!(matrix(BbkKey::Enter, false), Some((1, 64)));
+        assert_eq!(matrix(BbkKey::Exit, false), Some((0, 64)));
     }
     #[test]
     fn nand_program_erase_and_overlay() {
