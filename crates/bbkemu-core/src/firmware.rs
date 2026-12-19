@@ -14,6 +14,7 @@
 //!     └── 7980/
 //!         ├── syscode.bin
 //!         └── nand.bin     (optional)
+//!     ├── 9288/nand.bin
 //!     ├── 9588/
 //!     │   └── nand.bin     (the whole system)
 //!     └── 9388/
@@ -65,6 +66,20 @@ pub fn firmware_dir(system_dir: &Path, model: &BbkModel) -> Option<PathBuf> {
         .filter(|path| path.is_dir())
         .and_then(|core_dir| exact_child(&core_dir, model.id))
         .filter(|path| path.is_dir())
+}
+
+/// Load a single image from the selected model directory.
+pub fn read_image(root: &Path, model: &BbkModel, name: &str) -> Result<Vec<u8>, String> {
+    let path = firmware_dir(root, model)
+        .and_then(|dir| exact_child(&dir, name))
+        .ok_or_else(|| {
+            format!(
+                "missing firmware: {}/bbkemu/{}/{name}",
+                root.display(),
+                model.id
+            )
+        })?;
+    std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// Load both ROMs for `model`, reporting every missing file at once.

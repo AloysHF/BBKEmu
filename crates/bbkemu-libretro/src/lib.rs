@@ -250,7 +250,7 @@ unsafe impl Sync for RetroVariable {}
 static CORE_OPTION_VARIABLES: &[RetroVariable] = &[
     RetroVariable {
         key: c"bbkemu_model".as_ptr(),
-        value: c"BBK Model; 4980|4988|7980|9588|9388".as_ptr(),
+        value: c"BBK Model; 4980|4988|7980|9588|9388|9288".as_ptr(),
     },
     #[cfg(not(target_os = "emscripten"))]
     RetroVariable {
@@ -435,6 +435,14 @@ fn restore_battery_save(emu: &mut Emulator, path: &Path) {
 /// Write the full flash chip of a dictionary session back to the save directory.
 #[allow(static_mut_refs)]
 fn persist_flash_image() {
+    if let Some(board) = (unsafe { EMULATOR.as_ref() }).and_then(Machine::s1c33) {
+        if let Some(path) = unsafe { FLASH_IMAGE_PATH.as_deref() } {
+            if let Err(e) = board.save_blocks(path) {
+                log::error!("Cannot save NAND changes: {e}")
+            }
+        }
+        return;
+    }
     let Some(path) = (unsafe { FLASH_IMAGE_PATH.clone() }) else {
         return;
     };
@@ -912,8 +920,10 @@ pub unsafe extern "C" fn retro_get_system_av_info(info: *mut RetroSystemAvInfo) 
         #[cfg(target_os = "emscripten")]
         let geometry = {
             let (width, height) = match EMULATOR.as_ref() {
-                Some(machine) if machine.is_7980() => (240, 120),
-                Some(machine) if machine.is_jz47x0() => (240, 320),
+                Some(machine) => (
+                    machine.model().lcd_width.into(),
+                    machine.model().lcd_height.into(),
+                ),
                 _ => (159, 96),
             };
             RetroGameGeometry {
@@ -1001,8 +1011,26 @@ pub unsafe extern "C" fn retro_load_game(info: *const RetroGameInfo) -> bool {
         let needs_model = EMULATOR
             .as_ref()
             .is_none_or(|machine| machine.model().id != bbk_model.id);
-        if needs_model || is_7980 || is_jz47x0 {
-            let machine = if is_jz47x0 {
+        if needs_model || is_7980 || is_jz47x0 || bbk_model.is_s1c33() {
+            let machine = if bbk_model.is_s1c33() {
+                let image = match content.take() {
+                    Some(image) => image,
+                    None => match firmware_root()
+                        .ok_or("missing system directory".to_string())
+                        .and_then(|dir| firmware::read_image(&dir, bbk_model, "nand.bin"))
+                    {
+                        Ok(image) => image,
+                        Err(e) => return fail(&e),
+                    },
+                };
+                match Machine::boot_s1c33(bbk_model, image, get_save_directory().as_deref()) {
+                    Ok((board, path)) => {
+                        FLASH_IMAGE_PATH = path;
+                        board
+                    }
+                    Err(e) => return fail(&e),
+                }
+            } else if is_jz47x0 {
                 // The NAND image is the whole system: a content file is the
                 // dump itself, otherwise it is read from the system directory.
                 let image = match content.take() {
@@ -1168,7 +1196,7 @@ pub unsafe extern "C" fn retro_load_game(info: *const RetroGameInfo) -> bool {
             );
         }
 
-        if is_jz47x0 {
+        if is_jz47x0 || bbk_model.is_s1c33() {
             // The joypad's directions, A and B land on the seven keys the
             // JZ47x0 panel carries; the A-series faces have no such pin.
             apply_joypad_remapping_for_model(bbk_model);

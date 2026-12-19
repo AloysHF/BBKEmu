@@ -48,9 +48,13 @@ struct Cli {
     #[arg(short, long)]
     fullscreen: bool,
 
-    // BBK model: 4980, 4988, 7980, 9588 or 9388
+    /// BBK model: 4980, 4988, 7980, 9588, 9388 or 9288
     #[arg(short, long, default_value = "4980")]
     model: String,
+
+    /// Save S1C33 NAND block changes in this directory
+    #[arg(long, value_name = "DIR")]
+    nand_save: Option<PathBuf>,
 
     /// Enable debug logging
     #[arg(short, long)]
@@ -141,7 +145,7 @@ fn main() -> Result<()> {
     // Select model
     let bbk_model: &'static BbkModel = model::from_id(&cli.model).ok_or_else(|| {
         anyhow::anyhow!(
-            "unknown model '{}': expected 4980, 4988, 7980, 9588 or 9388",
+            "unknown model '{}': expected 4980, 4988, 7980, 9588, 9388 or 9288",
             cli.model
         )
     })?;
@@ -149,7 +153,16 @@ fn main() -> Result<()> {
     let is_jz47x0 = bbk_model.id == model::MODEL_9588.id || bbk_model.id == model::MODEL_9388.id;
 
     log::info!("Creating emulator...");
-    let (mut machine, save_path, flash_path) = if is_jz47x0 {
+    let (mut machine, save_path, flash_path) = if bbk_model.is_s1c33() {
+        if cli.game.is_some() {
+            anyhow::bail!("{} takes no GAME argument", bbk_model.name)
+        }
+        let image = firmware::read_image(&cli.system_dir, bbk_model, "nand.bin")
+            .map_err(anyhow::Error::msg)?;
+        let (board, path) = Machine::boot_s1c33(bbk_model, image, cli.nand_save.as_deref())
+            .map_err(anyhow::Error::msg)?;
+        (board, PathBuf::new(), path)
+    } else if is_jz47x0 {
         if cli.game.is_some() {
             anyhow::bail!(
                 "the {} runs its own firmware and has no game-card slot; \
@@ -311,7 +324,7 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
-    if !is_7980 && !is_jz47x0 {
+    if machine.emulator().is_some() {
         log::info!("Save file: {}", save_path.display());
     }
 
@@ -349,6 +362,12 @@ fn write_flash_image(machine: &Machine, path: Option<&Path>) {
     let Some(path) = path else {
         return;
     };
+    if let Some(board) = machine.s1c33() {
+        if let Err(e) = board.save_blocks(path) {
+            log::error!("Failed to save NAND changes: {e}")
+        }
+        return;
+    }
     let Some(emu) = machine.emulator() else {
         return;
     };

@@ -260,14 +260,12 @@ pub const MODEL_9188: BbkModel = BbkModel {
     panel_shades: [0x0094_A29C, 0x0010_1410, 0, 0],
 };
 
-/// BBK 9288. A monochrome flip-top dictionary. Its board is not wired up yet,
-/// so only the id, name and panel size are meaningful; the panel size is
-/// inferred from the reference art (159x96 like the A-series).
+/// BBK 9288 with a landscape S1C33 LCD controller.
 pub const MODEL_9288: BbkModel = BbkModel {
     id: "9288",
     name: "9288",
-    lcd_width: 159,
-    lcd_height: 96,
+    lcd_width: 320,
+    lcd_height: 240,
     bank_sys_d: 0,
     entry_point: 0,
     // Sampled from the unpowered glass in res/9288.png.
@@ -315,6 +313,12 @@ pub const MODEL_9288S: BbkModel = BbkModel {
     // A colour panel has no shade palette; the entries stay empty.
     panel_shades: [0; 4],
 };
+
+impl BbkModel {
+    pub fn is_s1c33(&self) -> bool {
+        matches!(self.id, "9288")
+    }
+}
 
 /// Look up a model by its stable id. Names are matched byte-for-byte; the
 /// same lowercase ids name the model folders below the system directory.

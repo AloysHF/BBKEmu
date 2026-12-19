@@ -22,6 +22,7 @@ use crate::model::{BbkModel, MODEL_7980, MODEL_9388, MODEL_9588};
 enum Board {
     A(Box<Emulator>),
     B7980(Box<Bbk7980>),
+    Epson(Box<crate::s1c33::Machine>),
     Jz9588(Box<Bbk9588>),
 }
 
@@ -100,10 +101,44 @@ impl Machine {
         })
     }
 
+    /// Keep writable blocks separate from the original dump.
+    pub fn boot_s1c33(
+        model: &'static BbkModel,
+        image: Vec<u8>,
+        save_dir: Option<&std::path::Path>,
+    ) -> Result<(Self, Option<std::path::PathBuf>), String> {
+        let mut machine = Self::new_s1c33(model, image)?;
+        let path = if let (Some(dir), Board::Epson(board)) = (save_dir, &mut machine.board) {
+            Some(
+                board
+                    .restore_blocks(dir)
+                    .map_err(|e| format!("Cannot load NAND changes: {e}"))?,
+            )
+        } else {
+            None
+        };
+        Ok((machine, path))
+    }
+    pub fn new_s1c33(model: &'static BbkModel, image: Vec<u8>) -> Result<Self, String> {
+        Ok(Self {
+            board: Board::Epson(Box::new(crate::s1c33::Machine::new(model, image)?)),
+            pressed_7980: None,
+            pressed_9588: None,
+            jz_9388: false,
+        })
+    }
+    pub fn s1c33(&self) -> Option<&crate::s1c33::Machine> {
+        if let Board::Epson(board) = &self.board {
+            Some(board)
+        } else {
+            None
+        }
+    }
     pub fn model(&self) -> &'static BbkModel {
         match &self.board {
             Board::A(emu) => emu.model(),
             Board::B7980(_) => &MODEL_7980,
+            Board::Epson(b) => b.model,
             Board::Jz9588(_) => {
                 if self.jz_9388 {
                     &MODEL_9388
@@ -181,6 +216,7 @@ impl Machine {
         match &mut self.board {
             Board::A(emu) => emu.run_frame(),
             Board::B7980(board) => board.run_frame(),
+            Board::Epson(b) => b.run_frame(),
             Board::Jz9588(board) => board.run_frame(),
         }
     }
@@ -190,6 +226,7 @@ impl Machine {
         match &self.board {
             Board::A(emu) => emu.cpu.cycles(),
             Board::B7980(board) => board.cycles(),
+            Board::Epson(b) => b.cycles,
             Board::Jz9588(board) => board.steps,
         }
     }
@@ -199,6 +236,7 @@ impl Machine {
         match &self.board {
             Board::A(emu) => emu.frame_count(),
             Board::B7980(board) => board.frame_count(),
+            Board::Epson(b) => b.cycles / 800_000,
             Board::Jz9588(board) => board.frame_count(),
         }
     }
@@ -209,6 +247,7 @@ impl Machine {
             Board::A(emu) => emu.cpu.pc(),
             Board::B7980(board) => board.pc(),
             // The JZ4740 addresses 32 bits; the low half is enough for a label.
+            Board::Epson(b) => b.pc() as u16,
             Board::Jz9588(board) => board.cpu.pc as u16,
         }
     }
@@ -221,6 +260,7 @@ impl Machine {
                 Frame::from_mono(&pixels, crate::lcd::LCD_WIDTH, crate::lcd::LCD_HEIGHT)
             }
             Board::B7980(board) => board.capture(),
+            Board::Epson(b) => b.frame(),
             Board::Jz9588(board) => board.frame(),
         }
     }
@@ -228,7 +268,7 @@ impl Machine {
     /// Device key code for a semantic key, used for skin press feedback.
     pub fn key_code(&self, key: BbkKey) -> Option<u8> {
         match &self.board {
-            Board::A(_) => Some(key as u8),
+            Board::A(_) | Board::Epson(_) => Some(key as u8),
             Board::B7980(_) => bbk7980::position(key),
             Board::Jz9588(_) => key_9588(key).map(Key9588::code),
         }
@@ -237,6 +277,7 @@ impl Machine {
     pub fn key_down(&mut self, key: BbkKey) {
         match &mut self.board {
             Board::A(emu) => emu.key_down(key),
+            Board::Epson(b) => b.set_key(Some(key)),
             Board::B7980(board) => {
                 if let Some(position) = bbk7980::position(key) {
                     let (row, column) = bbk7980::matrix(position);
@@ -256,6 +297,7 @@ impl Machine {
     pub fn key_up(&mut self) {
         match &mut self.board {
             Board::A(emu) => emu.key_up(),
+            Board::Epson(b) => b.set_key(None),
             Board::B7980(board) => {
                 if let Some(position) = self.pressed_7980.take() {
                     let (row, column) = bbk7980::matrix(position);
@@ -273,6 +315,7 @@ impl Machine {
     /// Press a device key code from a skin click.
     pub fn key_down_code(&mut self, code: u8) {
         match &mut self.board {
+            Board::Epson(b) => b.set_key(BbkKey::from_code(code)),
             Board::A(emu) => {
                 if let Some(key) = BbkKey::from_code(code) {
                     emu.key_down(key);
@@ -295,6 +338,7 @@ impl Machine {
     /// Release a device key code.
     pub fn key_up_code(&mut self, code: u8) {
         match &mut self.board {
+            Board::Epson(b) => b.set_key(None),
             Board::A(emu) => {
                 let _ = code;
                 emu.key_up();

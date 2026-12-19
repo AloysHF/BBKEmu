@@ -81,7 +81,7 @@ without reloading the game.
 
 | Option | Values | Default | Effect |
 |---|---|---|---|
-| BBK Model | 4980, 4988, 7980, 9588, 9388 | 4980 | Machine to emulate; selects the `bbkemu/<model>/` firmware folder |
+| BBK Model | 4980, 4988, 7980, 9288, 9588, 9388 | 4980 | Machine to emulate; selects the `bbkemu/<model>/` firmware folder |
 | Device Shell (Full Keyboard) | enabled, disabled | enabled | Show the full device shell with its on-screen keys or only the bare LCD (L3 toggles live) |
 | Swap LCD Width/Height | portrait, landscape | portrait | Swap display dimensions for landscape orientation |
 | CPU Clock Rate | 0.25, 0.50, 0.75, 1.00, 1.50, 2.00, 3.00, 4.00, 8.00 | 1.00 | CPU speed multiplier |
@@ -98,6 +98,10 @@ dump, rather than with a `.gam`.
 
 Only video and input are wired up for the 7980 so far: save states, cheats,
 audio and the CPU/timer rate options apply to the A-series only.
+
+The 9288 boots from `system/bbkemu/9288/nand.bin` without content or accepts a
+raw NAND as content. Modified blocks go to the frontend save directory when
+available. See [firmware setup](9x88.md).
 
 The 9588 and 9388 select `system/bbkemu/9588/nand.bin` or
 `system/bbkemu/9388/nand.bin` and boot that image on their shared JZ4740 board;

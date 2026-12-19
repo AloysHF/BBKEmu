@@ -19,6 +19,7 @@ pub mod lcd;
 pub mod machine;
 pub mod memory;
 pub mod model;
+pub mod s1c33;
 pub mod save;
 
 pub use emulator::Emulator;
