@@ -62,9 +62,9 @@ system/
     │   ├── syscode.bin
     │   └── nand.bin     (optional; a blank chip is formatted on boot)
     ├── 9588/
-    │   └── nand.bin     (`bbk9588_nand.bin` is also accepted)
+    │   └── nand.bin
     └── 9388/
-        └── nand.bin     (`bbk9388_nand.bin` is also accepted)
+        └── nand.bin
 ```
 
 The model is selected with `--model` (standalone), the `bbkemu_model` core

@@ -100,9 +100,8 @@ Only video and input are wired up for the 7980 so far: save states, cheats,
 audio and the CPU/timer rate options apply to the A-series only.
 
 The 9588 and 9388 select `system/bbkemu/9588/nand.bin` or
-`system/bbkemu/9388/nand.bin` (a copy named `bbk9588_nand.bin` or
-`bbk9388_nand.bin` is also accepted) and boot that image on their shared JZ4740
-board; the content file is the NAND dump when one is supplied. They likewise
+`system/bbkemu/9388/nand.bin` and boot that image on their shared JZ4740 board;
+the content file is the NAND dump when one is supplied. They likewise
 have video and input only so far: no save states, cheats, audio or CPU/timer
 rate options.
 

@@ -15,9 +15,9 @@
 //!         ├── syscode.bin
 //!         └── nand.bin     (optional)
 //!     ├── 9588/
-//!     │   └── nand.bin     (the whole system; `bbk9588_nand.bin` also works)
+//!     │   └── nand.bin     (the whole system)
 //!     └── 9388/
-//!         └── nand.bin     (the whole system; `bbk9388_nand.bin` also works)
+//!         └── nand.bin     (the whole system)
 //! ```
 //!
 //! Every component is matched byte-for-byte. `std::fs::read` cannot be used
@@ -40,14 +40,8 @@ pub const NOR_7980: &str = "syscode.bin";
 pub const NAND_7980: &str = "nand.bin";
 /// 9588 NAND image file name.
 pub const NAND_9588: &str = "nand.bin";
-/// Name a raw 9588 dump is often saved under; accepted when `nand.bin` is not
-/// there.
-pub const NAND_9588_DUMP: &str = "bbk9588_nand.bin";
 /// 9388 NAND image file name.
 pub const NAND_9388: &str = "nand.bin";
-/// Name a raw 9388 dump is often saved under; accepted when `nand.bin` is not
-/// there.
-pub const NAND_9388_DUMP: &str = "bbk9388_nand.bin";
 
 /// Firmware bytes for one model.
 #[derive(Debug)]
@@ -183,7 +177,6 @@ pub fn load_9588(system_dir: &Path) -> Result<Vec<u8>, String> {
         )
     })?;
     let path = exact_child(&dir, NAND_9588)
-        .or_else(|| exact_child(&dir, NAND_9588_DUMP))
         .filter(|path| path.is_file())
         .ok_or_else(|| format!("missing firmware: {NAND_9588} in {}", dir.display()))?;
     std::fs::read(&path).map_err(|error| format!("cannot read {}: {error}", path.display()))
@@ -202,7 +195,6 @@ pub fn load_9388(system_dir: &Path) -> Result<Vec<u8>, String> {
         )
     })?;
     let path = exact_child(&dir, NAND_9388)
-        .or_else(|| exact_child(&dir, NAND_9388_DUMP))
         .filter(|path| path.is_file())
         .ok_or_else(|| format!("missing firmware: {NAND_9388} in {}", dir.display()))?;
     std::fs::read(&path).map_err(|error| format!("cannot read {}: {error}", path.display()))
@@ -300,10 +292,10 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    /// The 9588 keeps its whole system on one NAND chip, so that image is the
-    /// only required file, and a dump saved under the longer name works too.
+    /// The 9588 keeps its whole system on one NAND chip, so `nand.bin` is the
+    /// only file it loads; an old dump name must not mask a missing image.
     #[test]
-    fn loads_the_9588_nand_under_either_name() {
+    fn the_9588_only_loads_nand_bin() {
         let root = temp_dir("9588");
         let dir = root.join("bbkemu").join("9588");
         std::fs::create_dir_all(&dir).unwrap();
@@ -312,7 +304,8 @@ mod tests {
         assert!(error.contains("nand.bin"), "{error}");
 
         std::fs::write(dir.join("bbk9588_nand.bin"), b"dump").unwrap();
-        assert_eq!(load_9588(&root).unwrap(), b"dump");
+        let error = load_9588(&root).unwrap_err();
+        assert!(error.contains("nand.bin"), "{error}");
 
         std::fs::write(dir.join("nand.bin"), b"short").unwrap();
         assert_eq!(load_9588(&root).unwrap(), b"short");
@@ -320,10 +313,10 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    /// The 9388, like the 9588, keeps its whole system on one NAND chip, and
-    /// accepts a dump saved under the longer name as well.
+    /// The 9388, like the 9588, keeps its whole system on one NAND chip and
+    /// loads `nand.bin` only; an old dump name must not mask a missing image.
     #[test]
-    fn loads_the_9388_nand_under_either_name() {
+    fn the_9388_only_loads_nand_bin() {
         let root = temp_dir("9388");
         let dir = root.join("bbkemu").join("9388");
         std::fs::create_dir_all(&dir).unwrap();
@@ -332,7 +325,8 @@ mod tests {
         assert!(error.contains("nand.bin"), "{error}");
 
         std::fs::write(dir.join("bbk9388_nand.bin"), b"dump").unwrap();
-        assert_eq!(load_9388(&root).unwrap(), b"dump");
+        let error = load_9388(&root).unwrap_err();
+        assert!(error.contains("nand.bin"), "{error}");
 
         std::fs::write(dir.join("nand.bin"), b"short").unwrap();
         assert_eq!(load_9388(&root).unwrap(), b"short");

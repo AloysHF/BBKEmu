@@ -32,9 +32,9 @@ from a fixed, case-sensitive location below the system directory:
     │   ├── syscode.bin
     │   └── nand.bin      # optional
     ├── 9588/
-    │   └── nand.bin      # whole system; `bbk9588_nand.bin` also accepted
+    │   └── nand.bin      # whole system
     └── 9388/
-        └── nand.bin      # whole system; `bbk9388_nand.bin` also accepted
+        └── nand.bin      # whole system
 ```
 
 `--system-dir` defaults to `system`, so the layout above relative to the
@@ -86,9 +86,8 @@ bbk-emu --system-dir /path/to/system --model 9588
 bbk-emu --system-dir /path/to/system --model 9388
 ```
 
-`nand.bin` in `system/bbkemu/9588/` or `system/bbkemu/9388/` is required; a copy
-saved as `bbk9588_nand.bin` or `bbk9388_nand.bin` is accepted too. The machine
-runs its own MIPS interpreter and SoC and draws a 240×320 RGB565 colour panel
+`nand.bin` in `system/bbkemu/9588/` or `system/bbkemu/9388/` is required. The
+machine runs its own MIPS interpreter and SoC and draws a 240×320 RGB565 colour panel
 inside a seven-key shell (Power, Ok, Cancel, four directions), with a measured
 skin for each model. The 9388 boot-straps one GPIO differently so its stock
 firmware starts. Save states, cheats, audio and the CPU/timer rate options do
