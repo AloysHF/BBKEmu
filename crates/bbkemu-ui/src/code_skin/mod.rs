@@ -28,6 +28,7 @@ mod bbk9188;
 mod bbk9288;
 mod bbk9388;
 mod bbk9588;
+mod bbk9688;
 mod font;
 mod kit;
 
@@ -1015,6 +1016,7 @@ macro_rules! new_shells {
 }
 
 new_shells! {
+    bbk9688 => "9688",
     bbk9288 => "9288",
     bbk9188 => "9188",
     bbk6988 => "6988",

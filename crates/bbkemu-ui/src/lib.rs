@@ -925,7 +925,14 @@ mod tests {
 
             // At small scales the LCD is downsampled, so compare whole buffers
             // instead of probing a single pixel.
-            let filled = Frame::new(geometry, vec![geometry.levels - 1; geometry.pixels()]);
+            let fill = if geometry.is_color() {
+                // Direct-colour panels store two bytes per pixel; fill with
+                // white so the overlay has something to draw over.
+                0xFF
+            } else {
+                geometry.levels - 1
+            };
+            let filled = Frame::new(geometry, vec![fill; geometry.bytes()]);
             skin.render_into(&filled, None, &mut output);
             assert_ne!(
                 blank_buffer, output,
@@ -953,9 +960,9 @@ mod tests {
 
     /// Models whose shells are measured from the newer reference art and
     /// registered in `BbkModel` ahead of full machine support.
-    const NEW_MODEL_IDS: [&str; 13] = [
+    const NEW_MODEL_IDS: [&str; 14] = [
         "3288", "3289", "3680", "3980", "3988", "4668", "4680", "5980", "5988", "6980", "6988",
-        "9188", "9288",
+        "9188", "9288", "9688",
     ];
 
     fn new_models() -> Vec<&'static BbkModel> {
@@ -1032,7 +1039,14 @@ mod tests {
             let mut output = Vec::new();
             skin.render_into(&blank, None, &mut output);
             let blank_buffer = output.clone();
-            let filled = Frame::new(geometry, vec![geometry.levels - 1; geometry.pixels()]);
+            let fill = if geometry.is_color() {
+                // Direct-colour panels store two bytes per pixel; fill with
+                // white so the overlay has something to draw over.
+                0xFF
+            } else {
+                geometry.levels - 1
+            };
+            let filled = Frame::new(geometry, vec![fill; geometry.bytes()]);
             skin.render_into(&filled, None, &mut output);
             assert_ne!(blank_buffer, output, "{} LCD overlay must show", model.id);
             let screen = skin.spec.screen;
