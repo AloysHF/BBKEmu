@@ -1,74 +1,113 @@
-//! Code-drawn A4980 shell.
+//! Code-drawn BBK A4980 shell.
 //!
-//! Coordinates are expressed in the 1297x1212 source space of
-//! `res/4980.png` and were measured from it, so the drawing reproduces the
-//! real key layout, silk-screen labels and body mouldings.
+//! Coordinates are expressed in the 2181x2550 source space of `res/4980.png`
+//! and were measured from it, so the drawing reproduces the real key layout,
+//! silk-screen labels and body mouldings.
+//!
+//! The reference art shows the later A4980 keyboard: eight coloured command
+//! keys above the number row, ten round number keys, three rows of beige
+//! rounded caps and a six-key purple navigation cluster on the right.
 
 use bbkemu_core::input::BbkKey;
 
 use super::{
-    add_key, cap, letter_cap, mix, shade_color, superscript_label, tint, Canvas, CapStyle,
-    KeyRegion, KeyText, Rect, SZ_LETTER, SZ_MATH, SZ_SUB, SZ_SUP,
+    add_key, cap, round_cap, shade_color, superscript_label, tint, Canvas, CapStyle, KeyRegion,
+    KeyText, Rect, SZ_LETTER, SZ_SUB, SZ_SUP,
 };
 
 // ---------------------------------------------------------------------------
 // Palette (sampled from the reference photograph)
 // ---------------------------------------------------------------------------
 
-const SHELL_TOP: u32 = 0xF3F5FA;
-const SHELL_BOTTOM: u32 = 0xDCE1EA;
-const SHELL_EDGE: u32 = 0xB9C0CC;
-const DECK_TOP: u32 = 0xEAEDF4;
-const DECK_BOTTOM: u32 = 0xE1E5EE;
-const BEZEL: u32 = 0xFDFDFE;
-const BEZEL_EDGE: u32 = 0xA6ADB9;
-const SCREEN_FRAME: u32 = 0x0B0C0B;
-const SCREEN_FRAME_BEVEL: u32 = 0x9BA3AC;
-const LCD_GREEN_TOP: u32 = 0x6D8273;
-const LCD_GREEN_BOTTOM: u32 = 0x63786A;
+const SHELL_TOP: u32 = 0xE9EAF0;
+const SHELL_BOTTOM: u32 = 0xD4D5DE;
+const SHELL_EDGE: u32 = 0xB4B5C0;
+const LID_TOP: u32 = 0xEDEEF3;
+const LID_BOTTOM: u32 = 0xD9DAE2;
+const BEZEL: u32 = 0xECECF1;
+const BEZEL_EDGE: u32 = 0xB7B7BE;
+const DECK_TOP: u32 = 0xE4E5ED;
+const DECK_BOTTOM: u32 = 0xD6D7E0;
+const DECK_EDGE: u32 = 0xBFC0CA;
+const HINGE_TOP: u32 = 0xFAFBFD;
+const HINGE_BOTTOM: u32 = 0xC8C9D1;
+const HINGE_EDGE: u32 = 0x9FA0AA;
 
-const KEY_FACE_TOP: u32 = 0xF8F7ED;
-const KEY_FACE_BOTTOM: u32 = 0xC7C5AF;
-const KEY_EDGE: u32 = 0x1E1E19;
+const GLASS_TOP: u32 = 0x8C9B92;
+const GLASS_BOTTOM: u32 = 0x7F8E87;
+const GLASS_FRAME: u32 = 0x2C3230;
 
-const PURPLE_TOP: u32 = 0x63618A;
-const PURPLE_BOTTOM: u32 = 0x3B3958;
-const PURPLE_EDGE: u32 = 0x1F1D2E;
+const KEY_FACE_TOP: u32 = 0xF3EFD7;
+const KEY_FACE_BOTTOM: u32 = 0xCFC9A8;
+const KEY_EDGE: u32 = 0x4E4A38;
 
-const INK: u32 = 0x1A1A1A;
+const PURPLE_TOP: u32 = 0x666082;
+const PURPLE_BOTTOM: u32 = 0x453F64;
+const PURPLE_EDGE: u32 = 0x231F36;
+
+const RED_TOP: u32 = 0xE2604F;
+const RED_BOTTOM: u32 = 0xC74135;
+const GREEN_TOP: u32 = 0x02AA68;
+const GREEN_BOTTOM: u32 = 0x00814F;
+const BROWN_TOP: u32 = 0xCE9A70;
+const BROWN_BOTTOM: u32 = 0xB07C54;
+
+const INK: u32 = 0x1E1E1C;
 const WHITE: u32 = 0xFFFFFF;
-const NAVY: u32 = 0x1B2A6B;
 const BRAND_BLUE: u32 = 0x0D49A4;
 const BRAND_RED: u32 = 0xB42A3C;
-
-// Text sizes, calibrated against the ink heights measured on the photograph.
-const SZ_BRAND: u8 = 52;
-const SZ_MODEL: u8 = 38;
-const SZ_SIDE: u8 = 24;
-const SZ_SCREEN_NUM: u8 = 26;
-const SZ_FKEY: u8 = 28;
-const SZ_NUM: u8 = 34;
-const SZ_TAG: u8 = 22;
-const SZ_PURPLE: u8 = 22;
-const SZ_RESET: u8 = 24;
-const SZ_INSIDE: u8 = 34;
-const SZ_EXP: u8 = 30;
-
-// The navigation keys are a lighter, glossier moulding than the command row.
-const NAV_TOP: u32 = 0x0080_7EA6;
-const NAV_BOTTOM: u32 = 0x0050_4E73;
-const NAV_EDGE: u32 = 0x001B_1A2C;
+const MUTED: u32 = 0x8E8E96;
 
 const BEIGE: CapStyle = CapStyle {
     top: KEY_FACE_TOP,
     bottom: KEY_FACE_BOTTOM,
     edge: KEY_EDGE,
 };
-
 const PURPLE: CapStyle = CapStyle {
     top: PURPLE_TOP,
     bottom: PURPLE_BOTTOM,
     edge: PURPLE_EDGE,
+};
+const RED: CapStyle = CapStyle {
+    top: RED_TOP,
+    bottom: RED_BOTTOM,
+    edge: 0x8A2A22,
+};
+const GREEN: CapStyle = CapStyle {
+    top: GREEN_TOP,
+    bottom: GREEN_BOTTOM,
+    edge: 0x005232,
+};
+const BROWN: CapStyle = CapStyle {
+    top: BROWN_TOP,
+    bottom: BROWN_BOTTOM,
+    edge: 0x6E4C30,
+};
+
+// Text sizes calibrated against the ink heights on the photograph.
+const SZ_BRAND: u8 = 52;
+const SZ_MODEL: u8 = 38;
+const SZ_SIDE: u8 = 24;
+const SZ_SCREEN_NUM: u8 = 26;
+const SZ_TAG: u8 = 22;
+const SZ_DIGIT: u8 = 44;
+const SZ_CAP: u8 = 30;
+const SZ_BOTTOM: u8 = 28;
+const SZ_INSIDE: u8 = 38;
+
+/// The device silhouette inside the 2181x2550 source space.
+const BODY: Rect = Rect {
+    x: 2,
+    y: 2,
+    width: 2177,
+    height: 2546,
+};
+
+const BEZEL_RECT: Rect = Rect {
+    x: 126,
+    y: 220,
+    width: 1592,
+    height: 805,
 };
 
 // ---------------------------------------------------------------------------
@@ -83,724 +122,323 @@ pub(super) fn draw(canvas: &mut Canvas, screen: Rect) -> Vec<KeyRegion> {
     draw_side_labels(canvas);
     draw_speaker(canvas);
     draw_inside_badge(canvas);
+    draw_hinge(canvas);
+    draw_deck(canvas);
     draw_keyboard(canvas)
 }
 
 fn draw_shell(canvas: &mut Canvas) {
-    // Body slab. No drop shadow: the shell is cropped to its own silhouette and
-    // fills the window, so there is no backdrop left for a shadow to fall on.
+    canvas.rounded_vgrad(BODY, 62, SHELL_TOP, SHELL_BOTTOM);
+    canvas.rounded_ring(BODY, 62, 4, SHELL_EDGE);
+    canvas.rounded_ring(
+        Rect {
+            x: BODY.x + 8,
+            y: BODY.y + 8,
+            width: BODY.width - 16,
+            height: BODY.height - 16,
+        },
+        56,
+        2,
+        tint(SHELL_TOP, 70),
+    );
+    // Silver lid plate.
     canvas.rounded_vgrad(
         Rect {
-            x: 60,
-            y: 42,
-            width: 1178,
-            height: 1144,
+            x: 110,
+            y: 150,
+            width: 1850,
+            height: 880,
         },
-        46,
-        SHELL_TOP,
-        SHELL_BOTTOM,
+        34,
+        LID_TOP,
+        LID_BOTTOM,
     );
     canvas.rounded_ring(
         Rect {
-            x: 60,
-            y: 42,
-            width: 1178,
-            height: 1144,
+            x: 110,
+            y: 150,
+            width: 1850,
+            height: 880,
         },
-        46,
+        34,
         3,
-        0xA7AEBA,
+        tint(SHELL_EDGE, 30),
     );
+}
+
+fn draw_display(canvas: &mut Canvas, screen: Rect) {
+    canvas.rounded_vgrad(BEZEL_RECT, 30, tint(BEZEL, 40), shade_color(BEZEL, 12));
+    canvas.rounded_ring(BEZEL_RECT, 30, 4, BEZEL_EDGE);
     canvas.rounded_ring(
         Rect {
-            x: 64,
-            y: 46,
-            width: 1170,
-            height: 1136,
+            x: BEZEL_RECT.x + 8,
+            y: BEZEL_RECT.y + 8,
+            width: BEZEL_RECT.width - 16,
+            height: BEZEL_RECT.height - 16,
         },
-        42,
+        24,
         2,
-        tint(SHELL_TOP, 120),
+        tint(BEZEL, 80),
     );
 
-    // Upper cover: a very slightly raised panel with a bright inner bevel.
-    canvas.rounded(
-        Rect {
-            x: 78,
-            y: 58,
-            width: 1142,
-            height: 512,
-        },
-        34,
-        mix(SHELL_TOP, WHITE, 200, 55),
-    );
-    canvas.rounded_ring(
-        Rect {
-            x: 78,
-            y: 58,
-            width: 1142,
-            height: 512,
-        },
-        34,
-        2,
-        tint(SHELL_TOP, 90),
-    );
+    // Recessed frame around the glass.
+    let frame = Rect {
+        x: screen.x - 10,
+        y: screen.y - 10,
+        width: screen.width + 20,
+        height: screen.height + 20,
+    };
+    canvas.rounded(frame, 8, GLASS_FRAME);
+    canvas.rounded_vgrad(screen, 6, GLASS_TOP, GLASS_BOTTOM);
 
-    // Moulded latch on the top edge, centred over the screen.
+    // Faint diagonal sheen across the glass.
+    for y in screen.y..screen.y + screen.height {
+        let t = (y - screen.y) as f32 / screen.height as f32;
+        for x in screen.x..screen.x + screen.width {
+            let u = (x - screen.x) as f32 / screen.width as f32;
+            let sheen = (1.0 - (u * 0.75 + t * 0.25)) * 8.0;
+            if sheen > 1.0 {
+                let color = tint(GLASS_TOP, sheen as u32);
+                canvas.blend(x as i32, y as i32, color, (sheen * 1.5) as u32);
+            }
+        }
+    }
+
+    // Numerals 1..10 printed on the bezel under the glass.
+    const NUMERAL_X: [i32; 10] = [430, 525, 620, 715, 810, 905, 1000, 1095, 1190, 1310];
+    for (index, center) in NUMERAL_X.iter().enumerate() {
+        let label = (index + 1).to_string();
+        canvas.text_centered(&label, *center, 985, SZ_SCREEN_NUM, INK);
+    }
+}
+
+fn draw_brand(canvas: &mut Canvas) {
+    canvas.text_centered("步步高", 410, 152, SZ_BRAND, BRAND_BLUE);
+    canvas.text_centered("朗文4980", 740, 152, SZ_MODEL, BRAND_RED);
+}
+
+/// The seven dictionary tabs printed down the right edge of the bezel.
+fn draw_side_labels(canvas: &mut Canvas) {
+    const LABELS: [&str; 7] = ["释义", "例句", "例证", "反义", "片语", "用法", "句型"];
+    for (index, label) in LABELS.iter().enumerate() {
+        canvas.text_centered(label, 1628, 352 + index as i32 * 82, SZ_SIDE, INK);
+    }
+}
+
+fn draw_speaker(canvas: &mut Canvas) {
+    for row in 0..5 {
+        let y = 392 + row * 68;
+        for x in [1775, 1915] {
+            canvas.ellipse(x, y, 44, 13, 0x3A3A3A);
+            canvas.ellipse(x, y - 3, 36, 7, 0x1A1A1A);
+        }
+    }
+}
+
+fn draw_inside_badge(canvas: &mut Canvas) {
+    // Small book cover above the "inside" lozenge.
     canvas.rounded(
         Rect {
-            x: 613,
-            y: 49,
-            width: 82,
-            height: 22,
+            x: 1795,
+            y: 690,
+            width: 150,
+            height: 190,
+        },
+        10,
+        0x2A2A30,
+    );
+    canvas.rounded(
+        Rect {
+            x: 1805,
+            y: 700,
+            width: 130,
+            height: 70,
         },
         6,
-        0xC3C7D0,
+        0xD8452F,
     );
     canvas.rounded(
         Rect {
-            x: 613,
-            y: 46,
-            width: 82,
-            height: 22,
-        },
-        5,
-        0x7A8090,
-    );
-    canvas.rounded_vgrad(
-        Rect {
-            x: 615,
-            y: 48,
-            width: 78,
-            height: 18,
+            x: 1805,
+            y: 775,
+            width: 130,
+            height: 55,
         },
         4,
-        0xFCFDFF,
-        0xE4E7EE,
-    );
-    canvas.fill(
-        Rect {
-            x: 616,
-            y: 64,
-            width: 76,
-            height: 2,
-        },
-        0xAFB4BF,
-    );
-
-    // Shadow gap in front of the hinge.
-    canvas.fill(
-        Rect {
-            x: 66,
-            y: 562,
-            width: 1166,
-            height: 16,
-        },
-        mix(SHELL_BOTTOM, 0x5F6570, 90, 165),
-    );
-
-    // Hinge barrel with bright top highlight and dark under-edge.
-    canvas.rounded_vgrad(
-        Rect {
-            x: 104,
-            y: 578,
-            width: 1090,
-            height: 72,
-        },
-        32,
-        0xFFFEF6,
-        0xBFBCB0,
+        0xF2B233,
     );
     canvas.rounded(
         Rect {
-            x: 112,
-            y: 582,
-            width: 1074,
+            x: 1805,
+            y: 835,
+            width: 130,
+            height: 34,
+        },
+        4,
+        0x3A5BA8,
+    );
+    canvas.text_centered("朗文", 1870, 735, SZ_TAG, WHITE);
+
+    let centre = (1860, 930);
+    canvas.ellipse(centre.0, centre.1, 156, 72, 0x1C3E9E);
+    canvas.ellipse(centre.0, centre.1, 146, 62, 0xF4F6FB);
+    canvas.ellipse_ring(centre.0, centre.1, 156, 72, 6, 0x2E55B8);
+    canvas.text_centered_sheared("inside", centre.0 - 8, centre.1, SZ_INSIDE, 0x1C3E9E, 0.18);
+    canvas.text("®", centre.0 + 104, centre.1 - 24, SZ_TAG, 0x1C3E9E);
+}
+
+fn draw_hinge(canvas: &mut Canvas) {
+    let barrel = Rect {
+        x: 245,
+        y: 1148,
+        width: 1690,
+        height: 145,
+    };
+    canvas.rounded_vgrad(barrel, 72, HINGE_TOP, HINGE_BOTTOM);
+    canvas.rounded_ring(barrel, 72, 4, HINGE_EDGE);
+    canvas.rounded(
+        Rect {
+            x: barrel.x + 30,
+            y: barrel.y + 14,
+            width: barrel.width - 60,
             height: 30,
         },
         15,
-        mix(0xFFFFFF, 0xF4F1E4, 150, 105),
+        0xFFFFFF,
     );
-    canvas.rounded_ring(
-        Rect {
-            x: 104,
-            y: 578,
-            width: 1090,
-            height: 72,
-        },
-        32,
-        2,
-        mix(0x8E8B82, 0xFFFFFF, 120, 135),
-    );
-    // Cylinder shading: dark line along the bottom, specular band on top.
-    for offset in 0..10 {
-        let alpha = 120 - offset * 11;
-        canvas.line(
-            120,
-            636 + offset,
-            1178,
-            636 + offset,
-            1,
-            mix(
-                0x6B6862,
-                0xFFFFFF,
-                alpha.max(0) as u32,
-                255 - alpha.max(0) as u32,
-            ),
-        );
-    }
-    for offset in 0..4 {
-        canvas.line(
-            120,
-            586 + offset,
-            1178,
-            586 + offset,
-            1,
-            tint(0xFFFDF2, 200),
-        );
-    }
+    canvas.line(245, 1300, 1935, 1300, 4, shade_color(HINGE_BOTTOM, 50));
+}
 
-    // Hinge end caps.
-    for x in [58usize, 1180] {
-        canvas.rounded_vgrad(
-            Rect {
-                x,
-                y: 556,
-                width: 60,
-                height: 100,
-            },
-            16,
-            0xFFFFFF,
-            0xD7DCE5,
-        );
-        canvas.rounded_ring(
-            Rect {
-                x,
-                y: 556,
-                width: 60,
-                height: 100,
-            },
-            16,
-            2,
-            SHELL_EDGE,
-        );
-    }
-    // Seam lines where the caps meet the barrel.
-    canvas.line(118, 566, 118, 652, 1, 0xA8AEBA);
-    canvas.line(1180, 566, 1180, 652, 1, 0xA8AEBA);
-
-    // Keyboard deck.
+fn draw_deck(canvas: &mut Canvas) {
     canvas.rounded_vgrad(
         Rect {
-            x: 62,
-            y: 650,
-            width: 1174,
-            height: 530,
+            x: 12,
+            y: 1305,
+            width: 2157,
+            height: 1228,
         },
-        40,
+        34,
         DECK_TOP,
         DECK_BOTTOM,
     );
     canvas.rounded_ring(
         Rect {
-            x: 62,
-            y: 650,
-            width: 1174,
-            height: 530,
+            x: 12,
+            y: 1305,
+            width: 2157,
+            height: 1228,
         },
-        40,
-        2,
-        tint(SHELL_BOTTOM, 40),
-    );
-
-    // Moulded creases at the top corners of the deck.
-    canvas.line(1106, 654, 1052, 736, 1, 0xCDD2DB);
-    canvas.line(196, 654, 250, 736, 1, 0xCDD2DB);
-
-    // Battery-door latch slot under the keyboard.
-    canvas.rounded(
-        Rect {
-            x: 596,
-            y: 1158,
-            width: 98,
-            height: 16,
-        },
-        7,
-        0x141414,
-    );
-    canvas.rounded(
-        Rect {
-            x: 596,
-            y: 1154,
-            width: 98,
-            height: 6,
-        },
+        34,
         3,
-        0xC8CDD6,
+        DECK_EDGE,
     );
 }
 
-fn draw_display(canvas: &mut Canvas, screen: Rect) {
-    // Raised bezel panel around the LCD.
-    canvas.rounded(
-        Rect {
-            x: 148,
-            y: 159,
-            width: 821,
-            height: 387,
-        },
-        18,
-        BEZEL,
-    );
-    canvas.rounded_ring(
-        Rect {
-            x: 148,
-            y: 159,
-            width: 821,
-            height: 387,
-        },
-        18,
-        2,
-        BEZEL_EDGE,
-    );
-    canvas.rounded_ring(
-        Rect {
-            x: 151,
-            y: 162,
-            width: 815,
-            height: 381,
-        },
-        16,
-        2,
-        tint(BEZEL, 110),
-    );
-
-    // Recessed screen frame.
-    canvas.rounded(
-        Rect {
-            x: 169,
-            y: 183,
-            width: 708,
-            height: 326,
-        },
-        8,
-        SCREEN_FRAME_BEVEL,
-    );
-    canvas.rounded(
-        Rect {
-            x: 170,
-            y: 184,
-            width: 706,
-            height: 324,
-        },
-        7,
-        SCREEN_FRAME,
-    );
-
-    // Green LCD glass: almost flat with a faint diagonal sheen.
-    canvas.rounded_vgrad(screen, 3, LCD_GREEN_TOP, LCD_GREEN_BOTTOM);
-    for y in screen.y..screen.y + screen.height {
-        let t = (y - screen.y) as f32 / screen.height as f32;
-        for x in screen.x..screen.x + screen.width {
-            let u = (x - screen.x) as f32 / screen.width as f32;
-            let sheen = (1.0 - (u * 0.8 + t * 0.2)) * 10.0;
-            if sheen > 1.0 {
-                let color = tint(LCD_GREEN_TOP, sheen as u32);
-                canvas.blend(x as i32, y as i32, color, (sheen * 1.4) as u32);
-            }
-        }
-    }
-    // Soft inner shadow where the glass meets the frame.
-    for inset in 0..6 {
-        let alpha = 26 - inset * 4;
-        canvas.rounded_ring(
-            Rect {
-                x: screen.x + inset,
-                y: screen.y + inset,
-                width: screen.width.saturating_sub(inset * 2),
-                height: screen.height.saturating_sub(inset * 2),
-            },
-            3,
-            1,
-            mix(LCD_GREEN_BOTTOM, 0x000000, 255 - alpha as u32, alpha as u32),
-        );
-    }
-
-    // Numerals printed on the bezel beneath the glass (1..10).
-    let centers = [349, 398, 448, 496, 545, 593, 642, 691, 741, 800];
-    for (index, center) in centers.iter().enumerate() {
-        canvas.text_centered(&(index + 1).to_string(), *center, 528, SZ_SCREEN_NUM, INK);
-    }
-}
-
-fn draw_brand(canvas: &mut Canvas) {
-    // "步步高" in bold italic blue with the registered mark. The logo is
-    // heavier than the plain face, so it is stamped twice with a small offset.
-    for (dx, dy) in [(0, 0), (1, 0), (0, 1)] {
-        canvas.text_sheared("步步高", 182 + dx, 147 + dy, SZ_BRAND, BRAND_BLUE, 0.20);
-    }
-    canvas.text("®", 360, 118, 20, BRAND_BLUE);
-    // "朗文4980" in bold italic red.
-    for (dx, dy) in [(0, 0), (1, 0)] {
-        canvas.text_sheared("朗文4980", 400 + dx, 149 + dy, SZ_MODEL, BRAND_RED, 0.16);
-    }
-}
-
-fn draw_side_labels(canvas: &mut Canvas) {
-    // Two-column silk-screen legend to the right of the LCD.
-    const ROWS: [(&str, &str); 7] = [
-        ("释", "义"),
-        ("例", "句"),
-        ("例", "证"),
-        ("反", "义"),
-        ("片", "语"),
-        ("用", "法"),
-        ("句", "型"),
-    ];
-    for (index, (left, right)) in ROWS.iter().enumerate() {
-        let y = 208 + index as i32 * 40;
-        for (dx, dy) in [(0, 0), (1, 0)] {
-            canvas.text_centered(left, 908 + dx, y + dy, SZ_SIDE, INK);
-            canvas.text_centered(right, 940 + dx, y + dy, SZ_SIDE, INK);
-        }
-    }
-}
-
-fn draw_speaker(canvas: &mut Canvas) {
-    // Ten tilted oval perforations in two drifting columns.
-    const HOLES: [(i32, i32); 10] = [
-        (1048, 151),
-        (1070, 186),
-        (1007, 198),
-        (1082, 226),
-        (1009, 236),
-        (1088, 269),
-        (1015, 277),
-        (1088, 309),
-        (1014, 317),
-        (1084, 346),
-    ];
-    for (x, y) in HOLES {
-        // Bright lip under the hole reads as a punched-through perforation.
-        canvas.ellipse_rotated(x, y + 4, 22, 9, 0.19, 0xFDFDFF);
-        canvas.ellipse_rotated(x, y + 1, 20, 8, 0.19, 0xC5CAD4);
-        canvas.ellipse_rotated(x, y, 19, 6, 0.19, 0x0B0C0E);
-        canvas.ellipse_rotated(x, y + 1, 16, 4, 0.19, 0x33373D);
-    }
-}
-
-fn draw_inside_badge(canvas: &mut Canvas) {
-    // White plate the books and badge are mounted on. Measured from the photo:
-    // the plate is a rounded square whose lower edge is clipped by the badge.
-    let plate = Rect {
-        x: 988,
-        y: 350,
-        width: 144,
-        height: 184,
-    };
-    canvas.rounded(
-        Rect {
-            x: plate.x + 2,
-            y: plate.y + 4,
-            ..plate
-        },
-        22,
-        0xDADEE7,
-    );
-    canvas.rounded(plate, 20, 0xFFFFFF);
-    canvas.rounded_ring(plate, 20, 2, 0xD5DAE3);
-    // Recessed tray the stack sits in: a soft inner shadow along the top.
-    canvas.rounded_ring(
-        Rect {
-            x: plate.x + 4,
-            y: plate.y + 4,
-            width: plate.width - 8,
-            height: plate.height - 8,
-        },
-        16,
-        3,
-        0xE6EAF1,
-    );
-
-    // Stack of dictionary covers: black, red and navy, plus a small yellow
-    // booklet in front. Each cover gets a bright top edge and text bars.
-    cover(
-        canvas,
-        Book {
-            x: 998,
-            y: 356,
-            width: 42,
-            height: 112,
-            angle: -0.06,
-            color: 0x161616,
-            accent: 0xE5B63C,
-            lines: 3,
-            vertical: false,
-        },
-    );
-    cover(
-        canvas,
-        Book {
-            x: 1020,
-            y: 378,
-            width: 60,
-            height: 96,
-            angle: -0.03,
-            color: 0xC23A1E,
-            accent: 0xFFF3DC,
-            lines: 4,
-            vertical: false,
-        },
-    );
-    cover(
-        canvas,
-        Book {
-            x: 1074,
-            y: 382,
-            width: 42,
-            height: 92,
-            angle: 0.0,
-            color: 0x1B2559,
-            accent: 0xE8ECF8,
-            lines: 4,
-            vertical: true,
-        },
-    );
-    cover(
-        canvas,
-        Book {
-            x: 1012,
-            y: 428,
-            width: 56,
-            height: 30,
-            angle: 0.0,
-            color: 0xE9A31C,
-            accent: 0xFFF7DE,
-            lines: 2,
-            vertical: false,
-        },
-    );
-
-    // Badge: white oval with a navy ring and the "inside" wordmark.
-    canvas.ellipse(1056, 484, 82, 48, 0xE2E6EE);
-    canvas.ellipse(1056, 480, 79, 45, 0xFFFFFF);
-    canvas.ellipse_ring(1056, 480, 76, 42, 4, NAVY);
-    canvas.ellipse_ring(1056, 480, 80, 46, 1, 0xDFE3EA);
-    canvas.ellipse_alpha(1056, 466, 56, 12, 0xFFFFFF, 170);
-    for (dx, dy) in [(0, 0), (1, 0)] {
-        canvas.text_centered_sheared("inside", 1056 + dx, 486 + dy, SZ_INSIDE, NAVY, 0.16);
-    }
-}
-
-/// One dictionary cover in the `inside` badge stack.
-struct Book {
-    x: i32,
-    y: i32,
-    width: i32,
-    height: i32,
-    /// Rotation in radians, positive leaning right.
-    angle: f32,
-    color: u32,
-    /// Colour of the printed bars and the bright top edge.
-    accent: u32,
-    lines: i32,
-    /// Title bars run down the face instead of across it.
-    vertical: bool,
-}
-
-/// A tilted book cover with a spine, a bright top edge and text bars.
-fn cover(canvas: &mut Canvas, book: Book) {
-    let Book {
-        x,
-        y,
-        width,
-        height,
-        angle,
-        color: cover_color,
-        accent,
-        lines,
-        vertical,
-    } = book;
-    let (sin, cos) = angle.sin_cos();
-    let cx = x + width / 2;
-    let cy = y + height / 2;
-    let project = |column: f32, row: f32| {
-        (
-            cx + (column * cos - row * sin) as i32,
-            cy + (column * sin + row * cos) as i32,
-        )
-    };
-    let half_w = width as f32 / 2.0;
-    let half_h = height as f32 / 2.0;
-    for row in -(height / 2)..height / 2 {
-        for column in -(width / 2)..width / 2 {
-            let (px, py) = project(column as f32, row as f32);
-            let edge = row < -(height / 2) + 3;
-            canvas.put(
-                px,
-                py,
-                if edge {
-                    tint(cover_color, 120)
-                } else {
-                    cover_color
-                },
-            );
-        }
-    }
-    // Spine strip plus a cast shadow along the left edge.
-    for row in -(height / 2) + 3..height / 2 - 2 {
-        for column in -(width / 2) - 3..-(width / 2) + 5 {
-            let (px, py) = project(column as f32, row as f32);
-            let color = if column < -(width / 2) {
-                0x9AA0AA
-            } else {
-                shade_color(cover_color, 70)
-            };
-            canvas.put(px, py, color);
-        }
-    }
-    // Text bars on the cover: title lines across the face, or running down it
-    // for the navy volume that lies sideways on the stack.
-    for index in 0..lines {
-        let length = if vertical {
-            half_h * (0.95 - index as f32 * 0.12)
-        } else {
-            half_w * (1.5 - index as f32 * 0.16)
-        };
-        let start = -length / 2.0;
-        let offset = if vertical {
-            -half_w * 0.15 + index as f32 * 7.0
-        } else {
-            -half_h * 0.35 + index as f32 * 9.0
-        };
-        let mut step = start;
-        while step < start + length {
-            for thickness in 0..if vertical { 2 } else { 3 } {
-                let (px, py) = if vertical {
-                    project(offset + thickness as f32, step)
-                } else {
-                    project(step, offset + thickness as f32)
-                };
-                canvas.put(px, py, accent);
-            }
-            step += 1.0;
-        }
-    }
-}
+// ---------------------------------------------------------------------------
+// Keyboard
+// ---------------------------------------------------------------------------
 
 fn draw_keyboard(canvas: &mut Canvas) -> Vec<KeyRegion> {
     let mut keys = Vec::new();
 
-    // --- top function row (coloured capsules) -----------------------------
-    const FUNCTIONS: [(BbkKey, &str, u32); 8] = [
-        (BbkKey::OnOff, "开关", 0xD0364A),
-        (BbkKey::HomeMenu, "目录", 0x1C8A52),
-        (BbkKey::EcSj, "双解", 0x1C8A52),
-        (BbkKey::EcSw, "听力", 0x1C8A52),
-        (BbkKey::Ce, "汉语", 0xBB8355),
-        (BbkKey::Dlg, "英语", 0xBB8355),
-        (BbkKey::Download, "下查", 0xAE7A54),
-        (BbkKey::Spk, "上查", 0xAE7A54),
+    // Coloured command row above the number keys.
+    const COMMANDS: [(BbkKey, &str, CapStyle); 8] = [
+        (BbkKey::OnOff, "开关", RED),
+        (BbkKey::HomeMenu, "目录", GREEN),
+        (BbkKey::EcSj, "双解", GREEN),
+        (BbkKey::EcSw, "十万", GREEN),
+        (BbkKey::Ce, "汉英", BROWN),
+        (BbkKey::Dlg, "对话", BROWN),
+        (BbkKey::Download, "下载", BROWN),
+        (BbkKey::Spk, "发音", BROWN),
     ];
-    const FUNCTION_X: [i32; 8] = [259, 359, 460, 563, 668, 775, 882, 990];
-    for (index, (key, label, color)) in FUNCTIONS.iter().enumerate() {
-        let x = FUNCTION_X[index];
-        let style = CapStyle {
-            top: tint(*color, 90),
-            bottom: shade_color(*color, 30),
-            edge: shade_color(*color, 165),
-        };
-        cap(canvas, x, 708, 76, 50, style);
-        canvas.text_centered(label, x, 708, SZ_FKEY, WHITE);
-        add_key(&mut keys, *key, x, 708, 76, 50);
+    const COMMAND_X: [i32; 8] = [381, 580, 778, 977, 1177, 1374, 1573, 1774];
+    for (index, (key, label, style)) in COMMANDS.iter().enumerate() {
+        let x = COMMAND_X[index];
+        cap(canvas, x, 1488, 142, 102, *style);
+        canvas.text_centered(label, x, 1488, SZ_CAP, WHITE);
+        add_key(&mut keys, *key, x, 1488, 142, 102);
+    }
+    canvas.text_centered("RESET", 1990, 1445, SZ_TAG, MUTED);
+    canvas.ellipse(1990, 1508, 9, 9, 0xB42A3C);
+
+    // Field legends and the ten round number keys.
+    const FIELDS: [(BbkKey, &str, &str); 10] = [
+        (BbkKey::Key1, "1", "释义"),
+        (BbkKey::Key2, "2", "例句"),
+        (BbkKey::Key3, "3", "例证"),
+        (BbkKey::Key4, "4", "反义"),
+        (BbkKey::Key5, "5", "片语"),
+        (BbkKey::Key6, "6", "用法"),
+        (BbkKey::Key7, "7", "句型"),
+        (BbkKey::Key8, "8", "反查"),
+        (BbkKey::Key9, "9", "语速"),
+        (BbkKey::Key0, "0", "复读"),
+    ];
+    const NUMBER_X: [i32; 10] = [167, 373, 578, 780, 981, 1180, 1380, 1587, 1794, 2002];
+    for (index, (key, digit, field)) in FIELDS.iter().enumerate() {
+        let x = NUMBER_X[index];
+        canvas.text_centered(field, x, 1555, SZ_TAG, INK);
+        cap(canvas, x, 1657, 112, 108, BEIGE);
+        canvas.text_centered(digit, x, 1657, SZ_DIGIT, INK);
+        add_key(&mut keys, *key, x, 1657, 112, 108);
     }
 
-    // --- labels above the number row --------------------------------------
-    const ABOVE_NUM: [&str; 9] = [
-        "复位", "朗文", "朗义", "朗义", "片语", "用法", "句型", "反查", "近查",
+    // QWERTY row with its secondary maths legends.
+    const Q_ROW: [(BbkKey, &str, &str); 10] = [
+        (BbkKey::Q, "Q", "Ac"),
+        (BbkKey::W, "W", "c"),
+        (BbkKey::E, "E", "+/-"),
+        (BbkKey::R, "R", "%"),
+        (BbkKey::T, "T", "·"),
+        (BbkKey::Y, "Y", "+"),
+        (BbkKey::U, "U", "−"),
+        (BbkKey::I, "I", "×"),
+        (BbkKey::O, "O", "÷"),
+        (BbkKey::P, "P", "="),
     ];
-    const NUM_X: [i32; 9] = [159, 259, 359, 459, 561, 662, 766, 873, 986];
-    for (index, label) in ABOVE_NUM.iter().enumerate() {
-        canvas.text_centered(label, NUM_X[index] + 6, 748, SZ_TAG, INK);
-    }
-
-    // --- number row --------------------------------------------------------
-    const DIGITS: [(BbkKey, &str); 9] = [
-        (BbkKey::Key1, "1"),
-        (BbkKey::Key2, "2"),
-        (BbkKey::Key3, "3"),
-        (BbkKey::Key4, "4"),
-        (BbkKey::Key5, "5"),
-        (BbkKey::Key6, "6"),
-        (BbkKey::Key7, "7"),
-        (BbkKey::Key8, "8"),
-        (BbkKey::Key9, "9"),
-    ];
-    for (index, (key, label)) in DIGITS.iter().enumerate() {
-        let x = NUM_X[index];
-        cap(canvas, x, 792, 62, 46, BEIGE);
-        canvas.text_centered(label, x, 791, SZ_NUM, INK);
-        add_key(&mut keys, *key, x, 792, 62, 46);
-    }
-    // The 0 key sits a little higher, as it does on the photograph.
-    cap(canvas, 1118, 773, 66, 46, BEIGE);
-    canvas.text_centered("0", 1118, 772, SZ_NUM, INK);
-    canvas.text_centered("O/I", 1118, 806, SZ_SUB, INK);
-    add_key(&mut keys, BbkKey::Key0, 1118, 773, 66, 46);
-
-    // RESET pinhole and the "**" marking above the 0 key.
-    canvas.text_centered("RESET", 1113, 674, SZ_RESET, 0xDCE0E7);
-    canvas.text_centered("RESET", 1112, 673, SZ_RESET, 0xB4BAC4);
-    canvas.ellipse(1121, 706, 8, 7, 0x9AA0A8);
-    canvas.ellipse(1121, 706, 6, 5, 0x2B2D31);
-    canvas.text_centered("**", 1121, 731, 26, INK);
-
-    // --- QWERTY row --------------------------------------------------------
-    const QWERTY: [(BbkKey, &str, &str, &str, &str); 10] = [
-        (BbkKey::Q, "Q", "Ac", "", "欧y"),
-        (BbkKey::W, "W", "c", "", "词组"),
-        (BbkKey::E, "E", "+/-", "", "词性"),
-        (BbkKey::R, "R", "%", "", "用法"),
-        (BbkKey::T, "T", "·", "", "句型"),
-        (BbkKey::Y, "Y", "+", "", "词义"),
-        (BbkKey::U, "U", "−", "", "同音"),
-        (BbkKey::I, "I", "×", "", "搭配"),
-        (BbkKey::O, "O", "÷", "", "缩略"),
-        (BbkKey::K, "K", "√", "", "符号"),
-    ];
-    const QWERTY_X: [i32; 10] = [161, 270, 361, 459, 558, 658, 755, 850, 944, 1036];
-    for (index, (key, letter, suffix, superscript, above)) in QWERTY.iter().enumerate() {
-        let x = QWERTY_X[index];
-        canvas.text_centered(above, x + 4, 830, SZ_TAG, INK);
-        letter_cap(
+    const Q_X: [i32; 10] = [159, 342, 528, 714, 895, 1080, 1263, 1445, 1628, 1811];
+    for (index, (key, glyph, suffix)) in Q_ROW.iter().enumerate() {
+        let x = Q_X[index];
+        letter_round(
             canvas,
+            &mut keys,
+            *key,
             x,
-            872,
-            78,
-            46,
-            SZ_LETTER,
-            BEIGE,
-            INK,
+            1802,
+            150,
+            98,
             KeyText {
-                glyph: letter,
+                glyph,
                 suffix,
-                superscript,
+                superscript: "",
             },
         );
-        add_key(&mut keys, *key, x, 872, 78, 46);
+    }
+    // The tall 空格/Exp key at the right edge of the QWERTY row.
+    round_cap(canvas, 2005, 1802, 150, 98, 28, BEIGE);
+    canvas.text_centered("空", 1978, 1785, SZ_TAG, INK);
+    canvas.text_centered("格", 1978, 1825, SZ_TAG, INK);
+    canvas.text_centered("Exp", 2042, 1812, SZ_TAG, INK);
+    add_key(&mut keys, BbkKey::Space, 2005, 1802, 150, 98);
+
+    const MATH: [(&str, &str); 9] = [
+        ("sin", "-1"),
+        ("cos", "-1"),
+        ("tan", "-1"),
+        ("hyp", ""),
+        ("10", "x"),
+        ("e", "x"),
+        ("√y", "x"),
+        ("x", "2"),
+        ("x", "!"),
+    ];
+    for (index, (base, sup)) in MATH.iter().enumerate() {
+        superscript_label(canvas, base, sup, 20, 14, INK, Q_X[index] + 8, 1890);
     }
 
-    // --- function labels under the QWERTY row ------------------------------
-    superscript_label(canvas, "sin", "-1", SZ_MATH, SZ_SUP, INK, 172, 914);
-    superscript_label(canvas, "cos", "-1", SZ_MATH, SZ_SUP, INK, 270, 914);
-    superscript_label(canvas, "hyp", "", SZ_MATH, SZ_SUP, INK, 363, 914);
-    superscript_label(canvas, "10", "x", SZ_MATH, SZ_SUP, INK, 460, 914);
-    superscript_label(canvas, "x", "y", SZ_MATH, SZ_SUP, INK, 664, 914);
-    superscript_label(canvas, "x", "2", SZ_MATH, SZ_SUP, INK, 756, 914);
-    superscript_label(canvas, "x", "-1", SZ_MATH, SZ_SUP, INK, 850, 914);
-
-    // --- home row ----------------------------------------------------------
-    const HOME: [(BbkKey, &str, &str, &str); 9] = [
+    // Home row.
+    const A_ROW: [(BbkKey, &str, &str, &str); 9] = [
         (BbkKey::A, "A", "sin", ""),
         (BbkKey::S, "S", "cos", ""),
         (BbkKey::D, "D", "tan", ""),
@@ -808,141 +446,177 @@ fn draw_keyboard(canvas: &mut Canvas) -> Vec<KeyRegion> {
         (BbkKey::G, "G", "log", ""),
         (BbkKey::H, "H", "ln", ""),
         (BbkKey::J, "J", "x", "y"),
-        (BbkKey::X, "X", "y", "x"),
-        (BbkKey::N, "N", "Mc", ""),
+        (BbkKey::K, "K", "√", ""),
+        (BbkKey::L, "L", "π", ""),
     ];
-    const HOME_X: [i32; 9] = [161, 269, 374, 475, 574, 672, 767, 856, 946];
-    for (index, (key, letter, suffix, superscript)) in HOME.iter().enumerate() {
-        let x = HOME_X[index];
-        letter_cap(
+    const A_X: [i32; 9] = [160, 344, 526, 709, 891, 1070, 1252, 1431, 1611];
+    for (index, (key, glyph, suffix, superscript)) in A_ROW.iter().enumerate() {
+        letter_round(
             canvas,
-            x,
-            952,
-            84,
-            46,
-            SZ_LETTER,
-            BEIGE,
-            INK,
+            &mut keys,
+            *key,
+            A_X[index],
+            1971,
+            150,
+            98,
             KeyText {
-                glyph: letter,
+                glyph,
                 suffix,
                 superscript,
             },
         );
-        add_key(&mut keys, *key, x, 952, 84, 46);
-    }
-    const HOME_TAGS: [(&str, i32); 4] = [("Caps", 163), ("in", 272), ("nPr", 384), ("nCr", 496)];
-    for (label, x) in HOME_TAGS {
-        canvas.text_centered(label, x, 994, SZ_TAG, INK);
     }
 
-    // --- bottom letter row -------------------------------------------------
-    const BOTTOM: [(BbkKey, &str, &str); 7] = [
+    // Printed legends between the home and bottom rows.
+    const LEGENDS: [&str; 8] = ["Caps", ")", ",", ".", "−", "/", "?", "*"];
+    const LEGEND_X: [i32; 8] = [158, 349, 534, 723, 913, 1103, 1292, 1482];
+    for (index, label) in LEGENDS.iter().enumerate() {
+        canvas.text_centered(label, LEGEND_X[index], 2052, SZ_TAG, INK);
+    }
+
+    // Bottom letter row.
+    const Z_ROW: [(BbkKey, &str, &str); 7] = [
         (BbkKey::Z, "Z", "("),
-        (BbkKey::X, "X", ")"),
+        (BbkKey::X, "X", ""),
         (BbkKey::C, "C", ""),
         (BbkKey::V, "V", "M+"),
         (BbkKey::B, "B", "M−"),
-        (BbkKey::N, "N", "Mc"),
-        (BbkKey::M, "M", "Mr"),
+        (BbkKey::N, "N", "MC"),
+        (BbkKey::M, "M", "MR"),
     ];
-    const BOTTOM_X: [i32; 7] = [164, 273, 385, 497, 615, 731, 842];
-    for (index, (key, letter, suffix)) in BOTTOM.iter().enumerate() {
-        let x = BOTTOM_X[index];
-        letter_cap(
+    const Z_X: [i32; 7] = [349, 534, 723, 913, 1103, 1292, 1482];
+    for (index, (key, glyph, suffix)) in Z_ROW.iter().enumerate() {
+        letter_round(
             canvas,
-            x,
-            1030,
-            88,
-            46,
-            SZ_LETTER,
-            BEIGE,
-            INK,
+            &mut keys,
+            *key,
+            Z_X[index],
+            2145,
+            146,
+            100,
             KeyText {
-                glyph: letter,
+                glyph,
                 suffix,
                 superscript: "",
             },
         );
-        add_key(&mut keys, *key, x, 1030, 88, 46);
     }
 
-    // --- purple command row ------------------------------------------------
-    const COMMANDS: [(BbkKey, &str, i32, i32); 8] = [
-        (BbkKey::Zy, "中英切", 163, 82),
-        (BbkKey::Input, "输入法", 267, 82),
-        (BbkKey::Help, "辅助", 369, 80),
-        (BbkKey::Search, "查找", 469, 80),
-        (BbkKey::Insert, "插入", 569, 80),
-        (BbkKey::Modify, "修改", 668, 80),
-        (BbkKey::Del, "删除", 766, 80),
-        (BbkKey::Enter, "输入", 904, 156),
+    // Tall 输入法 key on the left, with the Shift legend printed below it.
+    round_cap(canvas, 158, 2142, 150, 105, 26, PURPLE);
+    canvas.text_centered("输入法", 158, 2142, SZ_CAP, WHITE);
+    add_key(&mut keys, BbkKey::Input, 158, 2142, 150, 105);
+    canvas.text_centered("Shift", 158, 2228, SZ_TAG, INK);
+
+    // Bottom command row.
+    const BOTTOM: [(BbkKey, &str, i32, i32); 8] = [
+        (BbkKey::Zy, "中英符", 152, 150),
+        (BbkKey::Help, "帮助", 341, 150),
+        (BbkKey::Search, "查找", 519, 150),
+        (BbkKey::Insert, "插入", 700, 150),
+        (BbkKey::Modify, "修改", 878, 150),
+        (BbkKey::Del, "删除", 1059, 150),
+        (BbkKey::Exit, "跳出", 1251, 140),
+        (BbkKey::Enter, "输 入", 1516, 320),
     ];
-    for (key, label, x, width) in COMMANDS {
-        cap(canvas, x, 1095, width, 38, PURPLE);
-        canvas.text_centered(label, x, 1094, SZ_PURPLE, WHITE);
-        add_key(&mut keys, key, x, 1095, width, 38);
+    for (key, label, x, width) in BOTTOM {
+        round_cap(canvas, x, 2320, width, 110, 28, PURPLE);
+        canvas.text_centered(label, x, 2320, SZ_BOTTOM, WHITE);
+        add_key(&mut keys, key, x, 2320, width, 110);
     }
 
-    // --- EXP / 码字 key ----------------------------------------------------
-    let exp = Rect {
-        x: 1090,
-        y: 822,
-        width: 76,
-        height: 64,
-    };
-    canvas.rounded(exp, 16, KEY_EDGE);
-    canvas.rounded_vgrad(
-        Rect {
-            x: exp.x + 2,
-            y: exp.y + 2,
-            width: exp.width - 4,
-            height: exp.height - 4,
-        },
-        14,
-        KEY_FACE_TOP,
-        KEY_FACE_BOTTOM,
-    );
-    canvas.line(1097, 852, 1159, 852, 1, KEY_EDGE);
-    canvas.text_centered("Exp", 1128, 837, SZ_EXP, INK);
-    canvas.text_centered("码/字", 1128, 869, 24, INK);
-    add_key(&mut keys, BbkKey::Input, 1128, 854, 76, 64);
-
-    // --- navigation cluster ------------------------------------------------
-    // Centres measured on the photograph; the four arrow keys are rounded
-    // picks, the two page keys are circular.
-    const NAV: [(BbkKey, (i32, i32), i32, i32); 6] = [
-        (BbkKey::Up, (0, -1), 1034, 945),
-        (BbkKey::PgUp, (0, -1), 1135, 932),
-        (BbkKey::Left, (-1, 0), 969, 1010),
-        (BbkKey::Right, (1, 0), 1098, 1006),
-        (BbkKey::Down, (0, 1), 1034, 1070),
-        (BbkKey::PgDn, (1, 0), 1138, 1075),
-    ];
-    for (key, direction, x, y) in NAV {
-        let double = matches!(key, BbkKey::PgUp | BbkKey::PgDn);
-        if double {
-            canvas.ellipse_alpha(x + 1, y + 4, 31, 31, 0x000000, 55);
-            canvas.ellipse(x, y, 31, 31, NAV_EDGE);
-            canvas.ellipse(x, y, 30, 30, 0xC6C7D1);
-            canvas.ellipse(x, y, 29, 29, NAV_EDGE);
-            canvas.ellipse_vgrad(x, y, 27, 27, NAV_TOP, NAV_BOTTOM);
-            canvas.ellipse_alpha(x, y - 14, 14, 4, WHITE, 40);
-            let (dx, dy) = direction;
-            for offset in [-7, 7] {
-                let (ox, oy) = (x + dx * offset, y + dy * offset);
-                canvas.triangle(ox, oy, 12, direction, NAV_EDGE);
-                canvas.triangle(ox, oy, 10, direction, WHITE);
-            }
-        } else {
-            canvas.pick(x + 1, y + 4, 29, direction, 0x9AA0AE);
-            canvas.pick(x, y, 29, direction, NAV_EDGE);
-            canvas.pick_vgrad(x, y, 27, direction, NAV_TOP, NAV_BOTTOM);
-            canvas.triangle(x, y, 12, direction, NAV_EDGE);
-            canvas.triangle(x, y, 10, direction, WHITE);
-        }
-        add_key(&mut keys, key, x, y, 62, 60);
-    }
-
+    draw_navigation(canvas, &mut keys);
+    draw_latch(canvas);
     keys
+}
+
+/// A beige rounded cap with the big glyph, small suffix and optional
+/// superscript shared by all three letter rows.
+#[allow(clippy::too_many_arguments)]
+fn letter_round(
+    canvas: &mut Canvas,
+    keys: &mut Vec<KeyRegion>,
+    key: BbkKey,
+    center_x: i32,
+    center_y: i32,
+    width: i32,
+    height: i32,
+    text: KeyText<'_>,
+) {
+    round_cap(canvas, center_x, center_y, width, height, 26, BEIGE);
+    let KeyText {
+        glyph,
+        suffix,
+        superscript,
+    } = text;
+    let letter_width = Canvas::text_width(glyph, SZ_LETTER);
+    let suffix_width = if suffix.is_empty() {
+        0
+    } else {
+        Canvas::text_width(suffix, SZ_SUB)
+    };
+    let sup_width = if superscript.is_empty() {
+        0
+    } else {
+        Canvas::text_width(superscript, SZ_SUP)
+    };
+    let total = letter_width + suffix_width + sup_width + 2;
+    let left = center_x - total / 2;
+    canvas.text_sheared(glyph, left, center_y + 14, SZ_LETTER, INK, 0.08);
+    if !suffix.is_empty() {
+        canvas.text(suffix, left + letter_width + 1, center_y + 15, SZ_SUB, INK);
+    }
+    if !superscript.is_empty() {
+        canvas.text(
+            superscript,
+            left + letter_width + suffix_width,
+            center_y + 8,
+            SZ_SUP,
+            INK,
+        );
+    }
+    add_key(keys, key, center_x, center_y, width, height);
+}
+
+/// Six purple guitar-pick navigation keys: single/double up and down plus the
+/// left and right arrows.
+fn draw_navigation(canvas: &mut Canvas, keys: &mut Vec<KeyRegion>) {
+    type NavKey = (BbkKey, i32, i32, (i32, i32), bool);
+    const NAV: [NavKey; 6] = [
+        (BbkKey::Up, 1800, 1995, (0, -1), false),
+        (BbkKey::PgUp, 2030, 1995, (0, -1), true),
+        (BbkKey::Left, 1678, 2145, (-1, 0), false),
+        (BbkKey::Right, 1925, 2145, (1, 0), false),
+        (BbkKey::Down, 1800, 2320, (0, 1), false),
+        (BbkKey::PgDn, 2030, 2320, (0, 1), true),
+    ];
+    for (key, x, y, direction, double) in NAV {
+        canvas.pick_vgrad(x, y, 78, direction, 0x6C6688, 0x474167);
+        canvas.pick(x, y, 75, direction, 0x2A2540);
+        canvas.pick(x, y, 71, direction, 0x565071);
+        let (dx, dy) = direction;
+        for step in -1..=1 {
+            if double && step == 0 {
+                continue;
+            }
+            let shift = step * 16;
+            let cx = x + dx * 8 + (-dy) * shift;
+            let cy = y + dy * 8 + dx * shift;
+            canvas.triangle(cx, cy, 20, direction, WHITE);
+        }
+        add_key(keys, key, x, y, 150, 160);
+    }
+}
+
+fn draw_latch(canvas: &mut Canvas) {
+    canvas.rounded(
+        Rect {
+            x: 985,
+            y: 2462,
+            width: 210,
+            height: 34,
+        },
+        10,
+        0x141416,
+    );
 }

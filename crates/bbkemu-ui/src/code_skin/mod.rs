@@ -20,7 +20,6 @@ mod font;
 /// Letter, suffix and superscript sizes shared by the key caps of both models.
 pub(super) const SZ_LETTER: u8 = 42;
 pub(super) const SZ_SUB: u8 = 20;
-pub(super) const SZ_MATH: u8 = 20;
 pub(super) const SZ_SUP: u8 = 14;
 
 fn mix(first: u32, second: u32, first_weight: u32, second_weight: u32) -> u32 {
@@ -749,6 +748,35 @@ pub(super) fn cap(
     let (rx, ry) = (width / 2, height / 2);
     canvas.ellipse(center_x, center_y, rx + 1, ry + 1, style.edge);
     canvas.ellipse_vgrad(center_x, center_y, rx, ry, style.top, style.bottom);
+}
+
+/// Draw a rounded-rectangle key cap with a 1 px `edge` outline, the
+/// counterpart of [`cap`] for keyboards whose caps are squarer than ovals.
+pub(super) fn round_cap(
+    canvas: &mut Canvas,
+    center_x: i32,
+    center_y: i32,
+    width: i32,
+    height: i32,
+    radius: usize,
+    style: CapStyle,
+) {
+    let left = center_x - width / 2;
+    let top = center_y - height / 2;
+    let outer = Rect {
+        x: left.max(0) as usize,
+        y: top.max(0) as usize,
+        width: (width + 2).max(1) as usize,
+        height: (height + 2).max(1) as usize,
+    };
+    let inner = Rect {
+        x: (left + 1).max(0) as usize,
+        y: (top + 1).max(0) as usize,
+        width: width.max(1) as usize,
+        height: height.max(1) as usize,
+    };
+    canvas.rounded(outer, radius + 1, style.edge);
+    canvas.rounded_vgrad(inner, radius, style.top, style.bottom);
 }
 
 pub(super) fn add_key(
