@@ -164,7 +164,7 @@ setup and build instructions.
 - ✅ Game loading (.gam files)
 - ✅ Save states
 - ✅ LCD orientation option (portrait/landscape)
-- ✅ Device/LCD display mode option and L3 toggle
+- ✅ Device shell (full keyboard) option and L3 toggle
 - ✅ CPU/Timer clock rate adjustment
 - ✅ SRAM support (flash memory)
 - ✅ Cheat codes support
@@ -176,9 +176,9 @@ apply to them.
 
 #### Core Options
 
-Configurable from RetroArch's *Quick Menu → Core Options* (display mode, LCD
-orientation, CPU/Timer clock rate, key repeat interval). Press **L3** to toggle
-between the whole device and the LCD-only view. See [RetroArch Core](docs/RetroArch-Core.md) for the full list.
+Configurable from RetroArch's *Quick Menu → Core Options* (device shell,
+LCD orientation, CPU/Timer clock rate, key repeat interval). Press **L3** to
+toggle between the full device shell and the LCD-only view. See [RetroArch Core](docs/RetroArch-Core.md) for the full list.
 
 #### RetroPad Button Mapping
 

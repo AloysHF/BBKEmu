@@ -68,7 +68,7 @@ platform-specific installation requirements:
 | D-Pad Down | Down | Navigate down |
 | A | Enter | Confirm |
 | B | Exit | Back / Cancel |
-| L3 | — | Toggle device / LCD display mode |
+| L3 | — | Toggle device shell / LCD view |
 
 The `F1` key on a RetroArch keyboard (if keyboard input is enabled) is the
 device's 开关 key: it powers the machine off, and pressing it again powers it
@@ -82,7 +82,7 @@ without reloading the game.
 | Option | Values | Default | Effect |
 |---|---|---|---|
 | BBK Model | 4980, 4988, 7980, 9588, 9388 | 4980 | Machine to emulate; selects the `bbkemu/<model>/` firmware folder |
-| Display Mode | device, lcd | device | Show the whole device or only the bare LCD (L3 toggles live) |
+| Device Shell (Full Keyboard) | enabled, disabled | enabled | Show the full device shell with its on-screen keys or only the bare LCD (L3 toggles live) |
 | Swap LCD Width/Height | portrait, landscape | portrait | Swap display dimensions for landscape orientation |
 | CPU Clock Rate | 0.25, 0.50, 0.75, 1.00, 1.50, 2.00, 3.00, 4.00, 8.00 | 1.00 | CPU speed multiplier |
 | Timer Clock Rate | 0.25, 0.50, 0.75, 1.00, 1.50, 2.00, 3.00, 4.00, 8.00 | 1.00 | Timer speed multiplier |
@@ -101,7 +101,7 @@ audio and the CPU/timer rate options apply to the A-series only.
 
 The 9588 and 9388 select `system/bbkemu/9588/nand.bin` or
 `system/bbkemu/9388/nand.bin` and boot that image on their shared JZ4740 board;
-the content file is the NAND dump when one is supplied. They likewise
+they start without content as well as with a supplied NAND dump. They likewise
 have video and input only so far: no save states, cheats, audio or CPU/timer
 rate options.
 

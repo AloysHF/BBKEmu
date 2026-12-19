@@ -34,9 +34,9 @@ const RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY: u32 = 9;
 const RETRO_ENVIRONMENT_SET_PIXEL_FORMAT: u32 = 10;
 const RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS: u32 = 11;
 const RETRO_ENVIRONMENT_SET_KEYBOARD_CALLBACK: u32 = 12;
-const RETRO_ENVIRONMENT_SET_VARIABLES: u32 = 16;
 const RETRO_ENVIRONMENT_GET_VARIABLE: u32 = 15;
-const RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE: u32 = 18;
+const RETRO_ENVIRONMENT_SET_VARIABLES: u32 = 16;
+const RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE: u32 = 17;
 #[cfg(not(target_os = "emscripten"))]
 const RETRO_ENVIRONMENT_GET_LOG_INTERFACE: u32 = 27;
 const RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY: u32 = 31;
@@ -199,6 +199,10 @@ static mut KEYBOARD_CB: RetroKeyboardCallbackT = None;
 /// Battery save file chosen for the currently loaded game, if any.
 static mut BATTERY_SAVE_PATH: Option<PathBuf> = None;
 
+/// Full flash image kept for an A-series dictionary session booted without a
+/// game card, if any.
+static mut FLASH_IMAGE_PATH: Option<PathBuf> = None;
+
 /// Size of the battery-backed flash sector.
 ///
 /// Save data lives in the last 32 KiB of flash; the bus rotates that sector to
@@ -250,8 +254,8 @@ static CORE_OPTION_VARIABLES: &[RetroVariable] = &[
     },
     #[cfg(not(target_os = "emscripten"))]
     RetroVariable {
-        key: c"bbkemu_display".as_ptr(),
-        value: c"Display Mode; device|lcd".as_ptr(),
+        key: c"bbkemu_device_shell".as_ptr(),
+        value: c"Device Shell (Full Keyboard); enabled|disabled".as_ptr(),
     },
     RetroVariable {
         key: c"bbkemu_lcd_color".as_ptr(),
@@ -405,6 +409,11 @@ fn battery_save_path(content_path: Option<&Path>) -> Option<PathBuf> {
     Some(get_save_directory()?.join(format!("{stem}.sav")))
 }
 
+/// Flash image for a firmware-only dictionary session on the given model.
+fn dictionary_flash_path(model: &BbkModel) -> Option<PathBuf> {
+    Some(get_save_directory()?.join(format!("bbkemu_{}.flash", model.id)))
+}
+
 /// Copy the persisted battery save into the emulated flash save sector.
 fn restore_battery_save(emu: &mut Emulator, path: &Path) {
     match std::fs::read(path) {
@@ -420,6 +429,30 @@ fn restore_battery_save(emu: &mut Emulator, path: &Path) {
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => log::warn!("Failed to read battery save {}: {error}", path.display()),
+    }
+}
+
+/// Write the full flash chip of a dictionary session back to the save directory.
+#[allow(static_mut_refs)]
+fn persist_flash_image() {
+    let Some(path) = (unsafe { FLASH_IMAGE_PATH.clone() }) else {
+        return;
+    };
+    let Some(emu) = (unsafe { EMULATOR.as_ref() }).and_then(Machine::emulator) else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        if let Err(error) = std::fs::create_dir_all(parent) {
+            log::warn!(
+                "Failed to create save directory {}: {error}",
+                parent.display()
+            );
+            return;
+        }
+    }
+    match std::fs::write(&path, emu.flash()) {
+        Ok(()) => log::info!("Flash image written to {}", path.display()),
+        Err(error) => log::warn!("Failed to write flash image {}: {error}", path.display()),
     }
 }
 
@@ -712,9 +745,11 @@ pub extern "C" fn retro_init() {
 pub extern "C" fn retro_deinit() {
     guard((), || {
         persist_battery_save();
+        persist_flash_image();
         unsafe {
             EMULATOR = None;
             BATTERY_SAVE_PATH = None;
+            FLASH_IMAGE_PATH = None;
             #[cfg(not(target_os = "emscripten"))]
             {
                 PRESENTATION = None;
@@ -913,9 +948,6 @@ struct RetroInputDescriptor {
 #[no_mangle]
 pub unsafe extern "C" fn retro_load_game(info: *const RetroGameInfo) -> bool {
     guard(false, || {
-        if info.is_null() || (*info).path.is_null() {
-            return fail(MISSING_CONTENT_PATH);
-        }
         // Frames are emitted as u16 RGB565 samples; the frontend has to know
         // that before it receives the first frame. Declare it before any
         // content is read so an unsupported format fails without doing I/O.
@@ -955,11 +987,6 @@ pub unsafe extern "C" fn retro_load_game(info: *const RetroGameInfo) -> bool {
             }
         };
 
-        // The 7980 and the JZ47x0 boards boot their own firmware and can be
-        // started without content; every A-series machine needs a game card.
-        if !is_7980 && !is_jz47x0 && content_path.is_none() {
-            return fail(MISSING_CONTENT_PATH);
-        }
         let mut content = match content_path.as_deref() {
             Some(path) => match read_content(Some(path)) {
                 Ok(data) => Some(data),
@@ -1164,21 +1191,44 @@ pub unsafe extern "C" fn retro_load_game(info: *const RetroGameInfo) -> bool {
             return true;
         }
 
-        // The A-series loads its ROMs and then the game card.
+        // The A-series loads its ROMs, then either the game card or the
+        // firmware's own dictionary UI when started without content.
         let Some(emu) = machine.emulator_mut() else {
             return fail("BBKEmu: the machine is not an A-series emulator.");
         };
         if let Err(message) = load_firmware(emu, bbk_model) {
             return fail(&format!("BBKEmu: {message}"));
         }
+        apply_joypad_remapping_for_model(emu.model());
+
         let Some(game_data) = content.as_deref() else {
-            return fail(MISSING_CONTENT_PATH);
+            let flash_path = dictionary_flash_path(bbk_model);
+            let image = match flash_path.as_deref().map(std::fs::read) {
+                Some(Ok(image)) => Some(image),
+                Some(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Some(Err(error)) => {
+                    let path = flash_path
+                        .as_deref()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_default();
+                    return fail(&format!("BBKEmu: cannot read flash image {path}: {error}"));
+                }
+                None => None,
+            };
+            emu.boot(image.as_deref());
+            unsafe {
+                BATTERY_SAVE_PATH = None;
+                FLASH_IMAGE_PATH = flash_path;
+            }
+            log_message(
+                RETRO_LOG_INFO,
+                "BBKEmu: firmware booted without a game card (dictionary mode)",
+            );
+            return true;
         };
 
         match emu.load_gam(game_data) {
             Ok(()) => {
-                // Apply model-specific joypad remapping after game is loaded
-                apply_joypad_remapping_for_model(emu.model());
                 log_message(RETRO_LOG_INFO, "BBKEmu: game loaded");
                 // Content may live in a throwaway location (a browser MEMFS
                 // tree or an Android app cache copy of a SAF document), so
@@ -1186,7 +1236,10 @@ pub unsafe extern "C" fn retro_load_game(info: *const RetroGameInfo) -> bool {
                 // directory.
                 if let Some(path) = battery_save_path(content_path.as_deref()) {
                     restore_battery_save(emu, &path);
-                    BATTERY_SAVE_PATH = Some(path);
+                    unsafe {
+                        BATTERY_SAVE_PATH = Some(path);
+                        FLASH_IMAGE_PATH = None;
+                    }
                 }
                 true
             }
@@ -1201,8 +1254,10 @@ pub unsafe extern "C" fn retro_load_game(info: *const RetroGameInfo) -> bool {
 pub extern "C" fn retro_unload_game() {
     guard((), || {
         persist_battery_save();
+        persist_flash_image();
         unsafe {
             BATTERY_SAVE_PATH = None;
+            FLASH_IMAGE_PATH = None;
         }
     });
 }

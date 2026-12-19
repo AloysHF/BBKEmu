@@ -43,17 +43,72 @@
         "en": "OS ROM for the A4988 model; only needed when bbkemu_model is set to 4988.",
         "zh": "A4988 机型的系统 ROM；仅当核心选项 bbkemu_model 设为 4988 时需要。"
       }
+    },
+    {
+      "file": "bbkemu/7980/syscode.bin",
+      "required": false,
+      "hint": {
+        "en": "7980 NOR firmware (syscode.bin, original dump name); needed when the 7980 model is selected.",
+        "zh": "7980 系统固件（syscode.bin，保持原始转储名）；选择 7980 机型时需要。"
+      }
+    },
+    {
+      "file": "bbkemu/7980/nand.bin",
+      "required": false,
+      "optional": true,
+      "hint": {
+        "en": "7980 NAND image (optional); without it the 7980 boots a blank chip and formats it.",
+        "zh": "7980 NAND 镜像（可选）；没有它时 7980 从空白芯片启动并自行格式化。"
+      }
+    },
+    {
+      "file": "bbkemu/9588/nand.bin",
+      "required": false,
+      "hint": {
+        "en": "9588 NAND firmware (nand.bin, original dump name); needed when the 9588 model is selected.",
+        "zh": "9588 NAND 固件（nand.bin，保持原始转储名）；选择 9588 机型时需要。"
+      }
+    },
+    {
+      "file": "bbkemu/9388/nand.bin",
+      "required": false,
+      "hint": {
+        "en": "9388 NAND firmware (nand.bin, original dump name); needed when the 9388 model is selected.",
+        "zh": "9388 NAND 固件（nand.bin，保持原始转储名）；选择 9388 机型时需要。"
+      }
     }
   ],
   "input": {
-    "preset": "dpad-abcd-select"
+    "preset": "dpad-abcd-select",
+    "self_drawn_controls_option": "bbkemu_device_shell",
+    "self_drawn_controls_default": "enabled"
   },
   "video": {
     "orientation": "landscape",
     "pixel_format": "rgb565"
   },
   "notes": {
-    "en": "Runs .gam dictionary games on a 159x96 LCD. Requires 8.BIN and E.BIN firmware for the model selected in Core Options (4980 by default) under BIOS/bbk/<model>/. A is Enter, B is Exit, Y is Help, X is the R key, Select is Insert and Start is Search.",
-    "zh": "运行 .gam 电子词典游戏，屏幕为 159x96。需要所选机型（默认 4980）的 8.BIN 与 E.BIN 固件，放在 BIOS/bbk/<model>/ 下。A 为确认，B 为退出，Y 为帮助，X 为 R 键，Select 为插入，Start 为查找。"
-  }
+    "en": "Runs .gam dictionary games on the A4980/A4988 models (8.BIN and E.BIN under BIOS/bbk/<model>/) and boots any of the five models without a game: 4980/4988 open the built-in dictionary UI, 7980 uses syscode.bin, and 9588/9388 boot their nand.bin. The bbkemu_device_shell option defaults to enabled and shows the full device shell with its own on-screen keys; set it to disabled (or press L3) to show the bare LCD and use the frontend gamepad. A is Enter, B is Exit, Y is Help, X is the R key, Select is Insert and Start is Search.",
+    "zh": "在 A4980/A4988 机型上运行 .gam 电子词典游戏（需要 BIOS/bbk/<model>/ 下的 8.BIN 与 E.BIN），五种机型均支持无游戏启动：4980/4988 进入内置词典界面，7980 使用 syscode.bin，9588/9388 启动各自的 nand.bin。bbkemu_device_shell 选项默认为 enabled，显示完整整机外壳并自带屏幕按键；设为 disabled（或按 L3）可切换为纯 LCD 并使用前端手柄。A 为确认，B 为退出，Y 为帮助，X 为 R 键，Select 为插入，Start 为查找。"
+  },
+  "boot_options": [
+    {
+      "key": "bbkemu_model",
+      "label": {
+        "en": "Machine Model",
+        "zh": "机型"
+      },
+      "values": [
+        "4980",
+        "4988",
+        "7980",
+        "9588",
+        "9388"
+      ],
+      "game_values": [
+        "4980",
+        "4988"
+      ]
+    }
+  ]
 }
