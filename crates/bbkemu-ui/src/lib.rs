@@ -953,7 +953,7 @@ mod tests {
 
     /// Models whose shells are measured from the newer reference art and
     /// registered in `BbkModel` ahead of full machine support.
-    const NEW_MODEL_IDS: [&str; 3] = ["3288", "3289", "3680"];
+    const NEW_MODEL_IDS: [&str; 4] = ["3288", "3289", "3680", "3980"];
 
     fn new_models() -> Vec<&'static BbkModel> {
         NEW_MODEL_IDS
