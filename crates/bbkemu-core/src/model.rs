@@ -32,8 +32,8 @@ pub const MODEL_4980: BbkModel = BbkModel {
     lcd_height: 96,
     bank_sys_d: 0x0EA8,
     entry_point: 0x350,
-    // Sampled from the unpowered glass in res/4980.png: ~#718677.
-    panel_shades: [0x0076_897A, 0x0010_1410, 0, 0],
+    // Sampled from the unpowered glass in res/4980.png: ~#8A988D.
+    panel_shades: [0x008A_988D, 0x0010_1410, 0, 0],
 };
 
 /// BBK A4988 model
@@ -92,6 +92,230 @@ pub const MODEL_9388: BbkModel = BbkModel {
     panel_shades: [0; 4],
 };
 
+/// BBK 3288. A monochrome flip-top dictionary. Its board is not wired up yet,
+/// so only the id, name and panel size are meaningful; the panel size is
+/// inferred from the reference art (159x96 like the A-series).
+pub const MODEL_3288: BbkModel = BbkModel {
+    id: "3288",
+    name: "3288",
+    lcd_width: 159,
+    lcd_height: 96,
+    bank_sys_d: 0,
+    entry_point: 0,
+    // Sampled from the unpowered glass in res/3288.png.
+    panel_shades: [0x006A_7869, 0x0010_1410, 0, 0],
+};
+
+/// BBK 3289. A monochrome flip-top dictionary. Its board is not wired up yet,
+/// so only the id, name and panel size are meaningful; the panel size is
+/// inferred from the reference art (159x96 like the A-series).
+pub const MODEL_3289: BbkModel = BbkModel {
+    id: "3289",
+    name: "3289",
+    lcd_width: 159,
+    lcd_height: 96,
+    bank_sys_d: 0,
+    entry_point: 0,
+    // Sampled from the unpowered glass in res/3289.png.
+    panel_shades: [0x006f_807a, 0x0010_1410, 0, 0],
+};
+
+/// BBK 3680. A monochrome flip-top dictionary. Its board is not wired up yet,
+/// so only the id, name and panel size are meaningful; the panel size is
+/// inferred from the reference art (159x96 like the A-series).
+pub const MODEL_3680: BbkModel = BbkModel {
+    id: "3680",
+    name: "3680",
+    lcd_width: 159,
+    lcd_height: 96,
+    bank_sys_d: 0,
+    entry_point: 0,
+    // Sampled from the unpowered glass in res/3680.png.
+    panel_shades: [0x006d_726f, 0x0010_1410, 0, 0],
+};
+
+/// BBK 3980. A monochrome flip-top dictionary. Its board is not wired up yet,
+/// so only the id, name and panel size are meaningful; the panel size is
+/// inferred from the reference art (159x96 like the A-series).
+pub const MODEL_3980: BbkModel = BbkModel {
+    id: "3980",
+    name: "3980",
+    lcd_width: 159,
+    lcd_height: 96,
+    bank_sys_d: 0,
+    entry_point: 0,
+    // Sampled from the unpowered glass in res/3980.png.
+    panel_shades: [0x006f_796b, 0x0010_1410, 0, 0],
+};
+
+/// BBK 3988. A monochrome flip-top dictionary. Its board is not wired up yet,
+/// so only the id, name and panel size are meaningful; the panel size is
+/// inferred from the reference art (159x96 like the A-series).
+pub const MODEL_3988: BbkModel = BbkModel {
+    id: "3988",
+    name: "3988",
+    lcd_width: 159,
+    lcd_height: 96,
+    bank_sys_d: 0,
+    entry_point: 0,
+    // Sampled from the unpowered glass in res/3988.png.
+    panel_shades: [0x0065_7167, 0x0010_1410, 0, 0],
+};
+
+/// BBK 4668. A monochrome flip-top dictionary. Its board is not wired up yet,
+/// so only the id, name and panel size are meaningful; the panel size is
+/// inferred from the reference art (159x96 like the A-series).
+pub const MODEL_4668: BbkModel = BbkModel {
+    id: "4668",
+    name: "4668",
+    lcd_width: 159,
+    lcd_height: 96,
+    bank_sys_d: 0,
+    entry_point: 0,
+    // Sampled from the unpowered glass in res/4668.png.
+    panel_shades: [0x0060_6963, 0x0010_1410, 0, 0],
+};
+
+/// BBK 4680. A monochrome flip-top dictionary. Its board is not wired up yet,
+/// so only the id, name and panel size are meaningful; the panel size is
+/// inferred from the reference art (159x96 like the A-series).
+pub const MODEL_4680: BbkModel = BbkModel {
+    id: "4680",
+    name: "4680",
+    lcd_width: 159,
+    lcd_height: 96,
+    bank_sys_d: 0,
+    entry_point: 0,
+    // Sampled from the unpowered glass in res/4680.png.
+    panel_shades: [0x006F_7667, 0x0010_1410, 0, 0],
+};
+
+/// BBK 5980. A monochrome flip-top dictionary. Its board is not wired up yet,
+/// so only the id, name and panel size are meaningful; the panel size is
+/// inferred from the reference art (159x96 like the A-series).
+pub const MODEL_5980: BbkModel = BbkModel {
+    id: "5980",
+    name: "5980",
+    lcd_width: 159,
+    lcd_height: 96,
+    bank_sys_d: 0,
+    entry_point: 0,
+    // Sampled from the unpowered glass in res/5980.png.
+    panel_shades: [0x0097_A394, 0x0010_1410, 0, 0],
+};
+
+/// BBK 5988. A monochrome flip-top dictionary. Its board is not wired up yet,
+/// so only the id, name and panel size are meaningful; the panel size is
+/// inferred from the reference art (159x96 like the A-series).
+pub const MODEL_5988: BbkModel = BbkModel {
+    id: "5988",
+    name: "5988",
+    lcd_width: 159,
+    lcd_height: 96,
+    bank_sys_d: 0,
+    entry_point: 0,
+    // Sampled from the unpowered glass in res/5988.png.
+    panel_shades: [0x0090_A09A, 0x0010_1410, 0, 0],
+};
+
+/// BBK 6980. A monochrome flip-top dictionary. Its board is not wired up yet,
+/// so only the id, name and panel size are meaningful; the panel size is
+/// inferred from the reference art (159x96 like the A-series).
+pub const MODEL_6980: BbkModel = BbkModel {
+    id: "6980",
+    name: "6980",
+    lcd_width: 159,
+    lcd_height: 96,
+    bank_sys_d: 0,
+    entry_point: 0,
+    // Sampled from the unpowered glass in res/6980.png.
+    panel_shades: [0x005C_655B, 0x0010_1410, 0, 0],
+};
+
+/// BBK 6988. A monochrome flip-top dictionary. Its board is not wired up yet,
+/// so only the id, name and panel size are meaningful; the panel size is
+/// inferred from the reference art (159x96 like the A-series).
+pub const MODEL_6988: BbkModel = BbkModel {
+    id: "6988",
+    name: "6988",
+    lcd_width: 159,
+    lcd_height: 96,
+    bank_sys_d: 0,
+    entry_point: 0,
+    // Sampled from the unpowered glass in res/6988.png.
+    panel_shades: [0x006D_7864, 0x0010_1410, 0, 0],
+};
+
+/// BBK 9188. A monochrome flip-top dictionary. Its board is not wired up yet,
+/// so only the id, name and panel size are meaningful; the panel size is
+/// inferred from the reference art (159x96 like the A-series).
+pub const MODEL_9188: BbkModel = BbkModel {
+    id: "9188",
+    name: "9188",
+    lcd_width: 159,
+    lcd_height: 96,
+    bank_sys_d: 0,
+    entry_point: 0,
+    // Sampled from the unpowered glass in res/9188.png.
+    panel_shades: [0x0094_A29C, 0x0010_1410, 0, 0],
+};
+
+/// BBK 9288. A monochrome flip-top dictionary. Its board is not wired up yet,
+/// so only the id, name and panel size are meaningful; the panel size is
+/// inferred from the reference art (159x96 like the A-series).
+pub const MODEL_9288: BbkModel = BbkModel {
+    id: "9288",
+    name: "9288",
+    lcd_width: 159,
+    lcd_height: 96,
+    bank_sys_d: 0,
+    entry_point: 0,
+    // Sampled from the unpowered glass in res/9288.png.
+    panel_shades: [0x0088_9E95, 0x0010_1410, 0, 0],
+};
+
+/// BBK 9688. A direct-colour portrait dictionary. Its board is not wired up
+/// yet, so only the id, name and panel size are meaningful; the panel size is
+/// inferred from the reference art (240x320 colour like the 9588).
+pub const MODEL_9688: BbkModel = BbkModel {
+    id: "9688",
+    name: "9688",
+    lcd_width: 240,
+    lcd_height: 320,
+    bank_sys_d: 0,
+    entry_point: 0,
+    // A colour panel has no shade palette; the entries stay empty.
+    panel_shades: [0; 4],
+};
+
+/// BBK 9288T. A monochrome flip-top dictionary. Its board is not wired up yet,
+/// so only the id, name and panel size are meaningful; the panel size is
+/// inferred from the reference art (159x96 like the A-series).
+pub const MODEL_9288T: BbkModel = BbkModel {
+    id: "9288T",
+    name: "9288T",
+    lcd_width: 159,
+    lcd_height: 96,
+    bank_sys_d: 0,
+    entry_point: 0,
+    // Sampled from the unpowered glass in res/9288T.png.
+    panel_shades: [0x0080_9696, 0x0010_1410, 0, 0],
+};
+
+/// BBK 9288S. A direct-colour portrait dictionary. Its board is not wired up
+/// yet, so only the id, name and panel size are meaningful; the panel size is
+/// inferred from the reference art (240x320 colour like the 9588).
+pub const MODEL_9288S: BbkModel = BbkModel {
+    id: "9288S",
+    name: "9288S",
+    lcd_width: 240,
+    lcd_height: 320,
+    bank_sys_d: 0,
+    entry_point: 0,
+    // A colour panel has no shade palette; the entries stay empty.
+    panel_shades: [0; 4],
+};
+
 /// Look up a model by its stable id. Names are matched byte-for-byte; the
 /// same lowercase ids name the model folders below the system directory.
 pub fn from_id(id: &str) -> Option<&'static BbkModel> {
@@ -101,6 +325,22 @@ pub fn from_id(id: &str) -> Option<&'static BbkModel> {
         "7980" => Some(&MODEL_7980),
         "9588" => Some(&MODEL_9588),
         "9388" => Some(&MODEL_9388),
+        "3288" => Some(&MODEL_3288),
+        "3289" => Some(&MODEL_3289),
+        "3680" => Some(&MODEL_3680),
+        "3980" => Some(&MODEL_3980),
+        "3988" => Some(&MODEL_3988),
+        "4668" => Some(&MODEL_4668),
+        "4680" => Some(&MODEL_4680),
+        "5980" => Some(&MODEL_5980),
+        "5988" => Some(&MODEL_5988),
+        "6980" => Some(&MODEL_6980),
+        "6988" => Some(&MODEL_6988),
+        "9188" => Some(&MODEL_9188),
+        "9288" => Some(&MODEL_9288),
+        "9288S" => Some(&MODEL_9288S),
+        "9288T" => Some(&MODEL_9288T),
+        "9688" => Some(&MODEL_9688),
         _ => None,
     }
 }
