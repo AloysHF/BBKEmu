@@ -56,6 +56,8 @@ CJK_CHARS = (
     "电子"
     # 6980 deck emboss and caption strip: 品质明证 时间见证, 变速.
     "品质时间见变"
+    # 6988 media tiles and deck pills: 一键通.
+    "一键"
 )
 BRAND_CHARS = "步步高朗文4980"
 
