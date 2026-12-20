@@ -110,7 +110,7 @@ impl Volume {
         const STRIDE: usize = Volume::STRIDE;
         let first_block = match self.layout.storage {
             Storage::Epson => 40,
-            Storage::Jz4740 => 113,
+            Storage::Jz4740 => FIRST_BLOCK_9688,
             Storage::Flat => unreachable!(),
         };
         while !bytes.is_empty() {
@@ -130,11 +130,7 @@ impl Volume {
                     spare[11..13].copy_from_slice(&tag);
                 }
             } else if data[2049] == 255 {
-                // The 9688 stores the generation and block at spare offsets 58 and 60.
-                data[..2048].fill(0);
-                data[2049..2052].copy_from_slice(&[0, 63, 0]);
-                data[2106..2108].copy_from_slice(&1u16.to_le_bytes());
-                data[2108..2110].copy_from_slice(&((page / 64) as u16).to_le_bytes());
+                init_page_9688(data, page / 64);
             }
             data[off..off + n].copy_from_slice(&bytes[..n]);
             pos += n;
@@ -262,17 +258,116 @@ pub fn build_6988(path: &Path) -> io::Result<Vec<u8>> {
     )
 }
 
+const FIRST_BLOCK_9688: usize = 113;
+const LAYOUT_9688: Layout = Layout {
+    part: 32,
+    sectors: 0xf7ae0,
+    fat: 124,
+    root_sectors: 32,
+    storage: Storage::Jz4740,
+};
+
 pub fn build_9688(path: &Path) -> io::Result<Vec<u8>> {
-    build_fat(
-        path,
-        Layout {
-            part: 32,
-            sectors: 0xf7ae0,
-            fat: 124,
-            root_sectors: 32,
-            storage: Storage::Jz4740,
-        },
-    )
+    build_fat(path, LAYOUT_9688)
+}
+
+fn init_page_9688(page: &mut [u8], block: usize) {
+    // Generation and logical block number live at spare offsets 58 and 60.
+    page[..2048].fill(0);
+    page[2049..2052].copy_from_slice(&[0, 63, 0]);
+    page[2106..2108].copy_from_slice(&1u16.to_le_bytes());
+    page[2108..2110].copy_from_slice(&(block as u16).to_le_bytes());
+}
+
+// The firmware indexes entire erase blocks. A hole in the page tags can
+// make later files in the same block read as zeros, including SysTp.cfg.
+pub(crate) fn prepare_9688(image: &mut [u8]) {
+    let (blocks, _) = image.as_chunks_mut::<{ 64 * Volume::STRIDE }>();
+    for (number, block) in blocks.iter_mut().skip(FIRST_BLOCK_9688).enumerate() {
+        let (pages, _) = block.as_chunks_mut::<{ Volume::STRIDE }>();
+        if !pages.iter().any(|page| page[2049] == 0) {
+            continue;
+        }
+        for page in pages {
+            if page[2049] == 255 && page.iter().all(|&b| b == 255) {
+                init_page_9688(page, number);
+            }
+        }
+    }
+    calibrate_9688(image);
+}
+
+// Invert the panel ADC at the firmware's calibration crosses. SysTp.cfg
+// stores two affine rows and a common divisor as seven little-endian i64s.
+fn calibration_9688() -> [u8; 71] {
+    use crate::bbk9588::soc::sadc::sample_9688;
+
+    let (left, top) = sample_9688(10, 10);
+    let (right, bottom) = sample_9688(230, 310);
+    let dx = i64::from(right) - i64::from(left);
+    let dy = i64::from(bottom) - i64::from(top);
+    let divisor = dx * dy;
+    let a = 220 * dy;
+    let c = 10 * divisor - a * i64::from(left);
+    let e = 300 * dx;
+    let f = 10 * divisor - e * i64::from(top);
+    let mut record = [0; 71];
+    record[..10].copy_from_slice(b"eebbk 4740");
+    for (slot, value) in record[10..66]
+        .as_chunks_mut::<8>()
+        .0
+        .iter_mut()
+        .zip([a, 0, c, 0, e, f, divisor])
+    {
+        slot.copy_from_slice(&value.to_le_bytes());
+    }
+    let checksum: u32 = record[10..66].iter().map(|&b| u32::from(b)).sum();
+    record[66..70].copy_from_slice(format!("{checksum:04}").as_bytes());
+    record
+}
+
+// The V2.32 recovery tree ships a 9388 calibration. Locate its FAT entry
+// in the in-memory volume so previously exported NAND files work too.
+fn calibrate_9688(image: &mut [u8]) {
+    let data = LAYOUT_9688.data() * 512;
+    let raw_offset =
+        |pos: usize| (FIRST_BLOCK_9688 * 64 + pos / 2048) * Volume::STRIDE + pos % 2048;
+    for pos in (data..(LAYOUT_9688.part + LAYOUT_9688.sectors) * 512).step_by(CLUSTER) {
+        let start = raw_offset(pos);
+        let Some(dot) = image.get(start..start + 12) else {
+            break;
+        };
+        if &dot[..11] != b".          " || dot[11] != 0x10 {
+            continue;
+        }
+        for off in (pos + 64..pos + CLUSTER).step_by(32) {
+            let p = raw_offset(off);
+            let Some(entry) = image.get(p..p + 32) else {
+                return;
+            };
+            if entry[0] == 0 {
+                break;
+            }
+            if &entry[..11] != b"SYSTP   CFG"
+                || entry[11] != 0x20
+                || entry[28..] != 71u32.to_le_bytes()
+            {
+                continue;
+            }
+            let cluster = u16::from_le_bytes([entry[26], entry[27]]) as usize;
+            if cluster < 2 {
+                continue;
+            }
+            let p = raw_offset(data + (cluster - 2) * CLUSTER);
+            if let Some(record) = image
+                .get_mut(p..p + 71)
+                .filter(|record| record.starts_with(b"eebbk 9388"))
+            {
+                record.copy_from_slice(&calibration_9688());
+                return;
+            }
+        }
+    }
 }
 
 fn build_fat(path: &Path, layout: Layout) -> io::Result<Vec<u8>> {
@@ -348,6 +443,53 @@ fn build_fat(path: &Path, layout: Layout) -> io::Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn model_9688_fills_sparse_blocks_and_replaces_only_legacy_calibration() {
+        let block = 64 * Volume::STRIDE;
+        let mut v = Volume {
+            layout: LAYOUT_9688,
+            image: vec![255; (FIRST_BLOCK_9688 + 3) * block],
+            fat: Vec::new(),
+            next: 2,
+        };
+        let dir = LAYOUT_9688.data() * 512;
+        v.write(dir, &entry(b".          ", 2, 0, true));
+        v.write(dir + 32, &entry(b"..         ", 0, 0, true));
+        v.write(dir + 64, &entry(b"SYSTP   CFG", 8, 71, false));
+        v.write(dir + 6 * CLUSTER, b"eebbk 9388");
+        let start = (FIRST_BLOCK_9688 + 1) * block;
+        let file = start + 62 * Volume::STRIDE + 512;
+        prepare_9688(&mut v.image);
+        for page in v.image[start..start + block]
+            .as_chunks::<{ Volume::STRIDE }>()
+            .0
+        {
+            assert_eq!(&page[2106..2110], &[1, 0, 1, 0]);
+        }
+        assert!(v.image[start + block..].iter().all(|&b| b == 255));
+        assert_eq!(&v.image[file..file + 71], &calibration_9688());
+        v.image[file + 10] = 42;
+        prepare_9688(&mut v.image);
+        assert_eq!(v.image[file + 10], 42);
+    }
+
+    #[test]
+    fn model_9688_calibration_maps_adc_samples_back_to_lcd_pixels() {
+        let data = calibration_9688();
+        assert_eq!(&data[..10], b"eebbk 4740");
+        assert_eq!(&data[66..], b"5703\0");
+        let [a, b, c, d, e, f, divisor] = std::array::from_fn(|i| {
+            let start = 10 + 8 * i;
+            i64::from_le_bytes(data[start..start + 8].try_into().unwrap())
+        });
+        for (x, y) in [(10, 10), (230, 10), (230, 310), (10, 310), (120, 160)] {
+            let (u, v) = crate::bbk9588::soc::sadc::sample_9688(x, y);
+            let (u, v) = (i64::from(u), i64::from(v));
+            assert_eq!((a * u + b * v + c) / divisor, x as i64);
+            assert_eq!((d * u + e * v + f) / divisor, y as i64);
+        }
+    }
 
     #[test]
     fn epson_writes_data_and_redundant_tags_across_a_block_boundary() {

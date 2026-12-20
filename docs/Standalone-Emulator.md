@@ -111,7 +111,7 @@ Use Enter to open the calendar and Backspace to return to the desktop.
 
 Use `--model 9188` to test [9188 OS startup](9x88.md#9188).
 
-Run `bbk-emu --model 9688 --system-dir system` and follow the [touch calibration steps](9x88.md#9688).
+Run `bbk-emu --model 9688 --system-dir system` with the [V2.32 recovery package](9x88.md#9688). The desktop opens without manual calibration.
 
 ### The 9288 family
 

@@ -128,6 +128,13 @@ pub mod sadc {
     /// Pen-down raw coordinates, matching the panel's calibrated centre.
     pub const TOUCH_X: u32 = 0x0e74;
     pub const TOUCH_Y: u32 = 0x0dde;
+
+    pub(crate) fn sample_9688(x: usize, y: usize) -> (u32, u32) {
+        (
+            3884 - x.min(239) as u32 * 154 / 10,
+            132 + y.min(319) as u32 * 118 / 10,
+        )
+    }
 }
 
 /// Physical front-panel keys shared by the two shells.
@@ -1371,8 +1378,7 @@ impl Soc {
     pub fn touch_9688(&mut self, point: Option<(usize, usize)>) {
         let down = point.is_some();
         if let Some((x, y)) = point {
-            let x = 3884 - x.min(239) as u32 * 154 / 10;
-            let y = 132 + y.min(319) as u32 * 118 / 10;
+            let (x, y) = sadc::sample_9688(x, y);
             self.sadc_touch = [x | (y << 16), 1024 | (2048 << 16)];
         }
         if self.touch_down != down {

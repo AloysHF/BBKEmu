@@ -427,7 +427,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires BBKEMU_SYSTEM_DIR and the 9688 JZ4740 recovery package"]
-    fn boot_9688_calibrate_and_open_desktop() {
+    fn boot_9688_reaches_desktop_without_input_and_opens_dictionary() {
         let root = std::path::PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());
         let mut machine = Machine::boot_9688(&root, None).unwrap();
         assert_eq!(machine.model().id, "9688");
@@ -437,18 +437,6 @@ mod tests {
             assert!(!b.cpu.halted);
             assert!(b.cpu.faults.is_empty());
         };
-        for (t, x, y) in [
-            (309, 10, 10),
-            (394, 230, 10),
-            (479, 230, 310),
-            (564, 10, 310),
-            (679, 10, 310),
-        ] {
-            run_to(&mut machine, t);
-            machine.set_touch(Some((x, y)));
-            run_to(&mut machine, t + 28);
-            machine.set_touch(None);
-        }
         run_to(&mut machine, 950);
         let label = |m: &mut Machine| {
             m.frame().pixels[240 * 2 * 140..240 * 2 * 174]

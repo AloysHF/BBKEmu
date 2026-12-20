@@ -116,17 +116,22 @@ pub(crate) fn recovery_volume(dir: &Path, model: &BbkModel) -> Result<Vec<u8>, S
         ),
         _ => return Err("Expected a 9188 or 9688 recovery model".into()),
     };
-    if let Some(tree) = exact_child(dir, folder) {
+    let mut volume = if let Some(tree) = exact_child(dir, folder) {
         let build = if model.id == "9188" {
             crate::recovery::build
         } else {
             crate::recovery::build_9688
         };
-        return build(&tree).map_err(|e| format!("{}: {e}", tree.display()));
+        build(&tree).map_err(|e| format!("{}: {e}", tree.display()))?
+    } else {
+        let path = exact_child(dir, image)
+            .ok_or_else(|| format!("Missing {}/{folder} or {image}", model.id))?;
+        read_volume(&path, min, max)?
+    };
+    if model.id == "9688" {
+        crate::recovery::prepare_9688(&mut volume);
     }
-    let path = exact_child(dir, image)
-        .ok_or_else(|| format!("Missing {}/{folder} or {image}", model.id))?;
-    read_volume(&path, min, max)
+    Ok(volume)
 }
 
 fn read_volume(path: &Path, min: usize, max: usize) -> Result<Vec<u8>, String> {
