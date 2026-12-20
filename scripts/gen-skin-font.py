@@ -54,6 +54,8 @@ CJK_CHARS = (
     "新按游戏黄冈宝典过级王夜光古盘点代镜视"
     # 5988 print strip: 电子词典.
     "电子"
+    # 6980 deck emboss and caption strip: 品质明证 时间见证, 变速.
+    "品质时间见变"
 )
 BRAND_CHARS = "步步高朗文4980"
 
