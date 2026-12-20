@@ -214,7 +214,7 @@ pub struct Machine {
     bus: Bus,
 }
 impl Machine {
-    pub fn new(mut image: Vec<u8>, recovery: &std::path::Path) -> Result<Self, String> {
+    pub fn new(mut image: Vec<u8>, recovery: Vec<u8>) -> Result<Self, String> {
         if !(0x190..=0x400000).contains(&image.len())
             || image[4..8] != 0x10000062u32.to_be_bytes()
             || !image.len().is_multiple_of(4)
@@ -238,15 +238,7 @@ impl Machine {
                 data: vec![0; 65536],
             }),
         );
-        bus.map_device(
-            0x10000001,
-            1,
-            Box::new(Nand::with_volume(
-                pins,
-                crate::recovery::build(recovery)
-                    .map_err(|e| format!("{}: {e}", recovery.display()))?,
-            )),
-        );
+        bus.map_device(0x10000001, 1, Box::new(Nand::with_volume(pins, recovery)));
         let mut cpu = Cpu::new(0x80010004);
         cpu.cp0.legacy = true;
         Ok(Self {

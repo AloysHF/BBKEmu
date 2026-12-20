@@ -11,9 +11,9 @@
 //!     ├── 4988/
 //!     │   ├── 8.BIN
 //!     │   └── E.BIN
-//!     └── 7980/
-//!         ├── syscode.bin
-//!         └── nand.bin     (optional)
+//!     ├── 7980/
+//!     │   ├── syscode.bin
+//!     │   └── nand.bin     (optional)
 //!     ├── 6988/系统/数据/kernel.bin
 //!     ├── 6988/系统/程序/
 //!     ├── 9188/9188_OS2.abs
@@ -28,6 +28,9 @@
 //!     └── 9388/
 //!         └── nand.bin     (the whole system)
 //! ```
+//!
+//! RetroDroid can also supply the flat files produced by `export_retrodroid`
+//! in the same model folders. Original recovery trees take precedence.
 //!
 //! Every component is matched byte-for-byte. `std::fs::read` cannot be used
 //! for discovery because Windows resolves paths case-insensitively, so the
@@ -90,13 +93,97 @@ pub fn read_image(root: &Path, model: &BbkModel, name: &str) -> Result<Vec<u8>, 
     std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+// RetroDroid synchronizes individual files directly under the model folder.
+// Use the same volumes as directory boot, without a second filesystem format.
+const IMAGE_6988: &str = "6988.nand";
+const IMAGE_9188: &str = "9188.img";
+const IMAGE_9688: &str = "9688.nand";
+
+pub(crate) fn kernel_9688(dir: &Path) -> Result<Vec<u8>, String> {
+    let base = exact_child(dir, "底层升级4740").unwrap_or_else(|| dir.to_owned());
+    let path = exact_child(&base, "C100.bin").ok_or("Missing 9688 JZ4740 C100.bin")?;
+    std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+pub(crate) fn recovery_volume(dir: &Path, model: &BbkModel) -> Result<Vec<u8>, String> {
+    let (folder, image, min, max) = match model.id {
+        "9188" => ("系统恢复目录", IMAGE_9188, 32 * 512, 0x3cfff * 512),
+        "9688" => (
+            "系统数据",
+            IMAGE_9688,
+            crate::recovery::SIZE_9688,
+            crate::recovery::SIZE_9688,
+        ),
+        _ => return Err("Expected a 9188 or 9688 recovery model".into()),
+    };
+    if let Some(tree) = exact_child(dir, folder) {
+        let build = if model.id == "9188" {
+            crate::recovery::build
+        } else {
+            crate::recovery::build_9688
+        };
+        return build(&tree).map_err(|e| format!("{}: {e}", tree.display()));
+    }
+    let path = exact_child(dir, image)
+        .ok_or_else(|| format!("Missing {}/{folder} or {image}", model.id))?;
+    read_volume(&path, min, max)
+}
+
+fn read_volume(path: &Path, min: usize, max: usize) -> Result<Vec<u8>, String> {
+    let len = path.metadata().map_err(|e| e.to_string())?.len();
+    if !(min as u64..=max as u64).contains(&len) || !len.is_multiple_of(512) {
+        return Err(format!(
+            "Invalid volume length {len} for {}",
+            path.display()
+        ));
+    }
+    std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Export files for a frontend that cannot import a recovery directory.
+pub fn export_retrodroid(root: &Path, model: &BbkModel, output: &Path) -> Result<(), String> {
+    use std::io::Write;
+    let dir = firmware_dir(root, model).ok_or_else(|| format!("Missing bbkemu/{}", model.id))?;
+    let files = match model.id {
+        "6988" => vec![(IMAGE_6988, load_s1c33(root, model)?)],
+        "9188" => {
+            let os = "9188_OS2.abs";
+            let mut image = recovery_volume(&dir, model)?;
+            image.resize(image.len().next_multiple_of(512), 0);
+            vec![(os, read_image(root, model, os)?), (IMAGE_9188, image)]
+        }
+        "9688" => vec![
+            ("C100.bin", kernel_9688(&dir)?),
+            (IMAGE_9688, recovery_volume(&dir, model)?),
+        ],
+        _ => return Err("Only 6988, 9188 and 9688 require conversion".into()),
+    };
+    std::fs::create_dir_all(output).map_err(|e| format!("{}: {e}", output.display()))?;
+    let target = output.join(model.id);
+    std::fs::create_dir(&target).map_err(|e| format!("{}: {e}", target.display()))?;
+    for (name, data) in files {
+        let path = target.join(name);
+        std::fs::File::create_new(&path)
+            .and_then(|mut file| file.write_all(&data))
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    Ok(())
+}
+
 /// The 6988 ships as a system tree. Other Epson boards use raw NAND.
 pub fn load_s1c33(root: &Path, model: &BbkModel) -> Result<Vec<u8>, String> {
     if model.id != "6988" {
         return read_image(root, model, "nand.bin");
     }
     let dir = firmware_dir(root, model).ok_or("Missing bbkemu/6988 firmware directory")?;
-    let system = exact_child(&dir, "系统").ok_or("Missing bbkemu/6988/系统")?;
+    let Some(system) = exact_child(&dir, "系统") else {
+        let path = exact_child(&dir, IMAGE_6988).ok_or("Missing bbkemu/6988/系统 or 6988.nand")?;
+        return read_volume(
+            &path,
+            crate::recovery::SIZE_6988,
+            crate::recovery::SIZE_6988,
+        );
+    };
     exact_child(&system, "数据")
         .and_then(|data| exact_child(&data, "kernel.bin"))
         .filter(|p| p.is_file())
@@ -253,6 +340,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn retrodroid_export_round_trips_without_the_source_tree() {
+        let root = temp_dir("export");
+        let model = &crate::model::MODEL_9188;
+        let source = root.join("bbkemu/9188");
+        std::fs::create_dir_all(source.join("系统恢复目录")).unwrap();
+        std::fs::write(source.join("9188_OS2.abs"), b"os").unwrap();
+        std::fs::write(source.join("系统恢复目录/example"), b"fixture").unwrap();
+        let android = root.join("private");
+        let target = android.join(CORE_DIR);
+        export_retrodroid(&root, model, &target).unwrap();
+        let dir = firmware_dir(&android, model).unwrap();
+        let bytes = recovery_volume(&dir, model).unwrap();
+        assert!(bytes.windows(7).any(|b| b == b"fixture"));
+        assert_eq!(read_image(&android, model, "9188_OS2.abs").unwrap(), b"os");
+        assert!(export_retrodroid(&root, model, &target).is_err());
+        std::fs::write(dir.join(IMAGE_9188), b"partial").unwrap();
+        assert!(recovery_volume(&dir, model).is_err());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

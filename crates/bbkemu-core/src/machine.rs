@@ -98,12 +98,12 @@ impl Machine {
     pub fn boot_9688(root: &std::path::Path, kernel: Option<Vec<u8>>) -> Result<Self, String> {
         let dir = crate::firmware::firmware_dir(root, &crate::model::MODEL_9688)
             .ok_or("Missing 9688 firmware directory")?;
-        let path = dir.join("底层升级4740").join("C100.bin");
         let kernel = match kernel {
             Some(bytes) => bytes,
-            None => std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?,
+            None => crate::firmware::kernel_9688(&dir)?,
         };
-        let board = Bbk9588::new_9688(&kernel, &dir.join("系统数据"))?;
+        let image = crate::firmware::recovery_volume(&dir, &crate::model::MODEL_9688)?;
+        let board = Bbk9588::new_9688(&kernel, image)?;
         Ok(Self {
             board: Board::Jz9588(Box::new(board)),
             pressed_7980: None,
@@ -117,11 +117,11 @@ impl Machine {
             Some(bytes) => bytes,
             None => crate::firmware::read_image(root, model, "9188_OS2.abs")?,
         };
-        let recovery = crate::firmware::firmware_dir(root, model)
-            .ok_or("Missing 9188 firmware directory")?
-            .join("系统恢复目录");
+        let dir =
+            crate::firmware::firmware_dir(root, model).ok_or("Missing 9188 firmware directory")?;
+        let recovery = crate::firmware::recovery_volume(&dir, model)?;
         Ok(Self {
-            board: Board::B9188(Box::new(crate::bbk9188::Machine::new(image, &recovery)?)),
+            board: Board::B9188(Box::new(crate::bbk9188::Machine::new(image, recovery)?)),
             pressed_7980: None,
             pressed_9588: None,
         })

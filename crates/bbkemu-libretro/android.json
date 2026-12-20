@@ -76,6 +76,70 @@
         "en": "9388 NAND firmware (nand.bin, original dump name); needed when the 9388 model is selected.",
         "zh": "9388 NAND 固件（nand.bin，保持原始转储名）；选择 9388 机型时需要。"
       }
+    },
+    {
+      "file": "bbkemu/6988/6988.nand",
+      "required": false,
+      "hint": {
+        "en": "Export the complete 6988 CD system using bbk-emu --model 6988 --export-retrodroid DIR.",
+        "zh": "用 bbk-emu --model 6988 --export-retrodroid DIR 导出完整的 6988 光盘系统。"
+      }
+    },
+    {
+      "file": "bbkemu/9188/9188_OS2.abs",
+      "required": false,
+      "hint": {
+        "en": "Use the original 9188 OS2 executable with 9188.img.",
+        "zh": "9188 原版 OS2 系统程序，需配合 9188.img 使用。"
+      }
+    },
+    {
+      "file": "bbkemu/9188/9188.img",
+      "required": false,
+      "hint": {
+        "en": "Export the recovery data using bbk-emu --model 9188 --export-retrodroid DIR.",
+        "zh": "用 bbk-emu --model 9188 --export-retrodroid DIR 导出系统恢复目录。"
+      }
+    },
+    {
+      "file": "bbkemu/9288/nand.bin",
+      "required": false,
+      "hint": {
+        "en": "Copy the 9288 raw NAND dump with spare bytes to BIOS/bbk/9288/nand.bin.",
+        "zh": "将 9288 含备用区的原始 NAND 镜像放入 BIOS/bbk/9288/nand.bin。"
+      }
+    },
+    {
+      "file": "bbkemu/9288S/nand.bin",
+      "required": false,
+      "hint": {
+        "en": "Copy the 9288S raw NAND dump with spare bytes to BIOS/bbk/9288S/nand.bin.",
+        "zh": "将 9288S 含备用区的原始 NAND 镜像放入 BIOS/bbk/9288S/nand.bin。"
+      }
+    },
+    {
+      "file": "bbkemu/9288T/nand.bin",
+      "required": false,
+      "hint": {
+        "en": "Copy the 9288T raw NAND dump with spare bytes to BIOS/bbk/9288T/nand.bin.",
+        "zh": "将 9288T 含备用区的原始 NAND 镜像放入 BIOS/bbk/9288T/nand.bin。"
+      }
+    },
+    {
+      "file": "bbkemu/9688/C100.bin",
+      "required": false,
+      "hint": {
+        "en": "Use the 9688 JZ4740 C100.bin with 9688.nand.",
+        "zh": "使用 9688 底层升级4740 目录中的 C100.bin，需配合 9688.nand 使用。"
+      }
+    },
+    {
+      "file": "bbkemu/9688/9688.nand",
+      "required": false,
+      "hint": {
+        "en": "Export the system data using bbk-emu --model 9688 --export-retrodroid DIR.",
+        "zh": "用 bbk-emu --model 9688 --export-retrodroid DIR 导出系统数据。"
+      }
     }
   ],
   "input": {
@@ -88,8 +152,8 @@
     "pixel_format": "rgb565"
   },
   "notes": {
-    "en": "Runs .gam dictionary games on the A4980/A4988 models (8.BIN and E.BIN under BIOS/bbk/<model>/) and boots any of the five models without a game: 4980/4988 open the built-in dictionary UI, 7980 uses syscode.bin, and 9588/9388 boot their nand.bin. The bbkemu_device_shell option defaults to enabled and shows the full device shell with its own on-screen keys; set it to disabled (or press L3) to show the bare LCD and use the frontend gamepad. A is Enter, B is Exit, Y is Help, X is the R key, Select is Insert and Start is Search.",
-    "zh": "在 A4980/A4988 机型上运行 .gam 电子词典游戏（需要 BIOS/bbk/<model>/ 下的 8.BIN 与 E.BIN），五种机型均支持无游戏启动：4980/4988 进入内置词典界面，7980 使用 syscode.bin，9588/9388 启动各自的 nand.bin。bbkemu_device_shell 选项默认为 enabled，显示完整整机外壳并自带屏幕按键；设为 disabled（或按 L3）可切换为纯 LCD 并使用前端手柄。A 为确认，B 为退出，Y 为帮助，X 为 R 键，Select 为插入，Start 为查找。"
+    "en": "All models can start without content. Only 4980 and 4988 run .gam files. Put firmware in BIOS/bbk/<model>/ with the exact filenames. For 6988, 9188 and 9688, use the standalone --export-retrodroid option first. Copy each nand.bin directly to its model folder. The bbkemu_device_shell option defaults to enabled and shows the full device shell with its own on-screen keys; set it to disabled (or press L3) to show the bare LCD and use the frontend gamepad. A is Enter, B is Exit, Y is Help, X is the R key, Select is Insert and Start is Search.",
+    "zh": "所有机型均可无游戏启动，只有 4980 和 4988 支持 .gam 游戏。固件放入 BIOS/bbk/<机型>/，文件名区分大小写。6988、9188、9688 请先用独立版的 --export-retrodroid 导出固件。各机型的 nand.bin 请直接复制到对应机型目录。bbkemu_device_shell 选项默认为 enabled，显示完整整机外壳并自带屏幕按键；设为 disabled（或按 L3）可切换为纯 LCD 并使用前端手柄。A 为确认，B 为退出，Y 为帮助，X 为 R 键，Select 为插入，Start 为查找。"
   },
   "boot_options": [
     {
@@ -101,9 +165,15 @@
       "values": [
         "4980",
         "4988",
+        "6988",
         "7980",
         "9588",
-        "9388"
+        "9388",
+        "9188",
+        "9288",
+        "9288S",
+        "9288T",
+        "9688"
       ],
       "game_values": [
         "4980",

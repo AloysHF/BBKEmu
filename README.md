@@ -83,6 +83,8 @@ system/
 
 The model is selected with `--model` (standalone), the `bbkemu_model` core
 option (RetroArch, RetroDroid) or the firmware archive layout (EmulatorJS).
+For RetroDroid, use `--export-retrodroid DIR` to prepare the 6988, 9188
+or 9688 recovery files. See [Android firmware setup](docs/Android-Libretro-Core.md#firmware-setup).
 
 The A-series runs `.gam` game cards. The 6988, 7980, 9188, 9288, 9288S, 9288T, 9688, 9588 and 9388 have no card slot:
 they boot their own firmware and load their applications from NAND, so they are

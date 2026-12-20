@@ -29,6 +29,8 @@ impl Layout {
         self.root() + self.root_sectors
     }
 }
+pub const SIZE_6988: usize = 2048 * 64 * Volume::STRIDE;
+pub const SIZE_9688: usize = 4096 * 64 * Volume::STRIDE;
 const CLUSTER: usize = 16384;
 struct Volume {
     layout: Layout,
@@ -285,8 +287,8 @@ fn build_fat(path: &Path, layout: Layout) -> io::Result<Vec<u8>> {
         layout,
         image: match storage {
             Storage::Flat => Vec::new(),
-            Storage::Jz4740 => vec![255; 4096 * 64 * Volume::STRIDE],
-            Storage::Epson => vec![255; 2048 * 64 * Volume::STRIDE],
+            Storage::Jz4740 => vec![255; SIZE_9688],
+            Storage::Epson => vec![255; SIZE_6988],
         },
         fat: vec![0; 512 * fat_len],
         next: 2,

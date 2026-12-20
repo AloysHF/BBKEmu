@@ -40,6 +40,10 @@ struct Cli {
     #[arg(long, value_name = "DIR", default_value = "system")]
     system_dir: PathBuf,
 
+    /// Export a recovery model to DIR/<model> for RetroDroid and exit
+    #[arg(long, value_name = "DIR", conflicts_with = "game")]
+    export_retrodroid: Option<PathBuf>,
+
     /// Display scale factor
     #[arg(short, long, default_value = "4", value_parser = clap::value_parser!(u32).range(1..=16))]
     scale: u32,
@@ -149,6 +153,11 @@ fn main() -> Result<()> {
             cli.model
         )
     })?;
+    if let Some(out) = &cli.export_retrodroid {
+        firmware::export_retrodroid(&cli.system_dir, bbk_model, out).map_err(anyhow::Error::msg)?;
+        log::info!("Exported firmware to {}", out.join(bbk_model.id).display());
+        return Ok(());
+    }
     let is_7980 = bbk_model.id == model::MODEL_7980.id;
     let is_jz47x0 = bbk_model.id == model::MODEL_9588.id || bbk_model.id == model::MODEL_9388.id;
 

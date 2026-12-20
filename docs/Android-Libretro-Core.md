@@ -44,7 +44,8 @@ rustup target add aarch64-linux-android armv7-linux-androideabi i686-linux-andro
 export ANDROID_NDK_HOME=/path/to/android-ndk
 
 # Build all four ABIs (artifacts land in target/<triple>/release/)
-cargo ndk -t arm64-v8a -t armeabi-v7a -t x86 -t x86_64 -p 21 \
+export RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384"
+cargo ndk -t arm64-v8a -t armeabi-v7a -t x86 -t x86_64 --platform 21 \
   build -p bbkemu-libretro --release
 ```
 
@@ -60,25 +61,53 @@ the all-in-one Android app for this emulator family. RetroDroid loads the
 `android.json` for the system profile: display names, content extensions,
 virtual-controller preset, firmware requirements and orientation.
 
-Rules the core follows for any Android host:
+### Firmware setup
 
-- Firmware is read from `RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY` as
-  `bbkemu/<model>/` with the exact case-sensitive names: `8.BIN` and `E.BIN`
-  for `4980` or `4988`, `syscode.bin` plus an optional `nand.bin` for `7980`,
-  and `nand.bin` for `9588` or `9388`. RetroDroid fills that folder from its
-  user-visible `BIOS/bbk/<model>/` tree; no other location is searched. Every
-  model boots without content (`retro_load_game(NULL)`): 4980 and 4988 open
-  the built-in dictionary UI (their flash image is kept in the save directory
-  as `bbkemu_<model>.flash`), 7980 boots `syscode.bin`, and 9588/9388 boot
-  their `nand.bin`. Supplying a `.gam` file on the A-series loads the game
-  instead.
+Start without a game to boot any listed model. Only the 4980 and 4988
+also accept `.gam` cards. Use the exact filenames and model case below.
+RetroDroid copies the listed files from `BIOS/bbk/<model>/` to
+`bbkemu/<model>/` in the core's private system directory.
+
+| Model | Files in the model folder |
+| --- | --- |
+| 4980, 4988 | `8.BIN`, `E.BIN` |
+| 6988 | `6988.nand` |
+| 7980 | `syscode.bin`, optional `nand.bin` |
+| 9188 | `9188_OS2.abs`, `9188.img` |
+| 9288, 9288S, 9288T, 9388, 9588 | The model's own `nand.bin` |
+| 9688 | JZ4740 `C100.bin`, `9688.nand` |
+
+For the 6988, 9188 and 9688, first install the original
+[recovery files](9x88.md) under your desktop system directory.
+RetroDroid synchronizes individual files. Use the standalone emulator
+to convert each recovery tree into the same disk image the core uses
+in memory. Run the command for each model you own.
+
+```sh
+bbk-emu --model 6988 --system-dir system --export-retrodroid output
+bbk-emu --model 9188 --system-dir system --export-retrodroid output
+bbk-emu --model 9688 --system-dir system --export-retrodroid output
+```
+
+Copy the generated model folders from `output/` to `BIOS/bbk/` on the
+device. Export creates a new folder per model and refuses to overwrite
+an existing one. It leaves the original files untouched and excludes
+save overlays. For models using `nand.bin`, copy the dump directly to
+its model folder. The single-file picker can assign the same basename
+to multiple models.
+
+### Core behavior
+
+- The core reads firmware from the system directory supplied by the host.
+  Original recovery directories take precedence over converted images.
+  RetroArch on Android can use the [desktop layout](RetroArch-Core.md).
 - Saves and in-game files go to the directory answered by
   `RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY`; the content path itself may be a
   disposable copy in the app cache.
 - Load failures are reported with `RETRO_ENVIRONMENT_SET_MESSAGE` and the log,
   never as a silent `false`.
 - Panics are caught at the C ABI boundary, so a bad frame cannot kill the host.
-- Save states carry a `BBKS` magic header plus a format version; states from
+- A-series save states carry a `BBKS` magic header plus a format version; states from
   another version are rejected instead of being misread.
 - Cores are linked with 16 KB page alignment for Android 15 devices.
 
@@ -99,11 +128,7 @@ BBKEmu on Android supports the same core options as the desktop libretro core. S
 - Ensure ROM files (`8.BIN`, `E.BIN`) are placed in the model directory the
   frontend uses (`system/bbkemu/4980/` for the default A4980 model,
   `system/bbkemu/4988/` for A4988)
-- Any model can start without content: select the model and start the core
-  with no game. The A-series opens the firmware's dictionary UI (the flash
-  image is saved under the frontend's save directory), the 7980 boots from
-  `system/bbkemu/7980/syscode.bin` (optionally with `nand.bin`), and the
-  9588/9388 boot from `system/bbkemu/9588/nand.bin` or
-  `system/bbkemu/9388/nand.bin`
+- For a firmware-only launch, confirm the selected model has all files
+  listed under [firmware setup](#firmware-setup).
 - Check that the game file is a valid `.gam` format
 - Enable debug logging via core options to see detailed error messages

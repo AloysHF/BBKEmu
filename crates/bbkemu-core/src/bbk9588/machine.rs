@@ -78,15 +78,13 @@ impl Machine {
     }
 
     /// The recovery package supplies a linked kernel without the NAND boot stages.
-    pub fn new_9688(kernel: &[u8], tree: &std::path::Path) -> Result<Self, String> {
+    pub(crate) fn new_9688(kernel: &[u8], image: Vec<u8>) -> Result<Self, String> {
         if !(0x4000..=0x800000).contains(&kernel.len())
             || kernel[..8] != [0, 128, 31, 60, 0, 64, 255, 39]
             || kernel[16..20] != [128, 0, 9, 60]
         {
             return Err("Expected the JZ4740 version of C100.bin for 9688".into());
         }
-        let image =
-            crate::recovery::build_9688(tree).map_err(|e| format!("{}: {e}", tree.display()))?;
         let mut bus = Bus::new();
         bus.load_phys(0x4000, kernel);
         Ok(Self::with_bus(

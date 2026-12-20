@@ -241,6 +241,8 @@ struct RetroVariable {
 // is never mutated; the table is shared read-only with the frontend.
 unsafe impl Sync for RetroVariable {}
 
+const MODEL_OPTION: &CStr = c"BBK Model; 4980|4988|6988|7980|9588|9388|9188|9288|9288S|9288T|9688";
+
 /// Core options in the libretro `Label; choice1|choice2` format.
 ///
 /// The strings must outlive the core: RetroArch keeps the `retro_variable`
@@ -250,7 +252,7 @@ unsafe impl Sync for RetroVariable {}
 static CORE_OPTION_VARIABLES: &[RetroVariable] = &[
     RetroVariable {
         key: c"bbkemu_model".as_ptr(),
-        value: c"BBK Model; 4980|4988|6988|7980|9588|9388|9188|9288|9288S|9288T|9688".as_ptr(),
+        value: MODEL_OPTION.as_ptr(),
     },
     #[cfg(not(target_os = "emscripten"))]
     RetroVariable {
@@ -1851,6 +1853,35 @@ mod save_state_tests {
 #[cfg(test)]
 mod model_scan_tests {
     use super::*;
+
+    #[test]
+    fn android_profile_matches_model_choices_and_firmware_folders() {
+        let profile: serde_json::Value =
+            serde_json::from_str(include_str!("../android.json")).unwrap();
+        let option = &profile["boot_options"][0];
+        assert_eq!(option["key"], "bbkemu_model");
+        assert_eq!(option["game_values"], serde_json::json!(["4980", "4988"]));
+        let values = MODEL_OPTION.to_str().unwrap();
+        let choices: Vec<_> = values
+            .strip_prefix("BBK Model; ")
+            .unwrap()
+            .split('|')
+            .collect();
+        assert_eq!(option["values"], serde_json::json!(choices));
+        let mut folders = std::collections::BTreeSet::new();
+        for file in profile["firmware"].as_array().unwrap() {
+            let path = file["file"].as_str().unwrap();
+            let parts: Vec<_> = path.split('/').collect();
+            assert_eq!(
+                parts.len(),
+                3,
+                "RetroDroid groups by immediate parent: {path}"
+            );
+            assert_eq!(parts[0], "bbkemu");
+            folders.insert(parts[1]);
+        }
+        assert_eq!(folders, choices.into_iter().collect());
+    }
 
     fn temp_root(name: &str) -> PathBuf {
         let root = std::env::temp_dir().join(format!(
