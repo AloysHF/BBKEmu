@@ -74,6 +74,9 @@ for size in CJK_SIZES:
 for size in BRAND_SIZES:
     for ch in BRAND_CHARS:
         jobs[(ch, size)] = BRAND_FONT
+# Standalone shell preview notice, scaled to fit the LCD.
+for ch in "当前机型未实际支持":
+    jobs.setdefault((ch, 36), CJK_FONT)
 # Oversized wordmarks printed on the colour shells (see res/9588.png).
 for ch in "步步高":
     jobs[(ch, 104)] = BRAND_FONT

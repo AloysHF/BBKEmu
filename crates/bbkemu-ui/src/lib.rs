@@ -326,6 +326,9 @@ impl DeviceSkin {
             / spec.device.height;
         let mut canvas = code_skin::Canvas::new(spec.source.width, spec.source.height, 0x00EF_F1F4);
         let keys = (shell.draw)(&mut canvas);
+        if model.is_shell_only() {
+            canvas.preview_notice(model, spec.screen);
+        }
         let pixels = canvas.resize(
             (
                 spec.device.x,
@@ -468,9 +471,19 @@ impl DeviceSkin {
     /// Draw the shell, live LCD and pressed-key feedback, addressed by the
     /// device key code (a matrix position on the 7980).
     pub fn render_into_code(&self, lcd: &Frame, pressed: Option<u8>, output: &mut Vec<u32>) {
-        output.clear();
-        output.extend_from_slice(&self.pixels);
-        self.render_lcd(output, lcd);
+        self.composite(Some(lcd), pressed, output);
+    }
+
+    /// Keep the preview notice visible instead of overlaying a live panel.
+    pub fn render_preview(&self, pressed: Option<u8>, output: &mut Vec<u32>) {
+        self.composite(None, pressed, output);
+    }
+
+    fn composite(&self, lcd: Option<&Frame>, pressed: Option<u8>, output: &mut Vec<u32>) {
+        output.clone_from(&self.pixels);
+        if let Some(lcd) = lcd {
+            self.render_lcd(output, lcd);
+        }
         if let Some(code) = pressed {
             self.darken(output, code);
         }

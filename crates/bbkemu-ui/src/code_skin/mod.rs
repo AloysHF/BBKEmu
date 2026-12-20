@@ -582,6 +582,17 @@ impl Canvas {
         }
     }
 
+    /// Draw the status on the glass before scaling the complete device.
+    pub(super) fn preview_notice(&mut self, model: &BbkModel, screen: Rect) {
+        let x = (screen.x + screen.width / 2) as i32;
+        let y = (screen.y + screen.height / 2) as i32;
+        let size = (screen.width / 15).min(screen.height / 5) as u8;
+        let offset = i32::from(size) * 4 / 5;
+        let ink = model.panel_shades[1];
+        self.text_centered(model.id, x, y - offset, size, ink);
+        self.text_centered("当前机型未实际支持", x, y + offset, size, ink);
+    }
+
     fn text_centered(&mut self, text: &str, center_x: i32, center_y: i32, size: u8, color: u32) {
         self.text_centered_sheared(text, center_x, center_y, size, color, 0.0);
     }

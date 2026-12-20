@@ -57,6 +57,26 @@ bbk-emu path/to/game.gam
 bbk-emu path/to/game.gam --system-dir /path/to/system --model 4988
 ```
 
+### Shell previews
+
+The standalone app can display the 3288, 3289, 3680, 3980, 3988, 4668,
+4680, 5980, 5988 and 6980 without firmware. For example, run the following
+from the repository root.
+
+```sh
+cargo run --release -p bbkemu -- --system-dir tmp/roms -m 5988
+bbk-emu -m 5988 --screenshot 5988.png
+```
+
+The LCD shows the model number and “当前机型未实际支持” (emulation unavailable).
+The keys highlight when pressed. There is no running CPU, game loading,
+or save data. The preview always shows the whole device, including when
+`--lcd-only` is set. F12, `--frames` and `--screenshot` capture the full
+preview at the selected scale.
+
+This mode is limited to the models listed above. A missing firmware file
+on an emulated model still produces a startup error.
+
 ### The 7980 study machine
 
 The 7980 has no game-card slot: it boots its own firmware and runs the
@@ -159,7 +179,7 @@ bbk-emu [OPTIONS] [GAME_PATH]
 | `--system-dir <DIR>` | path | `system` | Root directory of the firmware tree (`<DIR>/bbkemu/<model>/`). |
 | `-s, --scale <N>` | `1`–`16` | `4` | Integer scaling factor for the window. |
 | `-f, --fullscreen` | flag | off | Run in borderless fullscreen at the desktop resolution. |
-| `-m, --model <MODEL>` | `4980`, `4988`, `6988`, `7980`, `9188`, `9288`, `9288S`, `9288T`, `9688`, `9588`, `9388` | `4980` | BBK model to emulate; also selects the firmware folder. |
+| `-m, --model <MODEL>` | `4980`, `4988`, `6988`, `7980`, `9188`, `9288`, `9288S`, `9288T`, `9688`, `9588`, `9388` | `4980` | Select a firmware folder. The [shell preview models](#shell-previews) are also accepted. |
 | `-d, --debug` | flag | off | Enable debug logging output. |
 | `-o, --output <PATH>` | path | `output.png` | Output file path for headless mode screenshots. |
 | `--frames <N>` | integer | — | Run headless for N frames, save screenshot, then exit. |
@@ -254,8 +274,8 @@ Use `--lcd-only` to keep the original display-only window:
 bbk-emu game.gam --lcd-only
 ```
 
-Headless (`--frames`) and screenshot (`--screenshot`) modes always save a plain
-LCD image, regardless of `--lcd-only`.
+For emulated models, `--frames` and `--screenshot` save the LCD image.
+[Shell previews](#shell-previews) save the whole device.
 
 ## LCD Orientation
 

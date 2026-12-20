@@ -103,7 +103,7 @@ pub(super) fn draw(canvas: &mut Canvas) -> Vec<KeyRegion> {
     };
     canvas.rounded_vgrad(deck, 40, DECK_TOP, DECK_BOTTOM);
     canvas.rounded_ring(deck, 40, 3, DECK_EDGE);
-    kit::text(canvas, "E-DICTIONARY", 500, 800, 26, BRAND);
+    kit::text(canvas, "E-DICTIONARY", 537, 789, 22, BRAND);
 
     // Command row of dark rounded keys.
     kit::row(
@@ -246,13 +246,14 @@ pub(super) fn draw(canvas: &mut Canvas) -> Vec<KeyRegion> {
         "Enter",
         26,
     );
-    for (code, x, y) in [
-        (BbkKey::Up, 850, 1185),
-        (BbkKey::Down, 850, 1320),
-        (BbkKey::Left, 770, 1250),
-        (BbkKey::Right, 930, 1250),
+    for (code, x, y, direction) in [
+        (BbkKey::Up, 850, 1185, (0, -1)),
+        (BbkKey::Down, 850, 1320, (0, 1)),
+        (BbkKey::Left, 770, 1250, (-1, 0)),
+        (BbkKey::Right, 930, 1250, (1, 0)),
     ] {
         kit::key(canvas, &mut keys, code, x, y, 66, 66, -1, &SILVER, "", 20);
+        canvas.triangle(x, y, 13, direction, CAPTION);
     }
     keys
 }

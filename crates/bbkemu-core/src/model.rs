@@ -304,6 +304,14 @@ pub const MODEL_9288S: BbkModel = BbkModel {
 };
 
 impl BbkModel {
+    /// Models with a measured shell but no emulated board.
+    pub fn is_shell_only(&self) -> bool {
+        matches!(
+            self.id,
+            "3288" | "3289" | "3680" | "3980" | "3988" | "4668" | "4680" | "5980" | "5988" | "6980"
+        )
+    }
+
     pub fn has_touch(&self) -> bool {
         matches!(self.id, "9288S" | "9688")
     }

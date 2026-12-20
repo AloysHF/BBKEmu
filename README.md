@@ -41,7 +41,9 @@ BBK (步步高) electronic dictionary game emulator written in Rust. Plays `.gam
 
 ## Requirements
 
-BBKEmu requires firmware for the selected model.
+Emulated models require their own firmware. Missing firmware is a startup
+error. The standalone app also offers [shell previews](docs/Standalone-Emulator.md#shell-previews)
+for models without an emulated board.
 
 - **8.BIN** — Font ROM (2 MiB), A-series
 - **E.BIN** — OS ROM (2 MiB), A-series
@@ -109,6 +111,9 @@ The basic usage is listed below, but there are many more options for controlling
 ```bash
 # Basic usage (firmware in ./system/bbkemu/4980/)
 bbk-emu game.gam
+
+# Preview a 5988 shell without firmware
+bbk-emu --model 5988
 
 # Another firmware root or model
 bbk-emu game.gam --system-dir /path/to/system --model 4988
