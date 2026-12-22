@@ -265,12 +265,12 @@ pub(super) fn draw(canvas: &mut Canvas) -> Vec<KeyRegion> {
     for (code, label, x, look) in [
         (BbkKey::OnOff, "开关", 192, &RED),
         (BbkKey::HomeMenu, "目录", 303, &TEAL),
-        (BbkKey::Dlg, "双解", 410, &TEAL),
+        (BbkKey::EcSj, "双解", 410, &TEAL),
         (BbkKey::EcSw, "十万", 518, &TEAL),
-        (BbkKey::EcSj, "汉英", 626, &TEAL),
-        (BbkKey::Download, "下载", 733, &TEAL),
+        (BbkKey::Ce, "汉英", 626, &TEAL),
+        (BbkKey::Dlg, "下载", 733, &TEAL),
         (BbkKey::Spk, "美音", 839, &PINK),
-        (BbkKey::Ce, "英音", 947, &PINK),
+        (BbkKey::Download, "英音", 947, &PINK),
     ] {
         kit::key(canvas, &mut keys, code, x, 800, 74, 74, -1, look, "", 20);
         canvas.text_centered_bold(label, x, 800, 26, WHITE_INK, 2, 1);

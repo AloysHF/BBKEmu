@@ -224,6 +224,13 @@ impl Emulator {
         Ok(())
     }
 
+    /// Install the selected model's ROMs without copying the dictionary data.
+    pub fn load_firmware(&mut self, firmware: crate::firmware::Firmware) {
+        self.load_rom_8(&firmware.font);
+        self.load_rom_e(&firmware.os);
+        self.cpu.memory_mut().rom_4 = firmware.dictionary;
+    }
+
     /// Load font ROM (8.BIN) - optional
     pub fn load_rom_8(&mut self, data: &[u8]) {
         self.cpu.memory_mut().load_rom_8(data);
@@ -819,6 +826,51 @@ fn decode_lcd_byte(pixels: &mut [bool; 159 * 96], y: usize, x: usize, byte: u8) 
         if x + bit < 159 {
             pixels[y * 159 + x + bit] = byte & (1 << (7 - bit)) != 0;
         }
+    }
+}
+
+#[cfg(test)]
+mod firmware_tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires BBKEMU_SYSTEM_DIR with the 5980 firmware"]
+    fn boot_5980_and_look_up_each() {
+        let root = std::path::PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());
+        let model = &crate::model::MODEL_5980;
+        let mut emu = Emulator::new(model);
+        emu.load_firmware(crate::firmware::load(&root, model).unwrap());
+        emu.boot(None);
+        assert_eq!(
+            emu.cpu.memory().bank_switch.banks[0xd],
+            u32::from(model.bank_sys_d)
+        );
+        for _ in 0..45 {
+            emu.run_frame();
+        }
+        // Accept the default memory prompt, dismiss the splash and open Longman.
+        for (key, frames) in [
+            (BbkKey::Enter, 180),
+            (BbkKey::Enter, 40),
+            (BbkKey::EcSj, 40),
+            (BbkKey::E, 40),
+            (BbkKey::A, 40),
+            (BbkKey::C, 40),
+            (BbkKey::H, 40),
+            (BbkKey::Enter, 90),
+        ] {
+            emu.key_down(key);
+            for i in 0..frames {
+                emu.run_frame();
+                if i == 1 {
+                    emu.key_up();
+                }
+            }
+        }
+        let ram = emu.cpu.memory().ram();
+        assert!(ram.windows(5).any(|w| w == b"each\0"));
+        let definition = b"every single one of two or more";
+        assert!(ram.windows(definition.len()).any(|w| w == definition));
     }
 }
 

@@ -28,6 +28,10 @@ from a fixed, case-sensitive location below the system directory:
     ├── <model>/          # 4980 or 4988
     │   ├── 8.BIN
     │   └── E.BIN
+    ├── 5980/
+    │   ├── 4.BIN
+    │   ├── 8.BIN
+    │   └── E.BIN
     ├── 7980/
     │   ├── syscode.bin
     │   └── nand.bin      # optional
@@ -57,10 +61,28 @@ bbk-emu path/to/game.gam
 bbk-emu path/to/game.gam --system-dir /path/to/system --model 4988
 ```
 
+### The 5980 dictionary
+
+Place the three 5980 ROMs in `bbkemu/5980/` under your system directory.
+Use the 2 MiB font ROM (`8.BIN`), 2 MiB OS ROM (`E.BIN`) and 16 MiB
+dictionary ROM (`4.BIN`). For `4.BIN`, concatenate the four 4 MiB dumps
+of the 0x400000–0x7FFFFF window in port B bank order 0, 1, 2, 3.
+The same three files are required for games.
+
+```sh
+bbk-emu --model 5980 --system-dir /path/to/system
+bbk-emu --model 5980 --system-dir /path/to/system path/to/game.gam
+```
+
+On a fresh boot, leave 否 (No) selected at 要清内存吗? and press Enter.
+After initialization, press Enter to dismiss the animation. Choose
+朗文双解 or click 双解, type an English word and press Enter for its
+definition. Page Down scrolls the result.
+
 ### Shell previews
 
 The standalone app can display the 3288, 3289, 3680, 3980, 3988, 4668,
-4680, 5980, 5988 and 6980 without firmware. For example, run the following
+4680, 5988 and 6980 without firmware. For example, run the following
 from the repository root.
 
 ```sh
@@ -179,7 +201,7 @@ bbk-emu [OPTIONS] [GAME_PATH]
 | `--system-dir <DIR>` | path | `system` | Root directory of the firmware tree (`<DIR>/bbkemu/<model>/`). |
 | `-s, --scale <N>` | `1`–`16` | `4` | Integer scaling factor for the window. |
 | `-f, --fullscreen` | flag | off | Run in borderless fullscreen at the desktop resolution. |
-| `-m, --model <MODEL>` | `4980`, `4988`, `6988`, `7980`, `9188`, `9288`, `9288S`, `9288T`, `9688`, `9588`, `9388` | `4980` | Select a firmware folder. The [shell preview models](#shell-previews) are also accepted. |
+| `-m, --model <MODEL>` | `4980`, `4988`, `5980`, `6988`, `7980`, `9188`, `9288`, `9288S`, `9288T`, `9688`, `9588`, `9388` | `4980` | Select a firmware folder. The [shell preview models](#shell-previews) are also accepted. |
 | `-d, --debug` | flag | off | Enable debug logging output. |
 | `-o, --output <PATH>` | path | `output.png` | Output file path for headless mode screenshots. |
 | `--frames <N>` | integer | — | Run headless for N frames, save screenshot, then exit. |

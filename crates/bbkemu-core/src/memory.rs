@@ -5,6 +5,7 @@ use mos6502::memory::Bus;
 /// Physical memory map constants
 pub const RAM_SIZE: usize = 0x8000; // 32 KiB
 pub const FLASH_SIZE: usize = 0x200000; // 2 MiB
+pub const ROM4_SIZE: usize = 0x1000000; // Four 4 MiB dictionary banks
 pub const ROM8_SIZE: usize = 0x200000; // 2 MiB (font ROM)
 pub const ROME_SIZE: usize = 0x200000; // 2 MiB (OS ROM)
 
@@ -165,6 +166,8 @@ pub struct Memory {
     pub ram: Vec<u8>,
     /// Flash (2 MiB)
     pub flash: Vec<u8>,
+    /// 5980 dictionary banks, selected by PB7:6.
+    pub(crate) rom_4: Option<Vec<u8>>,
     /// Font ROM (2 MiB, optional - loaded from 8.BIN)
     pub rom_8: Option<Vec<u8>>,
     /// OS ROM (2 MiB, optional - loaded from E.BIN, not needed for HLE)
@@ -189,6 +192,7 @@ impl Memory {
         Self {
             ram: vec![0; RAM_SIZE],
             flash: vec![0xFF; FLASH_SIZE],
+            rom_4: None,
             rom_8: None,
             rom_e: None,
             bank_switch: BankSwitch::new(),
@@ -265,12 +269,13 @@ impl Memory {
 
     /// Write to RAM with special handling
     fn write_ram(&mut self, addr: u16, val: u8) {
-        self.ram[addr as usize] = val;
-
-        // Disable audio channels when writing to PB register
-        if addr == registers::PB {
-            self.ram[addr as usize] = 0;
-        }
+        let byte = &mut self.ram[addr as usize];
+        *byte = match addr {
+            // The 5980 drives the ROM selector on PB7:6. PB4 and PB2 are inputs.
+            registers::PB if self.rom_4.is_some() => (val & !0x14) | (*byte & 0x14),
+            registers::PB => 0,
+            _ => val,
+        };
 
         // Prevent auto power off
         if addr == 0x2028 {
@@ -390,28 +395,24 @@ impl Memory {
 
     /// Read from physical address
     pub fn read_physical(&self, addr: u32) -> u8 {
-        if addr < 0x8000 {
-            // RAM
-            self.ram[addr as usize]
-        } else if (0x200000..0x400000).contains(&addr) {
-            // Flash
-            self.read_flash(addr - 0x200000)
-        } else if (0x800000..0xA00000).contains(&addr) {
-            // Font ROM (8.BIN)
-            if let Some(ref rom) = self.rom_8 {
-                rom[(addr - 0x800000) as usize]
-            } else {
-                0x00
+        let offset = addr as usize & 0x1fffff;
+        match addr {
+            0..0x8000 => self.ram[addr as usize],
+            0x200000..0x400000 => self.read_flash(addr - 0x200000),
+            0x400000..0x800000 => self.rom_4.as_ref().map_or(0, |rom| {
+                let bank = self.ram[registers::PB as usize] as usize >> 6;
+                rom[(bank << 22) | (addr as usize & 0x3fffff)]
+            }),
+            // The 5980 repeats the fixed 4 MiB ROM at 0xC00000.
+            0x800000..0xA00000 => self.rom_8.as_ref().map_or(0, |rom| rom[offset]),
+            0xA00000..0xC00000 if self.rom_4.is_some() => {
+                self.rom_e.as_ref().map_or(0, |rom| rom[offset])
             }
-        } else if (0xE00000..0x1000000).contains(&addr) {
-            // OS ROM (E.BIN)
-            if let Some(ref rom) = self.rom_e {
-                rom[(addr - 0xE00000) as usize]
-            } else {
-                0x00
+            0xC00000..0xE00000 if self.rom_4.is_some() => {
+                self.rom_8.as_ref().map_or(0, |rom| rom[offset])
             }
-        } else {
-            0x00
+            0xE00000..0x1000000 => self.rom_e.as_ref().map_or(0, |rom| rom[offset]),
+            _ => 0,
         }
     }
 
@@ -675,6 +676,37 @@ impl Bus for Memory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dictionary_5980_maps_all_four_banks_and_fixed_rom_mirrors() {
+        let mut memory = Memory::new();
+        memory.init();
+        memory.load_rom_8(&[0x85]);
+        memory.load_rom_e(&[0xe5]);
+        assert_eq!(memory.read_physical(0xa00000), 0);
+        assert_eq!(memory.read_physical(0xc00000), 0);
+        let mut data = vec![0; ROM4_SIZE];
+        for bank in 0..4 {
+            data[bank << 22] = 0x40 + bank as u8;
+            data[(bank << 22) + 0x3fffff] = 0x50 + bank as u8;
+        }
+        memory.rom_4 = Some(data);
+        memory.bank_switch.set(5, 0x400);
+        for bank in 0..4 {
+            memory.write(registers::PB, (bank << 6) | 0x14);
+            assert_eq!(memory.read(registers::PB), bank << 6);
+            memory.write(0x5000, 0xff);
+            assert_eq!(memory.read(0x5000), 0x40 + bank);
+            memory.write(registers::ADDR1H, 0x7f);
+            memory.write(registers::ADDR1M, 0xff);
+            memory.write(registers::ADDR1L, 0xff);
+            assert_eq!(Bus::get_byte(&mut memory, registers::DATA1), 0x50 + bank);
+            assert_eq!(Bus::get_byte(&mut memory, registers::DATA1), 0x85);
+            assert_eq!(memory.read_physical(0xa00000), 0xe5);
+            assert_eq!(memory.read_physical(0xc00000), 0x85);
+            assert_eq!(memory.read_physical(0xe00000), 0xe5);
+        }
+    }
 
     #[test]
     fn direct_bus_reads_advance_enabled_channel() {

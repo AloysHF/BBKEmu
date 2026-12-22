@@ -11,6 +11,10 @@
 //!     ├── 4988/
 //!     │   ├── 8.BIN
 //!     │   └── E.BIN
+//!     ├── 5980/
+//!     │   ├── 4.BIN
+//!     │   ├── 8.BIN
+//!     │   └── E.BIN
 //!     ├── 7980/
 //!     │   ├── syscode.bin
 //!     │   └── nand.bin     (optional)
@@ -42,6 +46,8 @@ use crate::model::BbkModel;
 
 /// Folder below the system directory that holds BBK firmware.
 pub const CORE_DIR: &str = "bbkemu";
+/// Four 4 MiB dictionary banks in port B order.
+pub const DICTIONARY_5980: &str = "4.BIN";
 /// Font ROM file name.
 pub const FONT_ROM: &str = "8.BIN";
 /// OS ROM file name.
@@ -60,6 +66,7 @@ pub const NAND_9388: &str = "nand.bin";
 pub struct Firmware {
     pub font: Vec<u8>,
     pub os: Vec<u8>,
+    pub(crate) dictionary: Option<Vec<u8>>,
 }
 
 /// Return the entry of `dir` whose name equals `name` exactly.
@@ -199,20 +206,46 @@ pub fn load_s1c33(root: &Path, model: &BbkModel) -> Result<Vec<u8>, String> {
     crate::recovery::build_6988(&dir).map_err(|e| format!("{}: {e}", system.display()))
 }
 
-/// Load both ROMs for `model`, reporting every missing file at once.
+/// Load the A-series ROMs for `model`, reporting every missing file at once.
 pub fn load(system_dir: &Path, model: &BbkModel) -> Result<Firmware, String> {
     let dir = firmware_dir(system_dir, model).ok_or_else(|| {
         format!(
             "firmware directory not found: {}/bbkemu/{}\n\
-             Copy 8.BIN and E.BIN into that directory.",
+             Copy {} into that directory.",
             system_dir.display(),
-            model.id
+            model.id,
+            if model.id == "5980" {
+                "4.BIN, 8.BIN and E.BIN"
+            } else {
+                "8.BIN and E.BIN"
+            }
         )
     })?;
 
     let mut missing = Vec::new();
     let font = read_rom(&dir, FONT_ROM, &mut missing)?;
     let os = read_rom(&dir, OS_ROM, &mut missing)?;
+    let dictionary = if model.id == "5980" {
+        use crate::memory::{ROM4_SIZE, ROM8_SIZE, ROME_SIZE};
+        let data = read_rom(&dir, DICTIONARY_5980, &mut missing)?;
+        for (name, image, expected) in [
+            (FONT_ROM, &font, ROM8_SIZE),
+            (OS_ROM, &os, ROME_SIZE),
+            (DICTIONARY_5980, &data, ROM4_SIZE),
+        ] {
+            if let Some(bytes) = image {
+                if bytes.len() != expected {
+                    return Err(format!(
+                        "5980/{name}: expected {expected} bytes, got {}",
+                        bytes.len()
+                    ));
+                }
+            }
+        }
+        data
+    } else {
+        None
+    };
     if !missing.is_empty() {
         return Err(format!(
             "missing firmware: {} in {}",
@@ -222,6 +255,7 @@ pub fn load(system_dir: &Path, model: &BbkModel) -> Result<Firmware, String> {
     }
 
     Ok(Firmware {
+        dictionary,
         font: font.expect("font ROM is present when nothing is missing"),
         os: os.expect("OS ROM is present when nothing is missing"),
     })
@@ -365,6 +399,23 @@ mod tests {
         assert!(export_retrodroid(&root, model, &target).is_err());
         std::fs::write(dir.join(IMAGE_9188), b"partial").unwrap();
         assert!(recovery_volume(&dir, model).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn requires_all_three_sized_5980_roms() {
+        let root = temp_dir("5980");
+        let dir = root.join("bbkemu/5980");
+        std::fs::create_dir_all(&dir).unwrap();
+        let model = &crate::model::MODEL_5980;
+        let error = load(&root, model).unwrap_err();
+        for name in [FONT_ROM, OS_ROM, DICTIONARY_5980] {
+            assert!(error.contains(name));
+        }
+        std::fs::write(dir.join(DICTIONARY_5980), b"partial").unwrap();
+        assert!(load(&root, model)
+            .unwrap_err()
+            .contains("expected 16777216"));
         std::fs::remove_dir_all(root).unwrap();
     }
 

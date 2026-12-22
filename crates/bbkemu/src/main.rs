@@ -52,8 +52,8 @@ struct Cli {
     #[arg(short, long)]
     fullscreen: bool,
 
-    /// Firmware models: 4980, 4988, 6988, 7980, 9188, 9288, 9288S, 9288T, 9388, 9588, 9688.
-    /// Shell previews: 3288, 3289, 3680, 3980, 3988, 4668, 4680, 5980, 5988, 6980.
+    /// Firmware models: 4980, 4988, 5980, 6988, 7980, 9188, 9288, 9288S, 9288T, 9388, 9588, 9688.
+    /// Shell previews: 3288, 3289, 3680, 3980, 3988, 4668, 4680, 5988, 6980.
     #[arg(short, long, default_value = "4980")]
     model: String,
 
@@ -280,8 +280,7 @@ fn main() -> Result<()> {
         // Load the firmware from the fixed per-model directory.
         let loaded = firmware::load(&cli.system_dir, bbk_model)
             .map_err(|error| anyhow::anyhow!("{}: {error}", bbk_model.name))?;
-        emu.load_rom_8(&loaded.font);
-        emu.load_rom_e(&loaded.os);
+        emu.load_firmware(loaded);
 
         // Load the game, or boot the firmware on its own when no game is
         // given: without a card the OS comes up as the dictionary it is.

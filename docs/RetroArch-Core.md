@@ -34,6 +34,11 @@ ROM files (`8.BIN` and `E.BIN`) should be placed in RetroArch's
 `nand.bin`). Select the matching model in **Quick Menu > Core Options > BBK
 Model**. File names are case-sensitive.
 
+For the 5980, put `4.BIN` (16 MiB), `8.BIN` and `E.BIN` (2 MiB each)
+in `system/bbkemu/5980/`. Select **5980** before loading content.
+Start the core without content for [dictionary mode](Standalone-Emulator.md#the-5980-dictionary)
+or load a `.gam` file. Reload the core after changing the model.
+
 ## Mobile Platforms
 
 The same libretro core architecture is available on mobile platforms, with
@@ -76,12 +81,12 @@ back on where it left off.
 
 ## Core Options
 
-Options are available from **Quick Menu > Core Options**. Changes apply live
-without reloading the game.
+Options are available from **Quick Menu > Core Options**. Model selection
+applies on content load.
 
 | Option | Values | Default | Effect |
 |---|---|---|---|
-| BBK Model | 4980, 4988, 6988, 7980, 9188, 9288, 9288S, 9288T, 9688, 9588, 9388 | 4980 | Machine to emulate; selects the `bbkemu/<model>/` firmware folder |
+| BBK Model | 4980, 4988, 5980, 6988, 7980, 9188, 9288, 9288S, 9288T, 9688, 9588, 9388 | 4980 | Machine to emulate; selects the `bbkemu/<model>/` firmware folder |
 | Device Shell (Full Keyboard) | enabled, disabled | enabled | Show the full device shell with its on-screen keys or only the bare LCD (L3 toggles live) |
 | Swap LCD Width/Height | portrait, landscape | portrait | Swap display dimensions for landscape orientation |
 | CPU Clock Rate | 0.25, 0.50, 0.75, 1.00, 1.50, 2.00, 3.00, 4.00, 8.00 | 1.00 | CPU speed multiplier |
