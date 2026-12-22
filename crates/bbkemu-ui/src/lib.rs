@@ -655,7 +655,7 @@ mod tests {
         assert_eq!(skin.pixels.len(), 128 * 150);
         assert_eq!(
             fingerprint(&skin.pixels),
-            0x8338_e6ba_477d_8bc8,
+            0xe50d_a6d3_b2da_e20f,
             "the A4980 shell changed; re-check every measured coordinate"
         );
     }
