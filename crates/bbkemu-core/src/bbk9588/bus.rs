@@ -53,9 +53,12 @@ pub struct IoAccess {
 
 /// The JZ4740 memory bus.
 pub struct Bus {
+    /// The 9188 has a direct-mapped, big-endian CPU bus.
+    pub(crate) big_endian: bool,
     /// Main SDRAM, mirrored across the physical window.
     pub ram: Vec<u8>,
     windows: Vec<Window>,
+    first_device: u32,
     /// PC of the instruction currently executing, for I/O traces.
     pub trace_pc: u32,
     /// Record MMIO accesses when true.
@@ -75,8 +78,10 @@ impl Default for Bus {
 impl Bus {
     pub fn new() -> Self {
         Self {
+            big_endian: false,
             ram: vec![0; RAM_SIZE],
             windows: Vec::new(),
+            first_device: u32::MAX,
             trace_pc: 0,
             trace_io: false,
             io_log: Vec::new(),
@@ -86,6 +91,7 @@ impl Bus {
 
     /// Install a device at a physical window. Later windows take priority.
     pub fn map_device(&mut self, base: u32, size: u32, device: Box<dyn Device>) {
+        self.first_device = self.first_device.min(base);
         self.windows.push(Window { base, size, device });
     }
 
@@ -108,6 +114,9 @@ impl Bus {
 
     /// Translate a virtual address using the CP0 and TLB.
     pub fn translate(&self, vaddr: u32, store: bool, cp0: &Cp0, tlb: &Tlb) -> Translate {
+        if self.big_endian {
+            return Translate::Physical(vaddr & 0x1fff_ffff);
+        }
         let region = vaddr >> 29;
         let physical = match region {
             0..=3 | 6 | 7 => {
@@ -130,9 +139,18 @@ impl Bus {
         Translate::Physical(physical)
     }
 
+    // RAM words are stored in host-independent little-endian order.
+    // Reverse the byte lanes within a word on a big-endian bus.
+    fn ram_index(&self, phys: u32, size: u32) -> usize {
+        ((phys & RAM_MASK) ^ if self.big_endian { 4 - size } else { 0 }) as usize
+    }
+
     /// Read a physical address of `size` bytes from RAM or a device.
     pub fn read_phys(&mut self, phys: u32, size: u32) -> u32 {
         let phys = phys & 0x1fff_ffff;
+        if phys < self.first_device {
+            return read_le(&self.ram, self.ram_index(phys, size), size);
+        }
         for window in self.windows.iter_mut().rev() {
             if phys >= window.base && phys < window.base.wrapping_add(window.size) {
                 let value = window.device.read(phys - window.base, size);
@@ -140,7 +158,7 @@ impl Bus {
                 return value;
             }
         }
-        let addr = (phys & RAM_MASK) as usize;
+        let addr = self.ram_index(phys, size);
         read_le(&self.ram, addr, size)
     }
 
@@ -151,7 +169,7 @@ impl Bus {
         // stage runs. Keep it authoritative: the loader's ID probe derives a
         // different (wrong for this image) geometry and would otherwise
         // overwrite it before locating U-Boot.
-        if matches!(phys, 0x12d4 | 0x12d8 | 0x12dc) {
+        if !self.big_endian && matches!(phys, 0x12d4 | 0x12d8 | 0x12dc) {
             return;
         }
         for window in self.windows.iter_mut().rev() {
@@ -161,7 +179,7 @@ impl Bus {
                 return;
             }
         }
-        let addr = (phys & RAM_MASK) as usize;
+        let addr = self.ram_index(phys, size);
         write_le(&mut self.ram, addr, size, value);
     }
 

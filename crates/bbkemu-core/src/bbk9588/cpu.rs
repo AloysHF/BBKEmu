@@ -5,6 +5,7 @@
 //! and TLB, raises real exceptions, and implements the coprocessor-0
 //! instructions the loader, U-Boot and C200 rely on to bring up paging.
 
+mod mips16;
 use super::bus::{Bus, Translate};
 use super::cp0::{exc, reg as c0, Cp0};
 use super::tlb::Tlb;
@@ -114,6 +115,12 @@ impl Cpu {
                 return;
             }
         };
+        if bus.big_endian && pc & 1 != 0 {
+            if let Err(fault) = self.step16(bus, physical) {
+                self.take_fault(fault, pc);
+            }
+            return;
+        }
         let instr = bus.read_phys(physical, 4);
 
         // Apply a pending branch: the instruction at `pc` is its delay slot.
@@ -282,11 +289,11 @@ impl Cpu {
                 self.jump(target);
                 None
             }
-            0x03 => {
-                // JAL
+            0x03 | 0x1d if op == 3 || bus.big_endian => {
+                // JALX switches to compressed mode after the delay slot.
                 self.w(31, self.pc.wrapping_add(8));
                 let target = (pc & 0xf000_0000) | ((instr & 0x03ff_ffff) << 2);
-                self.jump(target);
+                self.jump(target | u32::from(instr >> 26 == 0x1d));
                 None
             }
             0x04 => {
@@ -628,6 +635,17 @@ impl Cpu {
                         self.jump(target);
                         None
                     }
+                    0x10 if self.cp0.legacy => {
+                        // RFE restores the previous mode in the JR delay slot.
+                        let status = self.cp0.status();
+                        self.cp0
+                            .write(c0::STATUS, (status & !15) | ((status >> 2) & 15));
+                        None
+                    }
+                    0x38 if self.cp0.legacy => {
+                        self.cp0.waiting = true;
+                        None
+                    }
                     0x20 => {
                         // WAIT
                         self.cp0.waiting = true;
@@ -654,7 +672,7 @@ impl Cpu {
         right: bool,
     ) -> Option<Fault> {
         let aligned = vaddr & !3;
-        let byte = vaddr & 3;
+        let byte = (vaddr & 3) ^ if bus.big_endian { 3 } else { 0 };
         let phys = match self.data_addr(bus, aligned, 4, false) {
             Ok(p) => p,
             Err(f) => return Some(f),
@@ -688,7 +706,7 @@ impl Cpu {
         right: bool,
     ) -> Option<Fault> {
         let aligned = vaddr & !3;
-        let byte = vaddr & 3;
+        let byte = (vaddr & 3) ^ if bus.big_endian { 3 } else { 0 };
         let phys = match self.data_addr(bus, aligned, 4, true) {
             Ok(p) => p,
             Err(f) => return Some(f),

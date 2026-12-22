@@ -40,6 +40,10 @@ struct Cli {
     #[arg(long, value_name = "DIR", default_value = "system")]
     system_dir: PathBuf,
 
+    /// Export a recovery model to DIR/<model> for RetroDroid and exit
+    #[arg(long, value_name = "DIR", conflicts_with = "game")]
+    export_retrodroid: Option<PathBuf>,
+
     /// Display scale factor
     #[arg(short, long, default_value = "4", value_parser = clap::value_parser!(u32).range(1..=16))]
     scale: u32,
@@ -48,9 +52,14 @@ struct Cli {
     #[arg(short, long)]
     fullscreen: bool,
 
-    // BBK model: 4980, 4988, 7980, 9588 or 9388
+    /// Firmware models: 4980, 4988, 6988, 7980, 9188, 9288, 9288S, 9288T, 9388, 9588, 9688.
+    /// Shell previews: 3288, 3289, 3680, 3980, 3988, 4668, 4680, 5980, 5988, 6980.
     #[arg(short, long, default_value = "4980")]
     model: String,
+
+    /// Save S1C33 NAND block changes in this directory
+    #[arg(long, value_name = "DIR")]
+    nand_save: Option<PathBuf>,
 
     /// Enable debug logging
     #[arg(short, long)]
@@ -141,15 +150,61 @@ fn main() -> Result<()> {
     // Select model
     let bbk_model: &'static BbkModel = model::from_id(&cli.model).ok_or_else(|| {
         anyhow::anyhow!(
-            "unknown model '{}': expected 4980, 4988, 7980, 9588 or 9388",
+            "unknown model '{}', see --help for supported models",
             cli.model
         )
     })?;
+    if let Some(out) = &cli.export_retrodroid {
+        firmware::export_retrodroid(&cli.system_dir, bbk_model, out).map_err(anyhow::Error::msg)?;
+        log::info!("Exported firmware to {}", out.join(bbk_model.id).display());
+        return Ok(());
+    }
+    if bbk_model.is_shell_only() {
+        anyhow::ensure!(
+            cli.game.is_none(),
+            "{} only supports shell preview and cannot load games",
+            bbk_model.id
+        );
+        log::info!("{} shell preview (no firmware or emulation)", bbk_model.id);
+        let skin = DeviceSkin::code(bbk_model, cli.scale)?;
+        if let Some(path) = cli.frames.map(|_| &cli.output).or(cli.screenshot.as_ref()) {
+            save_preview(path, &skin, None)?;
+            log::info!("Preview saved to {}", path.display());
+            return Ok(());
+        }
+        return App::new(&cli, bbk_model, None, Some(skin), PathBuf::new(), None).run();
+    }
     let is_7980 = bbk_model.id == model::MODEL_7980.id;
     let is_jz47x0 = bbk_model.id == model::MODEL_9588.id || bbk_model.id == model::MODEL_9388.id;
 
     log::info!("Creating emulator...");
-    let (mut machine, save_path, flash_path) = if is_jz47x0 {
+    let (mut machine, save_path, flash_path) = if bbk_model.id == "9688" {
+        if cli.game.is_some() {
+            anyhow::bail!("9688 takes no GAME argument")
+        }
+        (
+            Machine::boot_9688(&cli.system_dir, None).map_err(anyhow::Error::msg)?,
+            PathBuf::new(),
+            None,
+        )
+    } else if bbk_model.id == "9188" {
+        if cli.game.is_some() {
+            anyhow::bail!("9188 takes no GAME argument")
+        }
+        (
+            Machine::boot_9188(&cli.system_dir, None).map_err(anyhow::Error::msg)?,
+            PathBuf::new(),
+            None,
+        )
+    } else if bbk_model.is_s1c33() {
+        if cli.game.is_some() {
+            anyhow::bail!("{} takes no GAME argument", bbk_model.name)
+        }
+        let image = firmware::load_s1c33(&cli.system_dir, bbk_model).map_err(anyhow::Error::msg)?;
+        let (board, path) = Machine::boot_s1c33(bbk_model, image, cli.nand_save.as_deref())
+            .map_err(anyhow::Error::msg)?;
+        (board, PathBuf::new(), path)
+    } else if is_jz47x0 {
         if cli.game.is_some() {
             anyhow::bail!(
                 "the {} runs its own firmware and has no game-card slot; \
@@ -311,7 +366,7 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
-    if !is_7980 && !is_jz47x0 {
+    if machine.emulator().is_some() {
         log::info!("Save file: {}", save_path.display());
     }
 
@@ -328,18 +383,20 @@ fn main() -> Result<()> {
         Some(DeviceSkin::code(bbk_model, cli.scale)?)
     };
 
-    let event_loop = EventLoop::new()?;
-    event_loop.set_control_flow(ControlFlow::Wait);
-    let mut app = App::new(
-        machine,
-        bbk_model,
-        skin,
-        cli.scale,
-        cli.fullscreen,
-        save_path,
-        flash_path,
-    );
-    event_loop.run_app(&mut app)?;
+    App::new(&cli, bbk_model, Some(machine), skin, save_path, flash_path).run()
+}
+
+fn save_preview(path: &Path, skin: &DeviceSkin, pressed: Option<u8>) -> Result<()> {
+    let mut pixels = Vec::new();
+    skin.render_preview(pressed, &mut pixels);
+    image::save_buffer_with_format(
+        path,
+        &bbkemu_ui::render_rgb(&pixels),
+        skin.width() as u32,
+        skin.height() as u32,
+        image::ColorType::Rgb8,
+        image::ImageFormat::Png,
+    )?;
     Ok(())
 }
 
@@ -349,6 +406,12 @@ fn write_flash_image(machine: &Machine, path: Option<&Path>) {
     let Some(path) = path else {
         return;
     };
+    if let Some(board) = machine.s1c33() {
+        if let Err(e) = board.save_blocks(path) {
+            log::error!("Failed to save NAND changes: {e}")
+        }
+        return;
+    }
     let Some(emu) = machine.emulator() else {
         return;
     };
@@ -367,7 +430,7 @@ fn orientation_of(machine: &Machine) -> LcdOrientation {
 }
 
 struct App {
-    machine: Machine,
+    machine: Option<Machine>,
     model: &'static BbkModel,
     skin: Option<DeviceSkin>,
     skin_buffer: Vec<u32>,
@@ -385,13 +448,11 @@ struct App {
 }
 
 impl App {
-    #[allow(clippy::too_many_arguments)]
     fn new(
-        machine: Machine,
+        cli: &Cli,
         model: &'static BbkModel,
+        machine: Option<Machine>,
         skin: Option<DeviceSkin>,
-        scale: u32,
-        fullscreen: bool,
         save_path: PathBuf,
         flash_path: Option<PathBuf>,
     ) -> Self {
@@ -402,8 +463,8 @@ impl App {
             skin_buffer: Vec::new(),
             pressed_code: None,
             cursor_position: None,
-            scale,
-            fullscreen,
+            scale: cli.scale,
+            fullscreen: cli.fullscreen,
             window: None,
             context: None,
             surface: None,
@@ -411,6 +472,13 @@ impl App {
             save_path,
             flash_path,
         }
+    }
+
+    fn run(mut self) -> Result<()> {
+        let event_loop = EventLoop::new()?;
+        event_loop.set_control_flow(ControlFlow::Wait);
+        event_loop.run_app(&mut self)?;
+        Ok(())
     }
 
     fn draw(&mut self) -> std::result::Result<(), String> {
@@ -427,12 +495,12 @@ impl App {
             .map_err(|error| error.to_string())?;
 
         let mut buffer = surface.buffer_mut().map_err(|error| error.to_string())?;
-        let frame = self.machine.frame();
-
         if let Some(skin) = &self.skin {
-            // Whole-device mode: composite the live panel into the code-drawn
-            // shell, then map the skin buffer onto the surface.
-            skin.render_into_code(&frame, self.pressed_code, &mut self.skin_buffer);
+            if let Some(machine) = &mut self.machine {
+                skin.render_into_code(&machine.frame(), self.pressed_code, &mut self.skin_buffer);
+            } else {
+                skin.render_preview(self.pressed_code, &mut self.skin_buffer);
+            }
             let skin_width = skin.width();
             let skin_height = skin.height();
             for y in 0..height as usize {
@@ -443,12 +511,13 @@ impl App {
                         self.skin_buffer[source_y * skin_width + source_x];
                 }
             }
-        } else {
+        } else if let Some(machine) = &mut self.machine {
+            let frame = machine.frame();
             // LCD-only mode: draw the panel itself, honouring the A-series
             // landscape swap.
             let shades = self.model.panel_shades;
             let (lcd_width, lcd_height) = (frame.width(), frame.height());
-            let landscape = orientation_of(&self.machine) == LcdOrientation::Landscape;
+            let landscape = orientation_of(machine) == LcdOrientation::Landscape;
             for y in 0..height as usize {
                 for x in 0..width as usize {
                     let (source_x, source_y) = if landscape {
@@ -477,25 +546,60 @@ impl App {
 
     /// Translate a physical window coordinate into a virtual key press.
     fn press_at(&mut self, x: f64, y: f64) {
+        let (x, y) = match (&self.skin, &self.window) {
+            (Some(skin), Some(window)) => {
+                let size = window.inner_size();
+                (
+                    x * skin.width() as f64 / size.width.max(1) as f64,
+                    y * skin.height() as f64 / size.height.max(1) as f64,
+                )
+            }
+            _ => (x, y),
+        };
+        if let Some(machine) = self.machine.as_mut().filter(|_| self.model.has_touch()) {
+            let point = match &self.skin {
+                Some(skin) => skin.panel_point(x as usize, y as usize),
+                None => self.window.as_ref().and_then(|window| {
+                    let size = window.inner_size();
+                    if size.width == 0 || size.height == 0 {
+                        return None;
+                    }
+                    Some((
+                        x as usize * self.model.lcd_width as usize / size.width as usize,
+                        y as usize * self.model.lcd_height as usize / size.height as usize,
+                    ))
+                }),
+            };
+            if point.is_some() {
+                machine.set_touch(point);
+                return;
+            }
+        }
         let Some(skin) = &self.skin else {
             return;
         };
         if let Some(code) = skin.hit_test_code(x as usize, y as usize) {
             log::debug!("virtual key press: code {code}");
-            self.machine.key_down_code(code);
+            if let Some(machine) = &mut self.machine {
+                machine.key_down_code(code);
+            }
             self.pressed_code = Some(code);
         }
     }
 
     fn release_key(&mut self) {
-        match self.pressed_code.take() {
-            Some(code) => self.machine.key_up_code(code),
-            None => self.machine.key_up(),
+        let code = self.pressed_code.take();
+        if let Some(machine) = &mut self.machine {
+            machine.set_touch(None);
+            match code {
+                Some(code) => machine.key_up_code(code),
+                None => machine.key_up(),
+            }
         }
     }
 
     fn save_state(&self) {
-        let Some(emu) = self.machine.emulator() else {
+        let Some(emu) = self.machine.as_ref().and_then(Machine::emulator) else {
             log::warn!("The {} has no save-state support yet", self.model.name);
             return;
         };
@@ -506,10 +610,10 @@ impl App {
     }
 
     fn load_state(&mut self) {
-        if self.machine.emulator().is_none() {
+        let Some(emu) = self.machine.as_mut().and_then(Machine::emulator_mut) else {
             log::warn!("The {} has no save-state support yet", self.model.name);
             return;
-        }
+        };
         if !self.save_path.exists() {
             log::warn!("No save file found at {}", self.save_path.display());
             return;
@@ -528,9 +632,6 @@ impl App {
                 return;
             }
         };
-        let Some(emu) = self.machine.emulator_mut() else {
-            return;
-        };
         match emu.load_save_state(&state) {
             Ok(()) => log::info!("State loaded from {}", self.save_path.display()),
             Err(error) => log::error!("Failed to load state: {error}"),
@@ -538,15 +639,21 @@ impl App {
     }
 
     fn screenshot(&mut self) {
-        let frame = self.machine.frame();
         let path = PathBuf::from("bbkemu-screenshot.png");
-        match save_png(
-            &path,
-            &frame,
-            self.model.panel_shades,
-            1,
-            orientation_of(&self.machine),
-        ) {
+        let result = if let Some(machine) = &mut self.machine {
+            save_png(
+                &path,
+                &machine.frame(),
+                self.model.panel_shades,
+                1,
+                orientation_of(machine),
+            )
+        } else if let Some(skin) = &self.skin {
+            save_preview(&path, skin, self.pressed_code)
+        } else {
+            return;
+        };
+        match result {
             Ok(()) => log::info!("Screenshot saved to {}", path.display()),
             Err(error) => log::error!("Failed to save screenshot: {error}"),
         }
@@ -609,6 +716,7 @@ impl ApplicationHandler for App {
                 return;
             }
         };
+        window.request_redraw();
         self.window = Some(window);
         self.context = Some(context);
         self.surface = Some(surface);
@@ -616,8 +724,14 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        let previous_key = self.pressed_code;
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::Resized(_) => {
+                if let Some(window) = &self.window {
+                    window.request_redraw();
+                }
+            }
             WindowEvent::RedrawRequested => {
                 if let Err(error) = self.draw() {
                     log::error!("Failed to render frame: {error}");
@@ -625,8 +739,8 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
-                // Mouse coordinates are physical pixels, matching the skin buffer.
-                if self.skin.is_some() {
+                // Convert from window pixels to skin coordinates on press.
+                if self.skin.is_some() || self.model.has_touch() {
                     self.cursor_position = Some((position.x, position.y));
                 }
             }
@@ -635,7 +749,7 @@ impl ApplicationHandler for App {
                 button: MouseButton::Left,
                 ..
             } => {
-                if self.skin.is_none() {
+                if self.skin.is_none() && !self.model.has_touch() {
                     return;
                 }
                 match state {
@@ -675,8 +789,12 @@ impl ApplicationHandler for App {
                     }
                     match event.state {
                         ElementState::Pressed => {
-                            self.machine.key_down(key);
-                            self.pressed_code = self.machine.key_code(key);
+                            self.pressed_code = if let Some(machine) = &mut self.machine {
+                                machine.key_down(key);
+                                machine.key_code(key)
+                            } else {
+                                Some(key as u8)
+                            };
                         }
                         ElementState::Released => self.release_key(),
                     }
@@ -684,12 +802,20 @@ impl ApplicationHandler for App {
             }
             _ => {}
         }
+        if self.machine.is_none() && previous_key != self.pressed_code {
+            if let Some(window) = &self.window {
+                window.request_redraw();
+            }
+        }
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(machine) = &mut self.machine else {
+            return;
+        };
         let now = Instant::now();
         if now >= self.next_frame {
-            self.machine.run_frame();
+            machine.run_frame();
             if let Some(window) = &self.window {
                 window.request_redraw();
             }
@@ -701,7 +827,9 @@ impl ApplicationHandler for App {
     /// The dictionary keeps its memory in the flash chip, so the image has to
     /// go back to disk when the window closes.
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
-        write_flash_image(&self.machine, self.flash_path.as_deref());
+        if let Some(machine) = &self.machine {
+            write_flash_image(machine, self.flash_path.as_deref());
+        }
     }
 }
 

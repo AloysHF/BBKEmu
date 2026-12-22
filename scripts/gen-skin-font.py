@@ -49,6 +49,15 @@ CJK_CHARS = (
     # 3xxx/4xxx/5xxx flip-top dictionaries: 书签, 答案, 存词, 四级, 六级, 考研,
     # 口语, 复合, 派生, 通讯.
     "签案存四六考研口合派生讯通外始翻译场灯量明暗"
+    # 3xxx/5xxx/6xxx/9xxx labels: 新英汉, 按汉双解, 游戏, 黄冈宝典, 过级王, 夜光,
+    # 古汉语, U盘, 现代汉语, 明镜, 视.
+    "新按游戏黄冈宝典过级王夜光古盘点代镜视"
+    # 5988 print strip: 电子词典.
+    "电子"
+    # 6980 deck emboss and caption strip: 品质明证 时间见证, 变速.
+    "品质时间见变"
+    # 6988 media tiles and deck pills: 一键通.
+    "一键"
 )
 BRAND_CHARS = "步步高朗文4980"
 
@@ -59,7 +68,7 @@ LATIN_SIZES = [14, 18, 20, 22, 24, 26, 28, 30, 32, 34, 36, 38, 42, 44, 54]
 
 LATIN_CHARS = (
     "".join(chr(c) for c in range(0x20, 0x7F))
-    + "·®°±×÷√−"
+    + "·®°±×÷√−¹²³⁴⁵⁶⁷⁸⁹⁰ˣⁿ⁻πʸ"
     + "‘’“”"
 )
 
@@ -74,6 +83,9 @@ for size in CJK_SIZES:
 for size in BRAND_SIZES:
     for ch in BRAND_CHARS:
         jobs[(ch, size)] = BRAND_FONT
+# Standalone shell preview notice, scaled to fit the LCD.
+for ch in "当前机型未实际支持":
+    jobs.setdefault((ch, 36), CJK_FONT)
 # Oversized wordmarks printed on the colour shells (see res/9588.png).
 for ch in "步步高":
     jobs[(ch, 104)] = BRAND_FONT

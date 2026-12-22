@@ -161,6 +161,12 @@ fn spec(model: &BbkModel) -> SkinSpec {
 /// A-series, four shades at 240x120 for the 7980. Frontends that show the bare
 /// LCD size their buffer and geometry from this.
 pub fn panel_geometry(model: &BbkModel) -> Geometry {
+    if model.id == "9188" {
+        return Geometry::shades(320, 240, 4);
+    }
+    if model.is_s1c33() {
+        return Geometry::rgb565(model.lcd_width.into(), model.lcd_height.into());
+    }
     if let Some(shell) = code_skin::new_shell(model.id) {
         return if shell.colour {
             bbkemu_core::bbk9588::lcd::geometry()
@@ -320,6 +326,9 @@ impl DeviceSkin {
             / spec.device.height;
         let mut canvas = code_skin::Canvas::new(spec.source.width, spec.source.height, 0x00EF_F1F4);
         let keys = (shell.draw)(&mut canvas);
+        if model.is_shell_only() {
+            canvas.preview_notice(model, spec.screen);
+        }
         let pixels = canvas.resize(
             (
                 spec.device.x,
@@ -462,9 +471,19 @@ impl DeviceSkin {
     /// Draw the shell, live LCD and pressed-key feedback, addressed by the
     /// device key code (a matrix position on the 7980).
     pub fn render_into_code(&self, lcd: &Frame, pressed: Option<u8>, output: &mut Vec<u32>) {
-        output.clear();
-        output.extend_from_slice(&self.pixels);
-        self.render_lcd(output, lcd);
+        self.composite(Some(lcd), pressed, output);
+    }
+
+    /// Keep the preview notice visible instead of overlaying a live panel.
+    pub fn render_preview(&self, pressed: Option<u8>, output: &mut Vec<u32>) {
+        self.composite(None, pressed, output);
+    }
+
+    fn composite(&self, lcd: Option<&Frame>, pressed: Option<u8>, output: &mut Vec<u32>) {
+        output.clone_from(&self.pixels);
+        if let Some(lcd) = lcd {
+            self.render_lcd(output, lcd);
+        }
         if let Some(code) = pressed {
             self.darken(output, code);
         }
@@ -475,8 +494,23 @@ impl DeviceSkin {
         self.region_at(x, y).map(|region| region.key)
     }
 
-    /// Translate a window-buffer coordinate into a device key code. For the
-    /// 7980 this is the matrix position the frontend feeds to the board.
+    /// Map a point on the glass to native LCD coordinates.
+    pub fn panel_point(&self, x: usize, y: usize) -> Option<(usize, usize)> {
+        let screen = self.spec.screen;
+        let (x0, y0) = (self.scale_x(screen.x), self.scale_y(screen.y));
+        let (x1, y1) = (
+            self.scale_x(screen.x + screen.width),
+            self.scale_y(screen.y + screen.height),
+        );
+        if !(x0..x1).contains(&x) || !(y0..y1).contains(&y) {
+            return None;
+        }
+        Some((
+            (x - x0) * self.panel.width / (x1 - x0),
+            (y - y0) * self.panel.height / (y1 - y0),
+        ))
+    }
+    /// Map a click to a physical key code.
     pub fn hit_test_code(&self, x: usize, y: usize) -> Option<u8> {
         self.region_at(x, y).map(|region| region.code)
     }
@@ -621,7 +655,7 @@ mod tests {
         assert_eq!(skin.pixels.len(), 128 * 150);
         assert_eq!(
             fingerprint(&skin.pixels),
-            0x8338_e6ba_477d_8bc8,
+            0xe50d_a6d3_b2da_e20f,
             "the A4980 shell changed; re-check every measured coordinate"
         );
     }

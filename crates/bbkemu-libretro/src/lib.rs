@@ -64,18 +64,18 @@ const RETRO_MEMORY_SYSTEM_RAM: u32 = 2;
 const RETROK_RETURN: u32 = 13;
 const RETROK_ESCAPE: u32 = 27;
 const RETROK_SPACE: u32 = 32;
-const RETROK_LEFT: u32 = 0x250;
-const RETROK_UP: u32 = 0x251;
-const RETROK_RIGHT: u32 = 0x252;
-const RETROK_DOWN: u32 = 0x253;
-#[allow(dead_code)]
+const RETROK_UP: u32 = 273;
+const RETROK_DOWN: u32 = 274;
+const RETROK_RIGHT: u32 = 275;
+const RETROK_LEFT: u32 = 276;
 const RETROK_A: u32 = 97;
-#[allow(dead_code)]
 const RETROK_Z: u32 = 122;
+const RETROK_0: u32 = 48;
+const RETROK_9: u32 = 57;
 const RETROK_BACKSPACE: u32 = 8;
 const RETROK_DELETE: u32 = 127;
-const RETROK_PAGEUP: u32 = 0x254;
-const RETROK_PAGEDOWN: u32 = 0x255;
+const RETROK_PAGEUP: u32 = 280;
+const RETROK_PAGEDOWN: u32 = 281;
 /// SDL 1.2 `SDLK_F1`, i.e. the RetroArch `RETROK_F1` value.
 const RETROK_F1: u32 = 282;
 
@@ -241,6 +241,8 @@ struct RetroVariable {
 // is never mutated; the table is shared read-only with the frontend.
 unsafe impl Sync for RetroVariable {}
 
+const MODEL_OPTION: &CStr = c"BBK Model; 4980|4988|6988|7980|9588|9388|9188|9288|9288S|9288T|9688";
+
 /// Core options in the libretro `Label; choice1|choice2` format.
 ///
 /// The strings must outlive the core: RetroArch keeps the `retro_variable`
@@ -250,7 +252,7 @@ unsafe impl Sync for RetroVariable {}
 static CORE_OPTION_VARIABLES: &[RetroVariable] = &[
     RetroVariable {
         key: c"bbkemu_model".as_ptr(),
-        value: c"BBK Model; 4980|4988|7980|9588|9388".as_ptr(),
+        value: MODEL_OPTION.as_ptr(),
     },
     #[cfg(not(target_os = "emscripten"))]
     RetroVariable {
@@ -435,6 +437,14 @@ fn restore_battery_save(emu: &mut Emulator, path: &Path) {
 /// Write the full flash chip of a dictionary session back to the save directory.
 #[allow(static_mut_refs)]
 fn persist_flash_image() {
+    if let Some(board) = (unsafe { EMULATOR.as_ref() }).and_then(Machine::s1c33) {
+        if let Some(path) = unsafe { FLASH_IMAGE_PATH.as_deref() } {
+            if let Err(e) = board.save_blocks(path) {
+                log::error!("Cannot save NAND changes: {e}")
+            }
+        }
+        return;
+    }
     let Some(path) = (unsafe { FLASH_IMAGE_PATH.clone() }) else {
         return;
     };
@@ -835,7 +845,14 @@ pub extern "C" fn retro_set_input_state(cb: RetroInputStateT) {
 
 /// Map RetroArch keyboard key to BBK key
 fn map_keyboard_to_bbk_key(keycode: u32) -> Option<BbkKey> {
+    use BbkKey::*;
+    const LETTERS: [BbkKey; 26] = [
+        A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q, R, S, T, U, V, W, X, Y, Z,
+    ];
+    const DIGITS: [BbkKey; 10] = [Key0, Key1, Key2, Key3, Key4, Key5, Key6, Key7, Key8, Key9];
     match keycode {
+        RETROK_A..=RETROK_Z => Some(LETTERS[(keycode - RETROK_A) as usize]),
+        RETROK_0..=RETROK_9 => Some(DIGITS[(keycode - RETROK_0) as usize]),
         RETROK_RETURN => Some(BbkKey::Enter),
         RETROK_ESCAPE => Some(BbkKey::Exit),
         RETROK_SPACE => Some(BbkKey::Space),
@@ -849,6 +866,23 @@ fn map_keyboard_to_bbk_key(keycode: u32) -> Option<BbkKey> {
         RETROK_F1 => Some(BbkKey::OnOff),
         _ => None,
     }
+}
+
+#[test]
+fn keyboard_lookup_and_navigation() {
+    for (code, expected) in [
+        (101, BbkKey::E),
+        (97, BbkKey::A),
+        (99, BbkKey::C),
+        (104, BbkKey::H),
+        (48, BbkKey::Key0),
+        (57, BbkKey::Key9),
+        (275, BbkKey::Right),
+        (281, BbkKey::PgDn),
+    ] {
+        assert_eq!(map_keyboard_to_bbk_key(code), Some(expected));
+    }
+    assert_eq!(map_keyboard_to_bbk_key(0x165), None);
 }
 
 /// Keyboard callback function
@@ -912,8 +946,10 @@ pub unsafe extern "C" fn retro_get_system_av_info(info: *mut RetroSystemAvInfo) 
         #[cfg(target_os = "emscripten")]
         let geometry = {
             let (width, height) = match EMULATOR.as_ref() {
-                Some(machine) if machine.is_7980() => (240, 120),
-                Some(machine) if machine.is_jz47x0() => (240, 320),
+                Some(machine) => (
+                    machine.model().lcd_width.into(),
+                    machine.model().lcd_height.into(),
+                ),
                 _ => (159, 96),
             };
             RetroGameGeometry {
@@ -975,8 +1011,7 @@ pub unsafe extern "C" fn retro_load_game(info: *const RetroGameInfo) -> bool {
         #[cfg(not(target_os = "emscripten"))]
         let bbk_model = selected_model();
         let is_7980 = bbk_model.id == model::MODEL_7980.id;
-        let is_jz47x0 =
-            bbk_model.id == model::MODEL_9588.id || bbk_model.id == model::MODEL_9388.id;
+        let is_jz47x0 = matches!(bbk_model.id, "9588" | "9388" | "9688");
 
         let content_path = if info.is_null() || (*info).path.is_null() {
             None
@@ -1001,8 +1036,42 @@ pub unsafe extern "C" fn retro_load_game(info: *const RetroGameInfo) -> bool {
         let needs_model = EMULATOR
             .as_ref()
             .is_none_or(|machine| machine.model().id != bbk_model.id);
-        if needs_model || is_7980 || is_jz47x0 {
-            let machine = if is_jz47x0 {
+        if needs_model || is_7980 || is_jz47x0 || bbk_model.is_s1c33() || bbk_model.id == "9188" {
+            let machine = if bbk_model.id == "9688" {
+                match firmware_root()
+                    .ok_or_else(|| "Missing system directory".to_string())
+                    .and_then(|dir| Machine::boot_9688(&dir, content.take()))
+                {
+                    Ok(board) => board,
+                    Err(e) => return fail(&e),
+                }
+            } else if bbk_model.id == "9188" {
+                match firmware_root()
+                    .ok_or_else(|| "Missing system directory".to_string())
+                    .and_then(|dir| Machine::boot_9188(&dir, content.take()))
+                {
+                    Ok(board) => board,
+                    Err(e) => return fail(&e),
+                }
+            } else if bbk_model.is_s1c33() {
+                let image = match content.take() {
+                    Some(image) => image,
+                    None => match firmware_root()
+                        .ok_or("missing system directory".to_string())
+                        .and_then(|dir| firmware::load_s1c33(&dir, bbk_model))
+                    {
+                        Ok(image) => image,
+                        Err(e) => return fail(&e),
+                    },
+                };
+                match Machine::boot_s1c33(bbk_model, image, get_save_directory().as_deref()) {
+                    Ok((board, path)) => {
+                        FLASH_IMAGE_PATH = path;
+                        board
+                    }
+                    Err(e) => return fail(&e),
+                }
+            } else if is_jz47x0 {
                 // The NAND image is the whole system: a content file is the
                 // dump itself, otherwise it is read from the system directory.
                 let image = match content.take() {
@@ -1168,26 +1237,20 @@ pub unsafe extern "C" fn retro_load_game(info: *const RetroGameInfo) -> bool {
             );
         }
 
-        if is_jz47x0 {
+        if is_jz47x0 || bbk_model.is_s1c33() || bbk_model.id == "9188" {
             // The joypad's directions, A and B land on the seven keys the
             // JZ47x0 panel carries; the A-series faces have no such pin.
             apply_joypad_remapping_for_model(bbk_model);
             log_message(
                 RETRO_LOG_INFO,
-                &format!(
-                    "BBKEmu: {} firmware booted (content is the NAND image)",
-                    bbk_model.id
-                ),
+                &format!("BBKEmu: {} firmware booted", bbk_model.id),
             );
             return true;
         }
 
         if is_7980 {
             apply_joypad_remapping_for_model(bbk_model);
-            log_message(
-                RETRO_LOG_INFO,
-                "BBKEmu: 7980 firmware booted (content is the NAND image)",
-            );
+            log_message(RETRO_LOG_INFO, "BBKEmu: 7980 firmware booted");
             return true;
         }
 
@@ -1344,6 +1407,24 @@ pub extern "C" fn retro_run() {
 
                 // 2. Handle joypad input
                 if let Some(input_cb) = INPUT_STATE_CB {
+                    if machine.model().has_touch() {
+                        const POINTER: u32 = 6;
+                        let point = if input_cb(0, POINTER, 0, 2) != 0 {
+                            let axis = |id| (input_cb(0, POINTER, 0, id) as i32 + 32768) as usize;
+                            let (x, y) = (axis(0), axis(1));
+                            #[cfg(not(target_os = "emscripten"))]
+                            let point = PRESENTATION.as_ref().and_then(|p| p.panel_point(x, y));
+                            #[cfg(target_os = "emscripten")]
+                            let point = Some((
+                                x * machine.model().lcd_width as usize / 65536,
+                                y * machine.model().lcd_height as usize / 65536,
+                            ));
+                            point
+                        } else {
+                            None
+                        };
+                        machine.set_touch(point);
+                    }
                     // Check if previously pressed button is still held
                     if JOYPAD_PRESSED >= 0 {
                         if input_cb(0, RETRO_DEVICE_JOYPAD, 0, JOYPAD_PRESSED as u32) == 0 {
@@ -1772,6 +1853,35 @@ mod save_state_tests {
 #[cfg(test)]
 mod model_scan_tests {
     use super::*;
+
+    #[test]
+    fn android_profile_matches_model_choices_and_firmware_folders() {
+        let profile: serde_json::Value =
+            serde_json::from_str(include_str!("../android.json")).unwrap();
+        let option = &profile["boot_options"][0];
+        assert_eq!(option["key"], "bbkemu_model");
+        assert_eq!(option["game_values"], serde_json::json!(["4980", "4988"]));
+        let values = MODEL_OPTION.to_str().unwrap();
+        let choices: Vec<_> = values
+            .strip_prefix("BBK Model; ")
+            .unwrap()
+            .split('|')
+            .collect();
+        assert_eq!(option["values"], serde_json::json!(choices));
+        let mut folders = std::collections::BTreeSet::new();
+        for file in profile["firmware"].as_array().unwrap() {
+            let path = file["file"].as_str().unwrap();
+            let parts: Vec<_> = path.split('/').collect();
+            assert_eq!(
+                parts.len(),
+                3,
+                "RetroDroid groups by immediate parent: {path}"
+            );
+            assert_eq!(parts[0], "bbkemu");
+            folders.insert(parts[1]);
+        }
+        assert_eq!(folders, choices.into_iter().collect());
+    }
 
     fn temp_root(name: &str) -> PathBuf {
         let root = std::env::temp_dir().join(format!(

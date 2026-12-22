@@ -31,6 +31,15 @@ from a fixed, case-sensitive location below the system directory:
     ├── 7980/
     │   ├── syscode.bin
     │   └── nand.bin      # optional
+    ├── 6988/系统/数据/kernel.bin
+    ├── 6988/系统/程序/
+    ├── 9188/9188_OS2.abs
+    ├── 9188/系统恢复目录/
+    ├── 9288/nand.bin
+    ├── 9288S/nand.bin
+    ├── 9288T/nand.bin
+    ├── 9688/底层升级4740/C100.bin
+    ├── 9688/系统数据/
     ├── 9588/
     │   └── nand.bin      # whole system
     └── 9388/
@@ -47,6 +56,26 @@ bbk-emu path/to/game.gam
 # Another firmware root and model
 bbk-emu path/to/game.gam --system-dir /path/to/system --model 4988
 ```
+
+### Shell previews
+
+The standalone app can display the 3288, 3289, 3680, 3980, 3988, 4668,
+4680, 5980, 5988 and 6980 without firmware. For example, run the following
+from the repository root.
+
+```sh
+cargo run --release -p bbkemu -- --system-dir tmp/roms -m 5988
+bbk-emu -m 5988 --screenshot 5988.png
+```
+
+The LCD shows the model number and “当前机型未实际支持” (emulation unavailable).
+The keys highlight when pressed. There is no running CPU, game loading,
+or save data. The preview always shows the whole device, including when
+`--lcd-only` is set. F12, `--frames` and `--screenshot` capture the full
+preview at the selected scale.
+
+This mode is limited to the models listed above. A missing firmware file
+on an emulated model still produces a startup error.
 
 ### The 7980 study machine
 
@@ -73,6 +102,22 @@ the serial download path that would fill the gap is not emulated.
 The 7980 has no save state, no cheat engine and no audio output yet, so `F5`,
 `F8` and `--cheat` do not apply to it; the `--swap-lcd`, `--cpu-rate` and
 `--timer-rate` options are A-series only as well.
+
+### The 6988 and 9188 dictionaries
+
+Copy the complete [6988 system tree](9x88.md#6988) and run
+`bbk-emu --model 6988 --system-dir system --nand-save saves`.
+Use Enter to open the calendar and Backspace to return to the desktop.
+
+Use `--model 9188` to test [9188 OS startup](9x88.md#9188).
+
+Run `bbk-emu --model 9688 --system-dir system` with the [V2.32 recovery package](9x88.md#9688). The desktop opens without manual calibration.
+
+### The 9288 family
+
+Run `bbk-emu --model 9288 --system-dir system --nand-save saves`.
+Use Enter to acknowledge the clock prompt and the arrow keys to navigate.
+See [firmware setup](9x88.md) for image formats and limitations.
 
 ### The 9588 and 9388 dictionaries
 
@@ -134,12 +179,14 @@ bbk-emu [OPTIONS] [GAME_PATH]
 | `--system-dir <DIR>` | path | `system` | Root directory of the firmware tree (`<DIR>/bbkemu/<model>/`). |
 | `-s, --scale <N>` | `1`–`16` | `4` | Integer scaling factor for the window. |
 | `-f, --fullscreen` | flag | off | Run in borderless fullscreen at the desktop resolution. |
-| `-m, --model <MODEL>` | `4980`, `4988`, `7980`, `9588`, `9388` | `4980` | BBK model to emulate; also selects the firmware folder. |
+| `-m, --model <MODEL>` | `4980`, `4988`, `6988`, `7980`, `9188`, `9288`, `9288S`, `9288T`, `9688`, `9588`, `9388` | `4980` | Select a firmware folder. The [shell preview models](#shell-previews) are also accepted. |
 | `-d, --debug` | flag | off | Enable debug logging output. |
 | `-o, --output <PATH>` | path | `output.png` | Output file path for headless mode screenshots. |
 | `--frames <N>` | integer | — | Run headless for N frames, save screenshot, then exit. |
 | `--swap-lcd` | flag | off | Swap LCD width and height for landscape display. |
-| `--lcd-only` | flag | off | Show only the LCD (159×96, 240×120 for the 7980, 240×320 for the 9588/9388) instead of the whole device. |
+| `--export-retrodroid <DIR>` | directory | off | Export the 6988, 9188 or 9688 recovery files to a new `<DIR>/<model>/` and exit. See [RetroDroid setup](Android-Libretro-Core.md#firmware-setup). |
+| `--nand-save <DIR>` | directory | off | Store S1C33 NAND changes separately from the dump. |
+| `--lcd-only` | flag | off | Show only the LCD (159×96, 240×120 for the 7980, 320×240 for the 9188/9288, 160×240 for the 9288S, 240×160 for the 6988/9288T, 240×320 for the 9588/9388/9688) instead of the whole device. |
 | `--cpu-rate <N>` | `0.25`–`8.0` | `1.0` | CPU clock rate multiplier. |
 | `--timer-rate <N>` | `0.25`–`8.0` | `1.0` | Timer clock rate multiplier. |
 | `--key-repeat-interval <N>` | integer (ms) | `0` | Minimum key repeat interval in milliseconds (0 = no limit). |
@@ -227,8 +274,8 @@ Use `--lcd-only` to keep the original display-only window:
 bbk-emu game.gam --lcd-only
 ```
 
-Headless (`--frames`) and screenshot (`--screenshot`) modes always save a plain
-LCD image, regardless of `--lcd-only`.
+For emulated models, `--frames` and `--screenshot` save the LCD image.
+[Shell previews](#shell-previews) save the whole device.
 
 ## LCD Orientation
 

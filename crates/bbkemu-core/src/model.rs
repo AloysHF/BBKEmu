@@ -232,51 +232,42 @@ pub const MODEL_6980: BbkModel = BbkModel {
     panel_shades: [0x005C_655B, 0x0010_1410, 0, 0],
 };
 
-/// BBK 6988. A monochrome flip-top dictionary. Its board is not wired up yet,
-/// so only the id, name and panel size are meaningful; the panel size is
-/// inferred from the reference art (159x96 like the A-series).
+/// BBK 6988 with a landscape four-shade panel.
 pub const MODEL_6988: BbkModel = BbkModel {
     id: "6988",
     name: "6988",
-    lcd_width: 159,
-    lcd_height: 96,
+    lcd_width: 240,
+    lcd_height: 160,
     bank_sys_d: 0,
     entry_point: 0,
     // Sampled from the unpowered glass in res/6988.png.
     panel_shades: [0x006D_7864, 0x0010_1410, 0, 0],
 };
 
-/// BBK 9188. A monochrome flip-top dictionary. Its board is not wired up yet,
-/// so only the id, name and panel size are meaningful; the panel size is
-/// inferred from the reference art (159x96 like the A-series).
+/// BBK 9188 with a four-shade landscape display.
 pub const MODEL_9188: BbkModel = BbkModel {
     id: "9188",
     name: "9188",
-    lcd_width: 159,
-    lcd_height: 96,
+    lcd_width: 320,
+    lcd_height: 240,
     bank_sys_d: 0,
     entry_point: 0,
-    // Sampled from the unpowered glass in res/9188.png.
-    panel_shades: [0x0094_A29C, 0x0010_1410, 0, 0],
+    panel_shades: [0x0094_A29C, 0x0068_756F, 0x003C_4540, 0x0010_1410],
 };
 
-/// BBK 9288. A monochrome flip-top dictionary. Its board is not wired up yet,
-/// so only the id, name and panel size are meaningful; the panel size is
-/// inferred from the reference art (159x96 like the A-series).
+/// BBK 9288 with a landscape S1C33 LCD controller.
 pub const MODEL_9288: BbkModel = BbkModel {
     id: "9288",
     name: "9288",
-    lcd_width: 159,
-    lcd_height: 96,
+    lcd_width: 320,
+    lcd_height: 240,
     bank_sys_d: 0,
     entry_point: 0,
     // Sampled from the unpowered glass in res/9288.png.
     panel_shades: [0x0088_9E95, 0x0010_1410, 0, 0],
 };
 
-/// BBK 9688. A direct-colour portrait dictionary. Its board is not wired up
-/// yet, so only the id, name and panel size are meaningful; the panel size is
-/// inferred from the reference art (240x320 colour like the 9588).
+/// BBK 9688 with a portrait RGB565 touch panel.
 pub const MODEL_9688: BbkModel = BbkModel {
     id: "9688",
     name: "9688",
@@ -288,33 +279,47 @@ pub const MODEL_9688: BbkModel = BbkModel {
     panel_shades: [0; 4],
 };
 
-/// BBK 9288T. A monochrome flip-top dictionary. Its board is not wired up yet,
-/// so only the id, name and panel size are meaningful; the panel size is
-/// inferred from the reference art (159x96 like the A-series).
+/// BBK 9288T with a 240 by 160 landscape panel.
 pub const MODEL_9288T: BbkModel = BbkModel {
     id: "9288T",
     name: "9288T",
-    lcd_width: 159,
-    lcd_height: 96,
+    lcd_width: 240,
+    lcd_height: 160,
     bank_sys_d: 0,
     entry_point: 0,
     // Sampled from the unpowered glass in res/9288T.png.
     panel_shades: [0x0080_9696, 0x0010_1410, 0, 0],
 };
 
-/// BBK 9288S. A direct-colour portrait dictionary. Its board is not wired up
-/// yet, so only the id, name and panel size are meaningful; the panel size is
-/// inferred from the reference art (240x320 colour like the 9588).
+/// BBK 9288S with a portrait grayscale touch panel.
 pub const MODEL_9288S: BbkModel = BbkModel {
     id: "9288S",
     name: "9288S",
-    lcd_width: 240,
-    lcd_height: 320,
+    lcd_width: 160,
+    lcd_height: 240,
     bank_sys_d: 0,
     entry_point: 0,
     // A colour panel has no shade palette; the entries stay empty.
     panel_shades: [0; 4],
 };
+
+impl BbkModel {
+    /// Models with a measured shell but no emulated board.
+    pub fn is_shell_only(&self) -> bool {
+        matches!(
+            self.id,
+            "3288" | "3289" | "3680" | "3980" | "3988" | "4668" | "4680" | "5980" | "5988" | "6980"
+        )
+    }
+
+    pub fn has_touch(&self) -> bool {
+        matches!(self.id, "9288S" | "9688")
+    }
+
+    pub fn is_s1c33(&self) -> bool {
+        matches!(self.id, "6988" | "9288" | "9288S" | "9288T")
+    }
+}
 
 /// Look up a model by its stable id. Names are matched byte-for-byte; the
 /// same lowercase ids name the model folders below the system directory.
@@ -338,8 +343,8 @@ pub fn from_id(id: &str) -> Option<&'static BbkModel> {
         "6988" => Some(&MODEL_6988),
         "9188" => Some(&MODEL_9188),
         "9288" => Some(&MODEL_9288),
-        "9288S" => Some(&MODEL_9288S),
-        "9288T" => Some(&MODEL_9288T),
+        "9288S" | "9288s" => Some(&MODEL_9288S),
+        "9288T" | "9288t" => Some(&MODEL_9288T),
         "9688" => Some(&MODEL_9688),
         _ => None,
     }

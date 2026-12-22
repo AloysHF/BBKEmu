@@ -143,46 +143,6 @@ pub(super) fn key(
     add_key(keys, code, x, y, width, height);
 }
 
-/// A row of evenly spaced keys between `x0` and `x1` (source space). `labels`
-/// and `codes` must be the same length.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn row(
-    canvas: &mut Canvas,
-    keys: &mut Vec<KeyRegion>,
-    y: i32,
-    x0: i32,
-    x1: i32,
-    height: i32,
-    radius: i32,
-    look: &Cap,
-    labels: &[&str],
-    codes: &[BbkKey],
-    label_size: u8,
-) {
-    let count = labels.len().min(codes.len());
-    if count == 0 {
-        return;
-    }
-    let step = (x1 - x0) / count as i32;
-    let width = step * 84 / 100;
-    for index in 0..count {
-        let x = x0 + step * index as i32 + step / 2;
-        key(
-            canvas,
-            keys,
-            codes[index],
-            x,
-            y,
-            width,
-            height,
-            radius,
-            look,
-            labels[index],
-            label_size,
-        );
-    }
-}
-
 /// Centred printed text on the shell (brand, model number, captions).
 pub(super) fn text(canvas: &mut Canvas, text: &str, x: i32, y: i32, size: u8, color: u32) {
     canvas.text_centered(text, x, y, size, color);

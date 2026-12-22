@@ -6,6 +6,7 @@
 
 pub mod audio;
 pub mod bbk7980;
+mod bbk9188;
 pub mod bbk9588;
 pub mod cheat;
 pub mod cpu;
@@ -19,6 +20,8 @@ pub mod lcd;
 pub mod machine;
 pub mod memory;
 pub mod model;
+mod recovery;
+pub mod s1c33;
 pub mod save;
 
 pub use emulator::Emulator;
