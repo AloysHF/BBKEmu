@@ -1321,6 +1321,8 @@ pub extern "C" fn retro_unload_game() {
         unsafe {
             BATTERY_SAVE_PATH = None;
             FLASH_IMAGE_PATH = None;
+            // A subsequent load may switch between dictionary and game flash layouts.
+            EMULATOR = None;
         }
     });
 }

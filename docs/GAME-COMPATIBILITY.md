@@ -10,7 +10,13 @@ and runs the applications in its NAND, so none has `.gam` entries here.
 
 | Category | Count | Pass | Warn | Fail |
 |----------|-------|------|------|------|
-| All Games | 152 | 149 | 3 | 0 |
+| A4980, A4988 and 5980 (each) | 152 | 150 | 2 | 0 |
+| 5980 CD samples (separate set) | 44 | 44 | 0 | 0 |
+
+The table below covers the shared 152-game catalogue. The 44 CD files
+include a save utility and may overlap the catalogue. Each pass checks
+for a nonuniform LCD at frame 600. Longer play, sound and saves require
+separate testing.
 
 **Legend:**
 - ✅ **Pass** — Game loads and displays content within 600 frames
@@ -35,7 +41,7 @@ and runs the applications in its NAND, so none has `.gam` entries here.
 | 10 | 伏魔记 | 伏魔记.gam | ![伏魔记](images/伏魔记.png) | ✅ Pass | |
 | 11 | 伏魔记(有声版) | 伏魔记(有声版).gam | ![伏魔记(有声版)](images/伏魔记(有声版).png) | ✅ Pass | |
 | 12 | 伏魔记 加秘籍 | 伏魔记 加秘籍.gam | ![伏魔记 加秘籍](<images/伏魔记 加秘籍.png>) | ✅ Pass | |
-| 13 | 伏魔记-伏魔记外传 | 伏魔记-伏魔记外传.gam | ![伏魔记-伏魔记外传](images/伏魔记-伏魔记外传.png) | ⚠️ Warn | Blank frame at 600 frames |
+| 13 | 伏魔记-伏魔记外传 | 伏魔记-伏魔记外传.gam | ![伏魔记-伏魔记外传](images/伏魔记-伏魔记外传.png) | ✅ Pass | |
 | 14 | 伏魔记-新护神记 | 伏魔记-新护神记.gam | ![伏魔记-新护神记](images/伏魔记-新护神记.png) | ✅ Pass | |
 | 15 | 伏魔记-清风传 | 伏魔记-清风传.gam | ![伏魔记-清风传](images/伏魔记-清风传.png) | ✅ Pass | |
 | 16 | 伏魔记-游戏王 | 伏魔记-游戏王.gam | ![伏魔记-游戏王](images/伏魔记-游戏王.png) | ✅ Pass | |
@@ -50,12 +56,12 @@ and runs the applications in its NAND, so none has `.gam` entries here.
 | 25 | 剑缘-第一部 | 剑缘-第一部.gam | ![剑缘-第一部](images/剑缘-第一部.png) | ✅ Pass | |
 | 26 | 十字之门 | 十字之门.gam | ![十字之门](images/十字之门.png) | ✅ Pass | |
 | 27 | 同福奇缘 | 同福奇缘.gam | ![同福奇缘](images/同福奇缘.png) | ✅ Pass | |
-| 28 | 地牢围攻 | 地牢围攻.gam | ![地牢围攻](images/地牢围攻.png) | ⚠️ Warn | Blank frame at 600 frames |
+| 28 | 地牢围攻 | 地牢围攻.gam | ![地牢围攻](images/地牢围攻.png) | ✅ Pass | |
 | 29 | 基督山传奇 | 基督山传奇.gam | ![基督山传奇](images/基督山传奇.png) | ✅ Pass | |
 | 30 | 天之骄子 | 天之骄子.gam | ![天之骄子](images/天之骄子.png) | ✅ Pass | |
 | 31 | 天之骄子终曲版 | 天之骄子终曲版.gam | ![天之骄子终曲版](images/天之骄子终曲版.png) | ✅ Pass | |
-| 32 | 妖 传说 | 妖 传说.gam | ![妖 传说](<images/妖 传说.png>) | ⚠️ Warn | Blank frame at 600 frames |
-| 33 | 妖·传说终曲版 | 妖·传说终曲版.gam | ![妖·传说终曲版](images/妖·传说终曲版.png) | ⚠️ Warn | Blank frame at 600 frames |
+| 32 | 妖 传说 | 妖 传说.gam | ![妖 传说](<images/妖 传说.png>) | ✅ Pass | |
+| 33 | 妖·传说终曲版 | 妖·传说终曲版.gam | ![妖·传说终曲版](images/妖·传说终曲版.png) | ✅ Pass | |
 | 34 | 封魔录 | 封魔录.gam | ![封魔录](images/封魔录.png) | ✅ Pass | |
 | 35 | 将门风云 | 将门风云.gam | ![将门风云](images/将门风云.png) | ✅ Pass | |
 | 36 | 少年行 | 少年行.gam | ![少年行](images/少年行.png) | ✅ Pass | |
@@ -82,7 +88,7 @@ and runs the applications in its NAND, so none has `.gam` entries here.
 | 57 | 牛妞历险记 | 牛妞历险记.gam | ![牛妞历险记](images/牛妞历险记.png) | ✅ Pass | |
 | 58 | 王氏传 | 王氏传.gam | ![王氏传](images/王氏传.png) | ✅ Pass | |
 | 59 | 生命女神之暗之诅咒 | 生命女神之暗之诅咒.gam | ![生命女神之暗之诅咒](images/生命女神之暗之诅咒.png) | ✅ Pass | |
-| 60 | 诸神黄昏 | 诸神黄昏.gam | ![诸神黄昏](images/诸神黄昏.png) | ⚠️ Warn | Blank frame at 600 frames |
+| 60 | 诸神黄昏 | 诸神黄昏.gam | ![诸神黄昏](images/诸神黄昏.png) | ✅ Pass | |
 | 61 | 豪斯 | 豪斯.gam | ![豪斯](images/豪斯.png) | ✅ Pass | |
 | 62 | 金庸群侠传 | 金庸群侠传.gam | ![金庸群侠传](images/金庸群侠传.png) | ✅ Pass | |
 | 63 | 金庸群侠传终曲版 | 金庸群侠传终曲版.gam | ![金庸群侠传终曲版](images/金庸群侠传终曲版.png) | ✅ Pass | |
@@ -120,7 +126,7 @@ and runs the applications in its NAND, so none has `.gam` entries here.
 | 6 | 升级 | 升级.gam | ![升级](images/升级.png) | ✅ Pass | |
 | 7 | 华容道 | 华容道.gam | ![华容道](images/华容道.png) | ✅ Pass | |
 | 8 | 对对碰 | 对对碰.gam | ![对对碰](images/对对碰.png) | ✅ Pass | |
-| 9 | 幸运花 | 幸运花.gam | ![幸运花](images/幸运花.png) | ⚠️ Warn | Blank frame at 600 frames |
+| 9 | 幸运花 | 幸运花.gam | ![幸运花](images/幸运花.png) | ✅ Pass | |
 | 10 | 平面魔方 | 平面魔方.gam | ![平面魔方](images/平面魔方.png) | ✅ Pass | |
 | 11 | 扫雷 | 扫雷.gam | ![扫雷](images/扫雷.png) | ✅ Pass | |
 | 12 | 拱猪 | 拱猪.gam | ![拱猪](images/拱猪.png) | ✅ Pass | |
@@ -189,7 +195,7 @@ and runs the applications in its NAND, so none has `.gam` entries here.
 | 1 | 步步高网友俱乐部 | 步步高网友俱乐部.gam | ![步步高网友俱乐部](images/步步高网友俱乐部.png) | ✅ Pass | |
 | 2 | 新能源危机 | 新能源危机.gam | ![新能源危机](images/新能源危机.png) | ✅ Pass | |
 | 3 | 最终幻想 | 最终幻想.gam | ![最终幻想](images/最终幻想.png) | ✅ Pass | |
-| 4 | 我的世界 | 我的世界.gam | ![我的世界](images/我的世界.png) | ⚠️ Warn | Blank frame at 600 frames |
+| 4 | 我的世界 | 我的世界.gam | ![我的世界](images/我的世界.png) | ✅ Pass | |
 
 ## Known Issues
 
@@ -204,7 +210,6 @@ The following games display a blank frame after 600 frames. This may be expected
 |------|-------|
 | 伏魔记-魔道传奇 | May require user input |
 | 伏魔迷宫 | May require user input |
-| 幸运花 | May require user input |
 
 ## Testing Methodology
 

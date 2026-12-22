@@ -127,6 +127,10 @@ impl CheatEngine {
 
     /// Apply all enabled cheats to memory
     pub fn apply_cheats(&self, ram: &mut [u8], flash: &mut [u8]) {
+        self.apply_mapped(ram, flash, false);
+    }
+
+    pub(crate) fn apply_mapped(&self, ram: &mut [u8], flash: &mut [u8], game: bool) {
         for cheat in self.cheats.values() {
             if !cheat.enabled {
                 continue;
@@ -138,9 +142,10 @@ impl CheatEngine {
             if addr < ram.len() {
                 ram[addr] = cheat.value;
             }
-            // Flash addresses (0x200000 - 0x3FFFFF, mapped to flash array starting at 0)
+            // Use the same physical addresses as the CPU.
             else if (0x200000..0x400000).contains(&addr) {
-                let flash_addr = addr - 0x200000;
+                let flash_addr =
+                    crate::memory::flash_index(cheat.address - 0x200000, game) as usize;
                 if flash_addr < flash.len() {
                     flash[flash_addr] = cheat.value;
                 }

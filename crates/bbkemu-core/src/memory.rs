@@ -70,13 +70,11 @@ pub mod registers {
 
 /// Array index of a flash address.
 ///
-/// The last 32 KiB of the device is the battery-backed save area; it is kept
-/// rotated to the front of the array, so accesses to it are offset by 0x8000.
-/// Every other address maps straight through: shifting the whole device would
-/// move a program/erase of the system header into the next sector and leave
-/// the firmware polling a sector it never erased.
-fn flash_index(addr: u32) -> u32 {
-    if addr >= FLASH_SIZE as u32 - 0x8000 {
+/// A game reserves the first 32 KiB of the array for battery saves, so its
+/// file system starts after that prefix. Keep dictionary images in their
+/// existing on-disk layout, where only the last sector wraps to the front.
+pub(crate) fn flash_index(addr: u32, game: bool) -> u32 {
+    if game || addr >= FLASH_SIZE as u32 - 0x8000 {
         (addr + 0x8000) % FLASH_SIZE as u32
     } else {
         addr
@@ -166,6 +164,7 @@ pub struct Memory {
     pub ram: Vec<u8>,
     /// Flash (2 MiB)
     pub flash: Vec<u8>,
+    pub(crate) game_flash: bool,
     /// 5980 dictionary banks, selected by PB7:6.
     pub(crate) rom_4: Option<Vec<u8>>,
     /// Font ROM (2 MiB, optional - loaded from 8.BIN)
@@ -192,6 +191,7 @@ impl Memory {
         Self {
             ram: vec![0; RAM_SIZE],
             flash: vec![0xFF; FLASH_SIZE],
+            game_flash: false,
             rom_4: None,
             rom_8: None,
             rom_e: None,
@@ -431,7 +431,9 @@ impl Memory {
     /// Read from flash
     fn read_flash(&self, addr: u32) -> u8 {
         match self.flash_cmd {
-            FlashCmd::Normal | FlashCmd::ByteProgram => self.flash[flash_index(addr) as usize],
+            FlashCmd::Normal | FlashCmd::ByteProgram => {
+                self.flash[flash_index(addr, self.game_flash) as usize]
+            }
             // Software ID and CFI query share the same info table
             FlashCmd::SoftwareId | FlashCmd::CfiQuery => {
                 // Full CFI/Software ID info block (0x35 bytes)
@@ -505,7 +507,7 @@ impl Memory {
                 if self.flash_cmd == FlashCmd::ByteProgram {
                     self.flash_cmd = FlashCmd::Normal;
                     self.flash_cycles = 0;
-                    self.flash[flash_index(addr) as usize] = val;
+                    self.flash[flash_index(addr, self.game_flash) as usize] = val;
                 } else if addr == 0x5555 && val == 0xAA {
                     self.flash_cycles += 1;
                 }
@@ -521,14 +523,14 @@ impl Memory {
                         // Sector-Erase: the 4 KiB around the address.
                         let sector = addr & 0x1FF000;
                         for a in sector..sector + 0x1000 {
-                            self.flash[flash_index(a) as usize] = 0xFF;
+                            self.flash[flash_index(a, self.game_flash) as usize] = 0xFF;
                         }
                     }
                     0x50 => {
                         // Block-Erase: the 64 KiB around the address.
                         let block = addr & 0x1F0000;
                         for a in block..block + 0x10000 {
-                            self.flash[flash_index(a) as usize] = 0xFF;
+                            self.flash[flash_index(a, self.game_flash) as usize] = 0xFF;
                         }
                     }
                     _ => {}
