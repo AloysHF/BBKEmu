@@ -352,6 +352,10 @@ keeping the 60 Hz panel clock running while the CPU waits for an interrupt.
 
 ## Game Compatibility
 
+Start without a card to play firmware games. See the
+[model-specific launch steps and gameplay checks](docs/GAME-COMPATIBILITY.md#firmware-games),
+including Eros方块 on the 4980, 4988 and 5980.
+
 Game resources can be downloaded from [Baidu Netdisk](https://pan.baidu.com/s/1xazePiM1d9Nxhxz23UL4zA?pwd=aloy).
 
 For detailed game list with screenshots and compatibility status, see [Game Compatibility](docs/GAME-COMPATIBILITY.md).

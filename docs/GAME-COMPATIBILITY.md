@@ -2,11 +2,35 @@
 
 All 152 BBK games in the test suite load and run without fatal errors. Each game was tested by launching the emulator, loading the GAM file, running for 600 frames (~10 seconds), and checking for panics or crashes.
 
-This page covers the A-series `.gam` catalogue only. The BBK 7980, 9588 and
-9388 are different machines with no game-card slot: each boots its own firmware
-and runs the applications in its NAND, so none has `.gam` entries here.
+## Firmware games
 
-## Test Results Summary
+Start without a game card. The following checks used fresh, in-memory
+sessions and scripted input with local firmware. Installed applications
+and startup prompts vary by release. These checks cover early gameplay
+and exclude full playthroughs, saves, audio and frontend presentation.
+
+| Model | Route from the desktop | Observed result |
+|---|---|---|
+| 4980, 5980 | Page Down five times from 词典, then Enter on Eros方块 | Pieces moved, dropped and stacked |
+| 4988 | Dismiss the calendar notices, then Page Down nine times from 词典 and Enter on Eros方块 | Pieces moved, dropped and stacked |
+| 6988 | 5 → Right → Enter for 伏魔记 | Advanced through dialogue and walked on the map |
+| 7980 | Page Down to 娱乐, select 5 and press Enter for 五子棋, then Up for first move | Played stones and received computer replies |
+| 9188 | 8 → Right → Enter for 五子棋 | Played stones and received computer replies |
+| 9288 | 9 → Right → Enter for 五子棋 | Played stones and received computer replies |
+| 9288S | Calibrate, dismiss the time prompt and tap 娱乐 → 五子棋 | Played stones and received computer replies |
+| 9288T | Dismiss the time and missing application prompts, then press 9 | Empty entertainment page on the tested programmer image. Game execution unverified |
+| 9388, 9588, 9688 | Select 玩游戏 → 雷霆战机 | Steered and fired during the first mission |
+
+With `BBKEMU_SYSTEM_DIR` set to the parent of `bbkemu/`, run the local
+firmware regressions with
+`cargo test -p bbkemu-core --release --lib -- --ignored boot_a_series_drop boot_9188_play`.
+
+## GAM cards
+
+Only the 4980, 4988 and 5980 run the cards listed below.
+See [blank frame follow-up](#blank-frame-games) for the two warnings.
+
+### Test Results Summary
 
 | Category | Count | Pass | Warn | Fail |
 |----------|-------|------|------|------|
@@ -201,15 +225,14 @@ separate testing.
 
 ### Blank Frame Games
 
-The following games display a blank frame after 600 frames. This may be expected behavior for games that:
-- Require user input to start
-- Have long initialization sequences
-- Display content after specific game events
+Both games produced a solid frame at frame 600. On the 4980, 4988 and 5980,
+pressing Enter, waiting, then pressing Enter, Right and Down produced the
+following screens by frame 1,200.
 
-| Game | Notes |
-|------|-------|
-| 伏魔记-魔道传奇 | May require user input |
-| 伏魔迷宫 | May require user input |
+| Game | Observed screen |
+|------|-----------------|
+| 伏魔记-魔道传奇 | Story prologue |
+| 伏魔迷宫 | Level selection prompt |
 
 ## Testing Methodology
 
@@ -218,18 +241,18 @@ The following games display a blank frame after 600 frames. This may be expected
 1. **Load Phase**: Parse GAM file and initialize emulator
 2. **Execution Phase**: Run 600 frames (~10 seconds at 60fps)
 3. **Verification Phase**: Check LCD framebuffer for content
-4. **Screenshot Phase**: Save BMP screenshot for visual inspection
+4. Optionally run the screenshot test to save a PNG for visual inspection
 
 ### Frame Content Detection
 
-A frame is considered to have content if the LCD buffer contains more than one distinct pixel value. This detects:
-- Games that display menus or text
-- Games that show graphics
-- Games that animate sprites
+The smoke test checks that the final LCD buffer contains more than one
+pixel value. A static menu passes this check. Gameplay checks also require
+an observable response to input.
 
 ## Screenshots
 
-Screenshots are saved in BMP format with green-tinted monochrome LCD simulation:
+The screenshot test writes PNGs with a green LCD palette.
+
 - **Foreground**: Dark green (#004000) for active pixels
 - **Background**: Light green (#90B070) for inactive pixels
 - **Resolution**: 159×96 pixels (original BBK LCD resolution)

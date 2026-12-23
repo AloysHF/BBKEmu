@@ -337,7 +337,9 @@ mod tests {
         for x in [122, 109] {
             let ink: usize = frame
                 .pixels
-                .chunks_exact(320)
+                .as_chunks::<320>()
+                .0
+                .iter()
                 .skip(125)
                 .take(11)
                 .flat_map(|row| &row[x - 5..=x + 5])
