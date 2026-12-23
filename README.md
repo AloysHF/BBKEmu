@@ -32,7 +32,7 @@ BBK (步步高) electronic dictionary game emulator written in Rust. Plays `.gam
 - **7980 study machine** — 65C02 core, 512 KiB NOR firmware, 128 KiB SRAM, 64 MiB NAND, a 240×120 four-shade panel and its 64-contact key matrix, drawn from the same measured shell pipeline
 - **9688** — JZ4740 recovery boot and a 240×320 colour touch panel. The V2.32 recovery package boots directly to the desktop. See [firmware setup](docs/9x88.md#9688).
 - **6988** — S1C33 firmware, 240×160 grayscale LCD, keyboard and Longman dictionary lookup. See [CD setup](docs/9x88.md#6988).
-- **9188** — big-endian MIPS and MIPS16, four-shade LCD and FAT16 recovery data. See [firmware setup](docs/9x88.md#9188).
+- **9188** — big-endian MIPS and MIPS16, four-shade LCD and FAT16 recovery data. Press 8 on the V1.12 desktop to open Entertainment. See [firmware setup](docs/9x88.md#9188).
 - **9288 / 9288S / 9288T** — S1C33L05, landscape and portrait grayscale LCDs, keyboard and touch input, NAND boot. See [firmware setup](docs/9x88.md).
 - **9588 / 9388 dictionary** — JZ4740 (MIPS32) core, 528 MiB NAND image, 240×320 RGB565 colour panel, seven-key shell, booting the stock firmware through BootROM and U-Boot; each model has its own measured device skin
 - **RetroArch integration** — libretro core for use with RetroArch frontend

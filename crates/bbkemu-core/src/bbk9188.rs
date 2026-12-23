@@ -151,9 +151,9 @@ fn contact(key: BbkKey) -> Option<u8> {
         Del => 37,
         Exit => 38,
         HomeMenu => 49,
-        Up => 46,
-        Down => 47,
-        Left => 56,
+        Up => 47,
+        Down => 56,
+        Left => 46,
         Right => 57,
         Enter => 55,
         _ => return None,
@@ -174,6 +174,8 @@ impl Device for Registers {
         if offset == 0x20 && self.input.key_irq.replace(false) {
             self.data[0x20] |= 1;
         }
+        // The firmware samples an active-low modifier alongside the matrix.
+        self.data[0xb3] |= 0x80;
         self.data[0xa7] |= 15;
         if let Some(code) = self.input.key.get() {
             // The four sense lines span three active-low row latches.
@@ -289,6 +291,62 @@ impl Machine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn desktop_keys_scan_with_the_modifier_released() {
+        let mut regs = Registers {
+            input: Rc::new(Input::default()),
+            data: vec![0; 256],
+            pins: Rc::new(Cell::new(0)),
+        };
+        assert_ne!(regs.read(0xb3, 1) & 0x80, 0);
+        for (key, code) in [
+            (BbkKey::Key8, 13),
+            (BbkKey::Left, 46),
+            (BbkKey::Up, 47),
+            (BbkKey::Down, 56),
+            (BbkKey::Right, 57),
+        ] {
+            assert_eq!(contact(key), Some(code));
+        }
+    }
+
+    #[test]
+    #[ignore = "requires BBKEMU_SYSTEM_DIR with the 9188 V1.12 recovery games"]
+    fn boot_9188_play_gomoku() {
+        use BbkKey::*;
+        let root = std::path::PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());
+        let mut m = crate::Machine::boot_9188(&root, None).unwrap();
+        for _ in 0..110 {
+            m.run_frame();
+        }
+        // Visit the second row and return to Gomoku before starting the match.
+        for key in [
+            Key8, Right, Down, Up, Left, Right, Enter, Enter, Right, Enter, Down, Enter,
+        ] {
+            m.key_down(key);
+            for _ in 0..6 {
+                m.run_frame();
+            }
+            m.key_up();
+            for _ in 0..if key == Enter { 50 } else { 30 } {
+                m.run_frame();
+            }
+        }
+        // Both player stones remain on the board after the computer replies.
+        let frame = m.frame();
+        for x in [122, 109] {
+            let ink: usize = frame
+                .pixels
+                .chunks_exact(320)
+                .skip(125)
+                .take(11)
+                .flat_map(|row| &row[x - 5..=x + 5])
+                .map(|&v| v as usize)
+                .sum();
+            assert_eq!(ink, 327);
+        }
+    }
+
     #[test]
     fn program_confirm_and_block_erase() {
         let mut nand = Nand::default();
