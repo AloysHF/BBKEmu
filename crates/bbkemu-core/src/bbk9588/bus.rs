@@ -113,6 +113,7 @@ impl Bus {
     }
 
     /// Translate a virtual address using the CP0 and TLB.
+    #[inline]
     pub fn translate(&self, vaddr: u32, store: bool, cp0: &Cp0, tlb: &Tlb) -> Translate {
         if self.big_endian {
             return Translate::Physical(vaddr & 0x1fff_ffff);
@@ -146,11 +147,16 @@ impl Bus {
     }
 
     /// Read a physical address of `size` bytes from RAM or a device.
+    #[inline]
     pub fn read_phys(&mut self, phys: u32, size: u32) -> u32 {
         let phys = phys & 0x1fff_ffff;
         if phys < self.first_device {
             return read_le(&self.ram, self.ram_index(phys, size), size);
         }
+        self.read_mapped(phys, size)
+    }
+
+    fn read_mapped(&mut self, phys: u32, size: u32) -> u32 {
         for window in self.windows.iter_mut().rev() {
             if phys >= window.base && phys < window.base.wrapping_add(window.size) {
                 let value = window.device.read(phys - window.base, size);
@@ -163,6 +169,7 @@ impl Bus {
     }
 
     /// Write a physical address of `size` bytes to RAM or a device.
+    #[inline]
     pub fn write_phys(&mut self, phys: u32, size: u32, value: u32) {
         let phys = phys & 0x1fff_ffff;
         // The boot ROM's NAND geometry block is initialised before the first
@@ -172,6 +179,15 @@ impl Bus {
         if !self.big_endian && matches!(phys, 0x12d4 | 0x12d8 | 0x12dc) {
             return;
         }
+        if phys < self.first_device {
+            let addr = self.ram_index(phys, size);
+            write_le(&mut self.ram, addr, size, value);
+            return;
+        }
+        self.write_mapped(phys, size, value)
+    }
+
+    fn write_mapped(&mut self, phys: u32, size: u32, value: u32) {
         for window in self.windows.iter_mut().rev() {
             if phys >= window.base && phys < window.base.wrapping_add(window.size) {
                 window.device.write(phys - window.base, size, value);

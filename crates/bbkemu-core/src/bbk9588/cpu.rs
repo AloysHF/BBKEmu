@@ -176,6 +176,7 @@ impl Cpu {
 
     /// Translate and validate a data access, returning its physical address
     /// or a fault.
+    #[inline]
     fn data_addr(&self, bus: &Bus, vaddr: u32, size: u32, store: bool) -> Result<u32, Fault> {
         if vaddr & (size - 1) != 0 {
             return Err(Fault {
@@ -204,6 +205,7 @@ impl Cpu {
         }
     }
 
+    #[inline]
     fn load(
         &mut self,
         bus: &mut Bus,
@@ -227,6 +229,7 @@ impl Cpu {
         Ok(())
     }
 
+    #[inline]
     fn store(&mut self, bus: &mut Bus, vaddr: u32, size: u32, rt: usize) -> Result<(), Fault> {
         let phys = self.data_addr(bus, vaddr, size, true)?;
         let value = self.r(rt);
