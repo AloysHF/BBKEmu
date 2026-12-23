@@ -161,6 +161,23 @@ impl Cp0 {
         }
     }
 
+    /// Advance a blocked WAIT at most as far as the next Count match.
+    pub(super) fn wait_cycles(&mut self, limit: u64) -> u64 {
+        let count = self.read(reg::COUNT);
+        let distance = self.read(reg::COMPARE).wrapping_sub(count);
+        let clocks = if distance == 0 {
+            limit
+        } else {
+            limit.min(u64::from(distance))
+        };
+        let next = count.wrapping_add(clocks as u32);
+        self.write(reg::COUNT, next);
+        if next == self.read(reg::COMPARE) {
+            self.set_irq(15);
+        }
+        clocks
+    }
+
     /// Advance the Random register by one step, as the hardware does on each
     /// TLB write. Kept between `wired` and 31.
     pub fn step_random(&mut self) {

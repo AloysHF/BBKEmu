@@ -356,7 +356,7 @@ impl Cpu {
                 self.w(rt, imm_u << 16);
                 None
             }
-            0x10 => self.execute_cop0(instr, rs, rt, rd, pc),
+            0x10 => self.execute_cop0(bus, instr, rs, rt, rd, pc),
             0x2f => None, // CACHE: caches are not modelled; firmware only probes them
 
             0x1c => self.execute_special2(instr, rs, rt, rd, pc),
@@ -567,6 +567,7 @@ impl Cpu {
     /// Coprocessor-0: MFC0/MTC0 and the CO function field.
     fn execute_cop0(
         &mut self,
+        bus: &mut Bus,
         instr: u32,
         rs: usize,
         rt: usize,
@@ -586,6 +587,10 @@ impl Cpu {
                 // MTC0
                 let value = self.r(rt);
                 self.cp0.write(reg_num, value);
+                // The external IP2 line overrides software writes to Cause.
+                if reg_num == c0::CAUSE {
+                    bus.resample_irq = true;
+                }
                 if reg_num == c0::RANDOM {
                     self.tlb.set_random(value as usize);
                 }

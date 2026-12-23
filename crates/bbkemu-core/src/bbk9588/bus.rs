@@ -18,6 +18,9 @@ const RAM_MASK: u32 = (RAM_SIZE as u32) - 1;
 
 /// A memory-mapped device.
 pub trait Device {
+    /// Bring clocked registers up to the start of the accessing instruction.
+    fn sync(&mut self, _elapsed: &mut u64) {}
+
     /// Read `size` bytes (1, 2 or 4) at the device-relative offset.
     fn read(&mut self, offset: u32, size: u32) -> u32;
     /// Write `size` bytes at the device-relative offset.
@@ -59,6 +62,9 @@ pub struct Bus {
     pub ram: Vec<u8>,
     windows: Vec<Window>,
     first_device: u32,
+    /// CPU clocks accumulated since the last peripheral update.
+    pub(super) elapsed: u64,
+    pub(super) resample_irq: bool,
     /// PC of the instruction currently executing, for I/O traces.
     pub trace_pc: u32,
     /// Record MMIO accesses when true.
@@ -82,6 +88,8 @@ impl Bus {
             ram: vec![0; RAM_SIZE],
             windows: Vec::new(),
             first_device: u32::MAX,
+            elapsed: 0,
+            resample_irq: false,
             trace_pc: 0,
             trace_io: false,
             io_log: Vec::new(),
@@ -159,6 +167,8 @@ impl Bus {
     fn read_mapped(&mut self, phys: u32, size: u32) -> u32 {
         for window in self.windows.iter_mut().rev() {
             if phys >= window.base && phys < window.base.wrapping_add(window.size) {
+                self.resample_irq = true;
+                window.device.sync(&mut self.elapsed);
                 let value = window.device.read(phys - window.base, size);
                 self.log_io(phys, size, value, false);
                 return value;
@@ -190,6 +200,8 @@ impl Bus {
     fn write_mapped(&mut self, phys: u32, size: u32, value: u32) {
         for window in self.windows.iter_mut().rev() {
             if phys >= window.base && phys < window.base.wrapping_add(window.size) {
+                self.resample_irq = true;
+                window.device.sync(&mut self.elapsed);
                 window.device.write(phys - window.base, size, value);
                 self.log_io(phys, size, value, true);
                 return;

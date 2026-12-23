@@ -345,14 +345,10 @@ window, and the panel is decoded as two-bit grey rather than as one bit per
 pixel. Frontends address both families through the same handle, so display,
 input and the main loop stay model-neutral.
 
-The 9588 and 9388 share a third board: an Ingenic JZ4740 (MIPS32) runs BootROM,
-a first-stage loader, U-Boot and the firmware stored on a 528 MiB NAND image,
-and drives a 240×320 RGB565 colour panel with a seven-key panel. Its own MIPS
-interpreter, SoC (GPIO, INTC, TCU, RTC, LCD controller, AIC) and boot chain are
-self-contained; the same model-neutral handle, shell and input pipeline carry
-it in every frontend. The two models differ only in a sampled boot-time GPIO
-strap and in their device skin, so selecting one reuses the whole board with
-its own measured shell.
+The 9388, 9588 and 9688 use a MIPS32 interpreter and a 240×320 colour panel.
+The 9388 and 9588 boot from NAND. The 9688 starts the recovery kernel.
+The core advances peripherals at hardware events and register accesses,
+keeping the 60 Hz panel clock running while the CPU waits for an interrupt.
 
 ## Game Compatibility
 

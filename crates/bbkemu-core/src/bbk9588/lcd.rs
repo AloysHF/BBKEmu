@@ -358,6 +358,14 @@ impl Lcd {
         }
     }
 
+    pub(super) fn cycles_to_frame(&self) -> u64 {
+        if self.enabled() {
+            self.countdown
+        } else {
+            u64::MAX
+        }
+    }
+
     /// Physical address of the current frame, when one is available.
     pub fn frame_address(&self) -> Option<u32> {
         if self.framebuffer_valid {
