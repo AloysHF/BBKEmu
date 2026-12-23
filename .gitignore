@@ -1,6 +1,8 @@
 tmp/
 target/
 .claude/
+.workbuddy/
+.workbuddy-ai/
 .codegraph/
 Cargo.lock
 *.dll
