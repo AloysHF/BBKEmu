@@ -52,8 +52,8 @@ When a GAM file is loaded, it's placed into the simulated flash memory:
 ```
 Flash Address    Content
 ───────────────────────────────────────
-0x208000-0x20800F  System header (16 bytes)
-0x208010-0x20801F  Game header (16 bytes)
+0x200000-0x20000F  System header (16 bytes)
+0x200010-0x20001F  Game header (16 bytes)
 0x20D000+          Game code (from GAM file)
 ```
 
@@ -63,7 +63,9 @@ Flash Address    Content
 Offset  Value   Description
 0x00    0xC0    Header marker
 0x01    0x00    Reserved
-0x02-0x0F        Zeros
+0x02-0x0B        Zeros
+0x0C-0x0E        Size (0x001000, little-endian)
+0x0F    0x2F    Type marker
 ```
 
 ### Game Header (16 bytes)
@@ -97,9 +99,13 @@ Bank  Address     Purpose
 
 ## Save Data
 
-Save data is stored in the last 32 KiB of flash (0x1F8000-0x1FFFFF).
+The guest sees save data in the last 32 KiB of flash (0x3F8000–0x3FFFFF).
+In game mode the backing array places this sector first for battery saves.
+Guest address 0x200000 therefore maps to array offset 0x8000, and game
+code begins at array offset 0x15000. Dictionary flash images keep their
+existing layout.
 
-Flash header bytes at 0x70F8-0x70FF (4980) or 0x80F8-0x80FF (4988) control
+Flash header bytes at device offsets 0x70F8-0x70FF (4980 and 5980) or 0x80F8-0x80FF (4988) control
 save behavior:
 ```
 0x02 = data present
@@ -112,7 +118,7 @@ save behavior:
 1. Load OS ROM → initialize system
 2. CPU starts at 0x350 (OS init)
 3. OS init sets _MTCT to 0xFE when done
-4. Load GAM file into flash
+4. Set the cold-boot calendar date and load the GAM into flash
 5. Setup bank mappings
 6. Push return address 0x0260 (BRK handler) onto stack
 7. Jump to GAM entry point

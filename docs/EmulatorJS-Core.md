@@ -103,6 +103,9 @@ bbk-firmware.zip
         └── E.BIN
 ```
 
+For the 5980, use a single `bbkemu/5980/` folder with `4.BIN` (16 MiB),
+`8.BIN` and `E.BIN` (2 MiB each).
+
 EmulatorJS 4.2.x writes every BIOS archive entry to the content directory under
 its bare file name, which drops the `bbkemu/<model>/` folders and leaves the
 core unable to find the ROMs. The player therefore replaces

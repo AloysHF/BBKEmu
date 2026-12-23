@@ -203,6 +203,9 @@ bbk-firmware.zip
       E.BIN
 ```
 
+For the 5980, use a single `bbkemu/5980/` folder with `4.BIN` (16 MiB),
+`8.BIN` and `E.BIN` (2 MiB each).
+
 EmulatorJS extracts it into the wasm filesystem root, which is where the core
 looks for firmware in the browser. The folder name selects the model.
 

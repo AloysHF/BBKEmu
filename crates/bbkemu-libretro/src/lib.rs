@@ -241,7 +241,8 @@ struct RetroVariable {
 // is never mutated; the table is shared read-only with the frontend.
 unsafe impl Sync for RetroVariable {}
 
-const MODEL_OPTION: &CStr = c"BBK Model; 4980|4988|6988|7980|9588|9388|9188|9288|9288S|9288T|9688";
+const MODEL_OPTION: &CStr =
+    c"BBK Model; 4980|4988|5980|6988|7980|9588|9388|9188|9288|9288S|9288T|9688";
 
 /// Core options in the libretro `Label; choice1|choice2` format.
 ///
@@ -512,13 +513,12 @@ fn load_firmware(emu: &mut Emulator, model: &BbkModel) -> Result<(), String> {
     let root = firmware_root().ok_or_else(|| {
         format!(
             "the frontend did not report a system directory\n\
-             Copy 8.BIN and E.BIN into <system>/bbkemu/{}.",
+             Copy the model firmware into <system>/bbkemu/{}.",
             model.id
         )
     })?;
     let firmware = firmware::load(&root, model)?;
-    emu.load_rom_8(&firmware.font);
-    emu.load_rom_e(&firmware.os);
+    emu.load_firmware(firmware);
     Ok(())
 }
 
@@ -1321,6 +1321,8 @@ pub extern "C" fn retro_unload_game() {
         unsafe {
             BATTERY_SAVE_PATH = None;
             FLASH_IMAGE_PATH = None;
+            // A subsequent load may switch between dictionary and game flash layouts.
+            EMULATOR = None;
         }
     });
 }
@@ -1860,7 +1862,10 @@ mod model_scan_tests {
             serde_json::from_str(include_str!("../android.json")).unwrap();
         let option = &profile["boot_options"][0];
         assert_eq!(option["key"], "bbkemu_model");
-        assert_eq!(option["game_values"], serde_json::json!(["4980", "4988"]));
+        assert_eq!(
+            option["game_values"],
+            serde_json::json!(["4980", "4988", "5980"])
+        );
         let values = MODEL_OPTION.to_str().unwrap();
         let choices: Vec<_> = values
             .strip_prefix("BBK Model; ")

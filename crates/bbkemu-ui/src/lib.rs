@@ -1007,6 +1007,17 @@ mod tests {
     }
 
     #[test]
+    fn dictionary_shortcuts_5980_send_the_firmware_key_codes() {
+        let skin = DeviceSkin::code(&bbkemu_core::model::MODEL_5980, 2).unwrap();
+        for (x, code) in [(410, 2), (518, 3), (626, 4), (733, 5)] {
+            assert_eq!(
+                skin.hit_test_code(skin.scale_x(x), skin.scale_y(800)),
+                Some(code)
+            );
+        }
+    }
+
+    #[test]
     fn new_models_render_distinct_measured_shells() {
         let models = new_models();
         let skins: Vec<DeviceSkin> = models

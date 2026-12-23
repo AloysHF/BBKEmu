@@ -16,7 +16,7 @@
   <a href="https://qm.qq.com/q/LAO7DKAWUC"><img src="https://img.shields.io/badge/QQ%E7%BE%A4-Join%20Us-12B7F5?logo=tencent-qq&logoColor=white" alt="QQ Group"></a>
 </p>
 
-BBK (步步高) electronic dictionary game emulator written in Rust. Plays `.gam` game files from BBK A4980 and A4988 dictionaries, and boots the firmware of the BBK 7980 study machine and the BBK 6988, 9188, 9288, 9288S, 9288T, 9688, 9588 and 9388 dictionaries.
+BBK (步步高) electronic dictionary game emulator written in Rust. Plays `.gam` game files from BBK A4980, A4988 and 5980 dictionaries, and boots the firmware of the BBK 7980 study machine and the BBK 6988, 9188, 9288, 9288S, 9288T, 9688, 9588 and 9388 dictionaries.
 
 ## Features
 
@@ -27,7 +27,8 @@ BBK (步步高) electronic dictionary game emulator written in Rust. Plays `.gam
 - **Keyboard input** — model-specific keyboard matrices and front-panel buttons
 - **Audio system** — tone generation with configurable frequency and duration
 - **GAM file support** — loads BBK game files with automatic header parsing
-- **Multiple models** — supports the BBK A4980 and A4988 dictionaries, plus the 7980 study machine and the 6988, 9188, 9288, 9288S, 9288T, 9688, 9588 and 9388 dictionaries
+- **Multiple models** — supports the BBK A4980, A4988 and 5980 dictionaries, plus the 7980 study machine and the 6988, 9188, 9288, 9288S, 9288T, 9688, 9588 and 9388 dictionaries
+- **5980** — [Longman dictionary lookup](docs/Standalone-Emulator.md#the-5980-dictionary), clickable device keys and GAM cards
 - **7980 study machine** — 65C02 core, 512 KiB NOR firmware, 128 KiB SRAM, 64 MiB NAND, a 240×120 four-shade panel and its 64-contact key matrix, drawn from the same measured shell pipeline
 - **9688** — JZ4740 recovery boot and a 240×320 colour touch panel. The V2.32 recovery package boots directly to the desktop. See [firmware setup](docs/9x88.md#9688).
 - **6988** — S1C33 firmware, 240×160 grayscale LCD, keyboard and Longman dictionary lookup. See [CD setup](docs/9x88.md#6988).
@@ -45,6 +46,7 @@ Emulated models require their own firmware. Missing firmware is a startup
 error. The standalone app also offers [shell previews](docs/Standalone-Emulator.md#shell-previews)
 for models without an emulated board.
 
+- **4.BIN** — Four 4 MiB dictionary banks in a single 16 MiB file, 5980 only
 - **8.BIN** — Font ROM (2 MiB), A-series
 - **E.BIN** — OS ROM (2 MiB), A-series
 - **系统/** — complete 6988 system directory from the installation CD
@@ -63,6 +65,10 @@ system/
     │   ├── 8.BIN
     │   └── E.BIN
     ├── 4988/
+    │   ├── 8.BIN
+    │   └── E.BIN
+    ├── 5980/
+    │   ├── 4.BIN
     │   ├── 8.BIN
     │   └── E.BIN
     ├── 7980/
@@ -111,6 +117,10 @@ The basic usage is listed below, but there are many more options for controlling
 ```bash
 # Basic usage (firmware in ./system/bbkemu/4980/)
 bbk-emu game.gam
+
+# Start the 5980 dictionary or run a GAM card
+bbk-emu --model 5980 --system-dir /path/to/system
+bbk-emu --model 5980 --system-dir /path/to/system game.gam
 
 # Preview a 5988 shell without firmware
 bbk-emu --model 5988
@@ -297,7 +307,7 @@ crates/
 │       ├── font.rs            # Font rendering
 │       ├── font_data.rs       # Built-in font bitmap data
 │       ├── gam.rs             # GAM file loader and parser
-│       ├── model.rs           # BBK model definitions (A4980, A4988, 6988, 7980, 9188, 9288, 9288S, 9288T, 9688, 9588, 9388)
+│       ├── model.rs           # BBK model definitions (A4980, A4988, 5980, 6988, 7980, 9188, 9288, 9288S, 9288T, 9688, 9588, 9388)
 │       ├── bbk7980/           # 65C02 board: bus, LCD, NAND, key matrix
 │       ├── s1c33/            # S1C33 CPU and peripherals
 │       ├── bbk9588/           # JZ4740 board: MIPS core, SoC, NAND boot (9588/9388)

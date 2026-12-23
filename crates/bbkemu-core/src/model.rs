@@ -12,7 +12,7 @@ pub struct BbkModel {
     /// LCD height in pixels
     pub lcd_height: u16,
     /// Model identifier (bank_sys_d value)
-    /// 0x0EA8 = A4980, 0x0E88 = A4988
+    /// 0x0EA8 = A4980 or 5980, 0x0E88 = A4988
     pub bank_sys_d: u16,
     /// CPU entry point after OS init
     pub entry_point: u16,
@@ -190,16 +190,14 @@ pub const MODEL_4680: BbkModel = BbkModel {
     panel_shades: [0x006F_7667, 0x0010_1410, 0, 0],
 };
 
-/// BBK 5980. A monochrome flip-top dictionary. Its board is not wired up yet,
-/// so only the id, name and panel size are meaningful; the panel size is
-/// inferred from the reference art (159x96 like the A-series).
+/// BBK 5980 shares bank D with the A4980 and adds a banked dictionary ROM.
 pub const MODEL_5980: BbkModel = BbkModel {
     id: "5980",
     name: "5980",
     lcd_width: 159,
     lcd_height: 96,
-    bank_sys_d: 0,
-    entry_point: 0,
+    bank_sys_d: 0x0EA8,
+    entry_point: 0x350,
     // Sampled from the unpowered glass in res/5980.png.
     panel_shades: [0x0097_A394, 0x0010_1410, 0, 0],
 };
@@ -308,7 +306,7 @@ impl BbkModel {
     pub fn is_shell_only(&self) -> bool {
         matches!(
             self.id,
-            "3288" | "3289" | "3680" | "3980" | "3988" | "4668" | "4680" | "5980" | "5988" | "6980"
+            "3288" | "3289" | "3680" | "3980" | "3988" | "4668" | "4680" | "5988" | "6980"
         )
     }
 
@@ -350,7 +348,7 @@ pub fn from_id(id: &str) -> Option<&'static BbkModel> {
     }
 }
 
-/// Detect model from GAM file or bank_sys_d value
+/// Bank D alone cannot distinguish a 5980 from an A4980. Prefer the explicit model.
 pub fn detect_model(bank_sys_d: u16) -> &'static BbkModel {
     match bank_sys_d {
         0x0EA8 => &MODEL_4980,

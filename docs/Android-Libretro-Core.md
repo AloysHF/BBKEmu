@@ -63,7 +63,7 @@ virtual-controller preset, firmware requirements and orientation.
 
 ### Firmware setup
 
-Start without a game to boot any listed model. Only the 4980 and 4988
+Start without a game to boot any listed model. Only the 4980, 4988 and 5980
 also accept `.gam` cards. Use the exact filenames and model case below.
 RetroDroid copies the listed files from `BIOS/bbk/<model>/` to
 `bbkemu/<model>/` in the core's private system directory.
@@ -71,6 +71,7 @@ RetroDroid copies the listed files from `BIOS/bbk/<model>/` to
 | Model | Files in the model folder |
 | --- | --- |
 | 4980, 4988 | `8.BIN`, `E.BIN` |
+| 5980 | `4.BIN` (16 MiB), `8.BIN` and `E.BIN` (2 MiB each) |
 | 6988 | `6988.nand` |
 | 7980 | `syscode.bin`, optional `nand.bin` |
 | 9188 | `9188_OS2.abs`, `9188.img` |
@@ -127,7 +128,8 @@ BBKEmu on Android supports the same core options as the desktop libretro core. S
 
 - Ensure ROM files (`8.BIN`, `E.BIN`) are placed in the model directory the
   frontend uses (`system/bbkemu/4980/` for the default A4980 model,
-  `system/bbkemu/4988/` for A4988)
+  `system/bbkemu/4988/` for A4988). For the 5980, also include `4.BIN`
+  alongside the other two ROMs in `system/bbkemu/5980/`.
 - For a firmware-only launch, confirm the selected model has all files
   listed under [firmware setup](#firmware-setup).
 - Check that the game file is a valid `.gam` format

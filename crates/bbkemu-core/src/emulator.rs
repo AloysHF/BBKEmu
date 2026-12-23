@@ -117,8 +117,24 @@ impl Emulator {
         self.cpu.reset();
         self.run_os_init();
 
-        // Load game into flash at 0x20D000
-        let flash_offset = 0xD000;
+        // A direct GAM launch skips the desktop's calendar setup. Day zero
+        // makes the firmware's month loop underflow. Use its cold-boot date.
+        let ram = &mut self.cpu.memory_mut().ram;
+        let (year, day): (u16, u16) = if self.model.id == "4988" {
+            (2004, 275)
+        } else {
+            (2003, 60)
+        };
+        ram[0x2b04..0x2b06].copy_from_slice(&year.to_le_bytes());
+        ram[crate::memory::registers::RTCHR as usize] = 12;
+        let rtc_day = crate::memory::registers::RTCDAYL as usize;
+        ram[rtc_day..rtc_day + 2].copy_from_slice(&day.to_le_bytes());
+
+        // Keep the battery prefix outside the guest file system.
+        self.cpu.memory_mut().game_flash = true;
+        self.brk_ends_session = true;
+        let flash_base = crate::memory::flash_index(0, true) as usize;
+        let flash_offset = flash_base + 0xD000;
         let game_data = &gam.data;
         let end = (flash_offset + game_data.len()).min(self.cpu.memory().flash.len());
         self.cpu.memory_mut().flash[flash_offset..end]
@@ -139,7 +155,6 @@ impl Emulator {
         gam_hdr[14] = ((size >> 16) & 0xFF) as u8;
         gam_hdr[15] = 0x3D;
 
-        let flash_base = 0x8000;
         self.cpu.memory_mut().flash[flash_base..flash_base + 16].copy_from_slice(&sys_hdr);
         self.cpu.memory_mut().flash[flash_base + 16..flash_base + 32].copy_from_slice(&gam_hdr);
 
@@ -159,16 +174,11 @@ impl Emulator {
         let save_base = if self.model.bank_sys_d == 0x0E88 {
             0x8000 // A4988
         } else {
-            0x7000 // A4980
+            0x7000 // A4980 and 5980
         };
-        self.cpu.memory_mut().flash[flash_base + save_base + 0xF8] = 0x02;
-        self.cpu.memory_mut().flash[flash_base + save_base + 0xF9] = 0x02;
-        self.cpu.memory_mut().flash[flash_base + save_base + 0xFA] = 0x02;
-        self.cpu.memory_mut().flash[flash_base + save_base + 0xFB] = 0x02;
-        self.cpu.memory_mut().flash[flash_base + save_base + 0xFC] = 0x02;
-        self.cpu.memory_mut().flash[flash_base + save_base + 0xFD] = 0x02;
-        self.cpu.memory_mut().flash[flash_base + save_base + 0xFE] = 0x03;
-        self.cpu.memory_mut().flash[flash_base + save_base + 0xFF] = 0x02;
+        let markers = flash_base + save_base + 0xF8;
+        self.cpu.memory_mut().flash[markers..markers + 8]
+            .copy_from_slice(&[2, 2, 2, 2, 2, 2, 3, 2]);
 
         // Set system control
         self.cpu.memory_mut().write(0x2029, 0x0D);
@@ -194,7 +204,7 @@ impl Emulator {
         log::info!("Bank 5 mapped to: 0x{:04X}", bank5);
 
         // Debug: check flash content at expected location
-        let flash_offset = 0xD000 + (gam.entry_point & 0x0FFF) as usize;
+        let flash_offset = flash_offset + gam.entry_point.wrapping_sub(0x5000) as usize;
         if flash_offset < self.cpu.memory().flash.len() {
             log::info!(
                 "Flash[0x{:04X}] = 0x{:02X}",
@@ -222,6 +232,13 @@ impl Emulator {
         );
 
         Ok(())
+    }
+
+    /// Install the selected model's ROMs without copying the dictionary data.
+    pub fn load_firmware(&mut self, firmware: crate::firmware::Firmware) {
+        self.load_rom_8(&firmware.font);
+        self.load_rom_e(&firmware.os);
+        self.cpu.memory_mut().rom_4 = firmware.dictionary;
     }
 
     /// Load font ROM (8.BIN) - optional
@@ -272,6 +289,7 @@ impl Emulator {
     /// last session to resume the dictionary, or `None` for a factory-blank
     /// chip. The firmware formats a blank chip itself before showing its menu.
     pub fn boot(&mut self, flash: Option<&[u8]>) {
+        self.cpu.memory_mut().game_flash = false;
         match flash {
             Some(image) => self.load_flash(image),
             None => self.erase_flash(),
@@ -318,8 +336,9 @@ impl Emulator {
 
         // Apply cheats at the start of each frame
         if self.cheat.has_active_cheats() {
-            let (ram, flash) = self.cpu.memory_mut().get_ram_and_flash();
-            self.cheat.apply_cheats(ram, flash);
+            let memory = self.cpu.memory_mut();
+            self.cheat
+                .apply_mapped(&mut memory.ram, &mut memory.flash, memory.game_flash);
         }
 
         // BBK runs at 4MHz, 60fps = 66666.67 cycles per frame
@@ -819,6 +838,110 @@ fn decode_lcd_byte(pixels: &mut [bool; 159 * 96], y: usize, x: usize, byte: u8) 
         if x + bit < 159 {
             pixels[y * 159 + x + bit] = byte & (1 << (7 - bit)) != 0;
         }
+    }
+}
+
+#[cfg(test)]
+mod firmware_tests {
+    use super::*;
+
+    fn with_reset_stub(model: &'static BbkModel) -> Emulator {
+        let mut emu = Emulator::new(model);
+        // Signal completion of OS initialization with LDA #$FE / STA $022B.
+        let mut os = vec![0; crate::memory::ROME_SIZE];
+        os[0x1fff50..0x1fff55].copy_from_slice(&[0xa9, 0xfe, 0x8d, 0x2b, 0x02]);
+        emu.load_rom_e(&os);
+        emu
+    }
+
+    #[test]
+    fn gam_save_markers_do_not_overwrite_game_code() {
+        for model in [
+            &MODEL_4980,
+            &crate::model::MODEL_4988,
+            &crate::model::MODEL_5980,
+        ] {
+            let mut emu = with_reset_stub(model);
+            let mut game = vec![0xea; 0x4000];
+            game[0x40..0x46].copy_from_slice(&[0x46, 0x50, 0, 0, 0, 0]);
+            emu.load_gam(&game).unwrap();
+            let mem = emu.cpu.memory();
+            for (offset, &byte) in game.iter().enumerate() {
+                assert_eq!(
+                    mem.read(0x5000 + offset as u16),
+                    byte,
+                    "{} at {offset:#x}",
+                    model.id
+                );
+            }
+            let marker = if model.id == "4988" {
+                0x2080fe
+            } else {
+                0x2070fe
+            };
+            assert_eq!(mem.read_physical(marker), 3);
+            assert_eq!(mem.read_physical(0x200010), 0xd0);
+            assert_eq!(mem.read_physical(0x3f8000), 0xff);
+            emu.cheat.add_cheat("20F0F842").unwrap();
+            emu.cpu.set_pc(0x0261);
+            emu.run_frame();
+            assert_eq!(emu.cpu.memory().read(0x70f8), 0x42);
+        }
+    }
+
+    #[test]
+    fn gam_starts_with_the_firmware_calendar_date() {
+        for (model, year, day) in [
+            (&MODEL_4980, 2003, 60),
+            (&crate::model::MODEL_4988, 2004, 275),
+            (&crate::model::MODEL_5980, 2003, 60),
+        ] {
+            let mut emu = with_reset_stub(model);
+            emu.load_gam(&[0; 0x46]).unwrap();
+            let mem = emu.cpu.memory();
+            assert_eq!(mem.read16(0x2b04), year);
+            assert_eq!(mem.read16(crate::memory::registers::RTCDAYL), day);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires BBKEMU_SYSTEM_DIR with the 5980 firmware"]
+    fn boot_5980_and_look_up_each() {
+        let root = std::path::PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());
+        let model = &crate::model::MODEL_5980;
+        let mut emu = Emulator::new(model);
+        emu.load_firmware(crate::firmware::load(&root, model).unwrap());
+        emu.boot(None);
+        assert_eq!(
+            emu.cpu.memory().bank_switch.banks[0xd],
+            u32::from(model.bank_sys_d)
+        );
+        for _ in 0..45 {
+            emu.run_frame();
+        }
+        // Accept the default memory prompt, dismiss the splash and open Longman.
+        for (key, frames) in [
+            (BbkKey::Enter, 180),
+            (BbkKey::Enter, 40),
+            (BbkKey::EcSj, 40),
+            (BbkKey::E, 40),
+            (BbkKey::A, 40),
+            (BbkKey::C, 40),
+            (BbkKey::H, 40),
+            (BbkKey::Enter, 90),
+        ] {
+            emu.key_down(key);
+            for i in 0..frames {
+                emu.run_frame();
+                if i == 1 {
+                    emu.key_up();
+                }
+            }
+        }
+        let ram = emu.cpu.memory().ram();
+        assert!(ram.windows(5).any(|w| w == b"each\0"));
+        let definition = b"every single one of two or more";
+        assert!(ram.windows(definition.len()).any(|w| w == definition));
     }
 }
 
