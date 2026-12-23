@@ -9,7 +9,7 @@
 use bbkemu_core::input::BbkKey;
 
 use super::kit::{self, Cap};
-use super::{Canvas, KeyRegion, Rect};
+use super::{superscript_label, Canvas, KeyRegion, Rect};
 
 pub(super) const SOURCE: (usize, usize) = (1145, 1366);
 pub(super) const DEVICE: Rect = Rect {
@@ -40,6 +40,7 @@ const DECK_TOP: u32 = 0x00DE_DDDE;
 const DECK_BOTTOM: u32 = 0x00D8_D7D8;
 const DECK_EDGE: u32 = 0x00A8_A6A8;
 const INK: u32 = 0x001C_1C1E;
+const CAPTION: u32 = 0x002B_2B30;
 const BRAND_RED: u32 = 0x00C0_2028;
 const WHITE_INK: u32 = 0x00F8_F8FA;
 
@@ -83,8 +84,17 @@ const ASDF: [(BbkKey, &str, &str); 9] = [
     (BbkKey::L, "L", "π"),
 ];
 const ASDF_X: [i32; 9] = [82, 180, 277, 374, 470, 567, 663, 757, 851];
-const ASDF_CAPTIONS: [&str; 9] = [
-    "sin⁻¹", "cos⁻¹", "tan⁻¹", "hyp", "10ˣ", "eˣ", "x√y", "x²", "x!",
+// Raise regular glyphs: the built-in font lacks a superscript minus.
+const ASDF_CAPTIONS: [(&str, &str); 9] = [
+    ("sin", "−1"),
+    ("cos", "−1"),
+    ("tan", "−1"),
+    ("hyp", ""),
+    ("10", "x"),
+    ("e", "x"),
+    ("ˣ√Y", ""),
+    ("x", "2"),
+    ("X!", ""),
 ];
 
 const ZXCV: [(BbkKey, &str, &str); 7] = [
@@ -97,7 +107,16 @@ const ZXCV: [(BbkKey, &str, &str); 7] = [
     (BbkKey::M, "M", "MR"),
 ];
 const ZXCV_X: [i32; 7] = [181, 286, 388, 482, 585, 685, 784];
-const ZXCV_CAPTIONS: [&str; 7] = [")", ",", ".", "—", "/", "?", "*"];
+// Centre the ink of each symbol, including the high asterisk and minus.
+const ZXCV_CAPTIONS: [(&str, u8, i32); 7] = [
+    (")", 20, 1086),
+    (",", 34, 1086),
+    (".", 34, 1086),
+    ("−", 34, 1091),
+    ("/", 22, 1087),
+    ("?", 22, 1086),
+    ("*", 34, 1094),
+];
 
 pub(super) fn draw(canvas: &mut Canvas) -> Vec<KeyRegion> {
     let mut keys = Vec::new();
@@ -272,15 +291,15 @@ pub(super) fn draw(canvas: &mut Canvas) -> Vec<KeyRegion> {
         (BbkKey::Spk, "美音", 839, &PINK),
         (BbkKey::Download, "英音", 947, &PINK),
     ] {
-        kit::key(canvas, &mut keys, code, x, 800, 74, 74, -1, look, "", 20);
-        canvas.text_centered_bold(label, x, 800, 26, WHITE_INK, 2, 1);
+        kit::key(canvas, &mut keys, code, x, 796, 74, 74, -1, look, "", 20);
+        canvas.text_centered_bold(label, x, 796, 26, WHITE_INK, 2, 1);
     }
     canvas.text_centered_bold("RESET", 1066, 795, 22, INK, 2, 2);
     canvas.ellipse(1066, 824, 5, 5, INK);
 
     // Printed captions above the numbered circles.
     for (x, label) in NUMBER_X.iter().zip(NUMBER_LABELS.iter()) {
-        canvas.text_centered_bold(label, *x, 843, 24, INK, 2, 2);
+        canvas.text_centered(label, *x, 847, 20, CAPTION);
     }
     for (index, x) in NUMBER_X.iter().enumerate() {
         let x = *x;
@@ -322,7 +341,8 @@ pub(super) fn draw(canvas: &mut Canvas) -> Vec<KeyRegion> {
         kit::key(canvas, &mut keys, *code, x, 1042, 80, 56, 14, &DARK, "", 20);
         canvas.text_centered_bold(glyph, x - 16, 1042, 38, WHITE_INK, 2, 2);
         canvas.text_centered_bold(suffix, x + 18, 1051, 20, WHITE_INK, 2, 2);
-        canvas.text_centered_bold(ASDF_CAPTIONS[index], x, 1002, 22, INK, 2, 2);
+        let (base, exponent) = ASDF_CAPTIONS[index];
+        superscript_label(canvas, base, exponent, 22, 14, CAPTION, x, 1009);
     }
     kit::key(
         canvas,
@@ -338,8 +358,8 @@ pub(super) fn draw(canvas: &mut Canvas) -> Vec<KeyRegion> {
         20,
     );
     canvas.text_centered_bold("输入法", 81, 1126, 22, WHITE_INK, 2, 1);
-    canvas.text_centered_bold("Caps", 81, 1086, 22, INK, 2, 2);
-    canvas.text_centered_bold("Shift", 81, 1170, 22, INK, 2, 2);
+    canvas.text_centered("Caps", 81, 1086, 22, CAPTION);
+    canvas.text_centered("Shift", 81, 1173, 22, CAPTION);
     for (index, (code, glyph, suffix)) in ZXCV.iter().enumerate() {
         let x = ZXCV_X[index];
         kit::key(canvas, &mut keys, *code, x, 1129, 80, 58, 14, &DARK, "", 20);
@@ -347,7 +367,8 @@ pub(super) fn draw(canvas: &mut Canvas) -> Vec<KeyRegion> {
         if !suffix.is_empty() {
             canvas.text_centered_bold(suffix, x + 18, 1138, 20, WHITE_INK, 2, 2);
         }
-        canvas.text_centered_bold(ZXCV_CAPTIONS[index], x, 1088, 22, INK, 2, 2);
+        let (symbol, size, y) = ZXCV_CAPTIONS[index];
+        canvas.text_centered(symbol, x, y, size, CAPTION);
     }
 
     // Blue function row.
