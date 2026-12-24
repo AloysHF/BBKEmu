@@ -30,7 +30,9 @@ impl Board {
     pub fn gpio_pin(self) -> [u32; 4] {
         match self {
             // Port D bit 23 idles low; the 9588 firmware samples it at boot.
-            Board::Model9588 | Board::Model9688 => [0, 0x7800_0000, 0x4800_0000, 0x2020_0000],
+            Board::Model9588 => [0, 0x7800_0000, 0x4800_0000, 0x2020_0000],
+            // PB26 is the active-low Up contact on the 9688.
+            Board::Model9688 => [0, 0x7c00_0000, 0x4800_0000, 0x2020_0000],
             // PA24: no card. PC0/5/25: no alarm, pen or charger.
             // PC30 also supplies NAND ready to the shared boot loader.
             // PC26 idles low (power). PD0..6 idle high and PD7 is unlocked.
@@ -174,9 +176,9 @@ impl Key {
                 Key::Left => (1, 1 << 27),
                 Key::Cancel => (1, 1 << 28),
                 Key::Ok => (1, 1 << 29),
-                Key::Right => (1, 1 << 30),
-                Key::Up => (3, 1 << 21),
-                Key::Down => (2, 1 << 27),
+                Key::Right => (2, 1 << 27),
+                Key::Up => (1, 1 << 26),
+                Key::Down => (1, 1 << 30),
             };
         }
         if let Board::Model9388 = board {
@@ -1715,6 +1717,34 @@ mod tests {
         assert_eq!(soc.read_at(GPIO_BASE, 0x60, 4), idle);
         assert_eq!(soc.read_at(GPIO_BASE, 0x88, 4), 0);
         assert_eq!(soc.irq & (1 << irq::GPIO2), 0);
+    }
+
+    #[test]
+    fn model_9688_game_scan_starts_released_and_tracks_each_direction() {
+        let mut soc = Soc::new_for(Board::Model9688);
+        // Firmware scan order is right, left, down, up, cancel, confirm.
+        let scan = |soc: &mut Soc| {
+            let b = soc.read_at(GPIO_BASE, 0x100, 4);
+            let c = soc.read_at(GPIO_BASE, 0x200, 4);
+            [c >> 27, b >> 27, b >> 30, b >> 26, b >> 28, b >> 29].map(|pin| pin & 1 == 0)
+        };
+        assert_eq!(scan(&mut soc), [false; 6]);
+        for (i, key) in [
+            Key::Right,
+            Key::Left,
+            Key::Down,
+            Key::Up,
+            Key::Cancel,
+            Key::Ok,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            soc.set_key(key, true);
+            assert_eq!(scan(&mut soc), std::array::from_fn(|j| i == j));
+            soc.set_key(key, false);
+            assert_eq!(scan(&mut soc), [false; 6]);
+        }
     }
 
     #[test]
