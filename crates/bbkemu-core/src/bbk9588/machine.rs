@@ -264,7 +264,8 @@ impl Machine {
             let limit = self.soc.borrow().cycles_to_event().min(remaining);
             if self.cpu.cp0.wait_blocks() {
                 self.bus.trace_pc = self.cpu.pc;
-                let elapsed = self.cpu.cp0.wait_cycles(limit);
+                let elapsed = limit.min(self.cpu.cp0.cycles_to_compare());
+                self.cpu.cp0.advance_count(elapsed);
                 self.finish_cycles(elapsed);
                 remaining -= elapsed;
                 continue;
@@ -275,9 +276,19 @@ impl Machine {
 
     fn run_until_event(&mut self, limit: u64) -> u64 {
         self.bus.resample_irq = false;
+        let fast_clock = self.soc.borrow().fast_sdram_clock();
+        let kernel = super::cpu::blit::Kernel::for_board(self.soc.borrow().board);
         let mut used = 0;
         while used < limit {
             self.bus.trace_pc = self.cpu.pc;
+            if fast_clock && kernel.is_blit(self.cpu.pc) {
+                if let Some(clocks) = self.cpu.blit(&mut self.bus, kernel, limit - used) {
+                    self.cpu.cp0.advance_count(clocks);
+                    used += clocks;
+                    self.bus.elapsed += clocks;
+                    continue;
+                }
+            }
             self.cpu.step(&mut self.bus);
             self.cpu.cp0.tick();
             used += 1;

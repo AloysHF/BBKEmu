@@ -611,6 +611,12 @@ impl Soc {
         }
     }
 
+    /// CCLK uses PLL / 1 and PCLK uses PLL / 3. Recovery boot skips
+    /// the loader's divider setup, so assume the same ratio there.
+    pub(super) fn fast_sdram_clock(&self) -> bool {
+        self.cpccr & 0xf0f == 0x200 || (self.board == Board::Model9688 && self.cpccr == 0x0040_1007)
+    }
+
     /// Stop at the first observable event, including masked timer matches.
     pub(super) fn cycles_to_event(&self) -> u64 {
         if !self.dma_jobs.is_empty() || self.lcd.wants_fetch() {

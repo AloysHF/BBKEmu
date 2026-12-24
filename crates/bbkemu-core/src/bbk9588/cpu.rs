@@ -5,6 +5,7 @@
 //! and TLB, raises real exceptions, and implements the coprocessor-0
 //! instructions the loader, U-Boot and C200 rely on to bring up paging.
 
+pub(super) mod blit;
 mod mips16;
 use super::bus::{Bus, Translate};
 use super::cp0::{exc, reg as c0, Cp0};

@@ -97,6 +97,10 @@ impl Bus {
         }
     }
 
+    pub(super) fn plain_sdram(&self) -> bool {
+        !self.big_endian && self.first_device as usize >= RAM_SIZE && self.ram.len() == RAM_SIZE
+    }
+
     /// Install a device at a physical window. Later windows take priority.
     pub fn map_device(&mut self, base: u32, size: u32, device: Box<dyn Device>) {
         self.first_device = self.first_device.min(base);

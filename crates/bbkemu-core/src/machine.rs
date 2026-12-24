@@ -595,4 +595,75 @@ mod tests {
             "the release lets it rise"
         );
     }
+
+    #[test]
+    #[ignore = "requires BBKEMU_SYSTEM_DIR and the 9588 NAND with 雷霆战机"]
+    fn mission_one_steers_in_both_directions() {
+        use BbkKey::*;
+        let root = std::path::PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());
+        let mut machine = Machine::new_9588(crate::firmware::load_9588(&root).unwrap()).unwrap();
+        let mut run = |key: Option<BbkKey>, frames: usize| {
+            if let Some(key) = key {
+                machine.key_down(key);
+            }
+            for _ in 0..frames {
+                machine.run_frame();
+            }
+            machine.key_up();
+        };
+        run(None, 850);
+        // Open Games, acknowledge credits, start the first mission.
+        for (key, frames) in [
+            (Left, 30),
+            (Left, 30),
+            (Left, 30),
+            (Enter, 80),
+            (Enter, 230),
+            (Enter, 100),
+            (Enter, 210),
+            (Enter, 90),
+            (Left, 30),
+            (Right, 30),
+        ] {
+            run(Some(key), 10);
+            run(None, frames - 10);
+        }
+        run(None, 350);
+        // Track the blue fuselage along the bottom, ignoring the scrolling map.
+        let plane_x = |m: &mut Machine| {
+            let frame = m.frame();
+            let mut xs = Vec::new();
+            for (i, p) in frame.pixels[278 * 480..301 * 480]
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .enumerate()
+            {
+                let rgb = u16::from_le_bytes(*p);
+                let blue = rgb & 31;
+                if blue > 19 && blue > (rgb >> 11) + 9 && (rgb >> 5) & 63 > 10 {
+                    xs.push(i % 240);
+                }
+            }
+            assert!(xs.len() >= 80, "aircraft missing");
+            xs.sort_unstable();
+            xs[xs.len() / 2]
+        };
+        let start = plane_x(&mut machine);
+        assert!((60..90).contains(&start));
+        machine.key_down(Right);
+        for _ in 0..70 {
+            machine.run_frame();
+        }
+        let right = plane_x(&mut machine);
+        assert!(right > start + 100, "right: {start} -> {right}");
+        machine.key_up();
+        machine.key_down(Left);
+        for _ in 0..60 {
+            machine.run_frame();
+        }
+        let left = plane_x(&mut machine);
+        assert!(left + 90 < right, "left: {right} -> {left}");
+        assert!(machine.board_9588().unwrap().cpu.faults.is_empty());
+    }
 }
