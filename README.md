@@ -349,6 +349,7 @@ The 9388, 9588 and 9688 use a MIPS32 interpreter and a 240×320 colour panel.
 The 9388 and 9588 boot from NAND. The 9688 starts the recovery kernel.
 The core advances peripherals at hardware events and register accesses,
 keeping the 60 Hz panel clock running while the CPU waits for an interrupt.
+Keyboard and RetroPad directions can overlap with other panel buttons.
 On recognized kernels it batches SDRAM drawing loops to improve in-game
 motion. See [JZ4740 timing and limitations](docs/9x88.md#9388-9588-and-9688-game-timing).
 

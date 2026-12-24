@@ -892,6 +892,14 @@ unsafe extern "C" fn keyboard_callback(
     _character: u32,
     _key_modifiers: u16,
 ) {
+    if let Some(ref mut machine) = EMULATOR {
+        if machine.is_jz47x0() {
+            if let Some(key) = map_keyboard_to_bbk_key(keycode) {
+                machine.set_panel_keyboard(key, down);
+            }
+            return;
+        }
+    }
     // Auto-repeat must not flip the power switch back and forth while the key
     // is held down, so only the first press of a held key is delivered.
     static mut HELD_KEYCODE: u32 = 0;
@@ -1356,6 +1364,8 @@ static mut JOYK: [BbkKey; 16] = DEFAULT_JOYK;
 /// bound only to keys its shell actually carries; the rest of the A-series
 /// legends (insert, search, modify, the maths keys) have no contact there.
 unsafe fn apply_joypad_remapping_for_model(model: &BbkModel) {
+    JOYPAD_PRESSED = -1;
+    JOYPAD_REPEAT = 0;
     JOYK = DEFAULT_JOYK;
     if model.bank_sys_d == 0x0E88 {
         // A4988 has a different keyboard layout
@@ -1378,13 +1388,32 @@ unsafe fn apply_joypad_remapping_for_model(model: &BbkModel) {
 static mut JOYPAD_PRESSED: i32 = -1;
 static mut JOYPAD_REPEAT: i32 = 0;
 
+/// Sample each panel contact. The firmware handles held directions.
+fn update_panel_pad(machine: &mut Machine, down: impl Fn(u32) -> bool) -> i32 {
+    let mut pressed = -1;
+    for i in [0, 4, 5, 6, 7, 8] {
+        let key = DEFAULT_JOYK[i];
+        if down(i as u32) {
+            pressed = i as i32;
+            machine.key_down(key);
+        } else if let Some(code) = machine.key_code(key) {
+            machine.key_up_code(code);
+        }
+    }
+    pressed
+}
+
 #[allow(static_mut_refs)]
 #[no_mangle]
 pub extern "C" fn retro_run() {
     guard((), || {
         unsafe {
+            // Polling may deliver keyboard callbacks that borrow the machine.
+            if let Some(poll_cb) = INPUT_POLL_CB {
+                poll_cb();
+            }
             if let Some(ref mut machine) = EMULATOR {
-                // 0. Check for core option updates
+                // Check for core option updates
                 let mut updated = false;
                 if let Some(cb) = ENVIRONMENT_CB {
                     if cb(
@@ -1394,11 +1423,6 @@ pub extern "C" fn retro_run() {
                     {
                         apply_core_options(machine);
                     }
-                }
-
-                // 1. Poll input
-                if let Some(poll_cb) = INPUT_POLL_CB {
-                    poll_cb();
                 }
 
                 #[cfg(not(target_os = "emscripten"))]
@@ -1427,46 +1451,51 @@ pub extern "C" fn retro_run() {
                         };
                         machine.set_touch(point);
                     }
-                    // Check if previously pressed button is still held
-                    if JOYPAD_PRESSED >= 0 {
-                        if input_cb(0, RETRO_DEVICE_JOYPAD, 0, JOYPAD_PRESSED as u32) == 0 {
-                            // Button released. The release has to reach the
-                            // machine: the 7980 latches a matrix contact and
-                            // would otherwise keep it held forever.
-                            JOYPAD_PRESSED = -1;
-                            JOYPAD_REPEAT = 0;
-                            machine.key_up();
-                        } else {
-                            // Button still held - handle repeat
-                            JOYPAD_REPEAT += 1;
-                            if JOYPAD_REPEAT > 20 {
-                                JOYPAD_REPEAT -= 5;
+                    if machine.is_jz47x0() {
+                        JOYPAD_PRESSED = update_panel_pad(machine, |i| {
+                            input_cb(0, RETRO_DEVICE_JOYPAD, 0, i) != 0
+                        });
+                    } else {
+                        // Check if previously pressed button is still held
+                        if JOYPAD_PRESSED >= 0 {
+                            if input_cb(0, RETRO_DEVICE_JOYPAD, 0, JOYPAD_PRESSED as u32) == 0 {
+                                // Button released. The release has to reach the
+                                // machine: the 7980 latches a matrix contact and
+                                // would otherwise keep it held forever.
+                                JOYPAD_PRESSED = -1;
+                                JOYPAD_REPEAT = 0;
                                 machine.key_up();
-                                machine.key_down(JOYK[JOYPAD_PRESSED as usize]);
+                            } else {
+                                // Button still held - handle repeat
+                                JOYPAD_REPEAT += 1;
+                                if JOYPAD_REPEAT > 20 {
+                                    JOYPAD_REPEAT -= 5;
+                                    machine.key_up();
+                                    machine.key_down(JOYK[JOYPAD_PRESSED as usize]);
+                                }
                             }
                         }
-                    }
 
-                    // Check for new button press
-                    if JOYPAD_PRESSED == -1 {
-                        for i in 0..16 {
-                            #[cfg(not(target_os = "emscripten"))]
-                            if i == 14 && l3_down {
-                                // L3 toggles the display mode instead of
-                                // acting as a regular joypad button.
-                                continue;
-                            }
-                            if input_cb(0, RETRO_DEVICE_JOYPAD, 0, i) != 0 {
-                                // New button pressed
-                                JOYPAD_PRESSED = i as i32;
-                                JOYPAD_REPEAT = 0;
-                                machine.key_down(JOYK[i as usize]);
-                                break;
+                        // Check for new button press
+                        if JOYPAD_PRESSED == -1 {
+                            for i in 0..16 {
+                                #[cfg(not(target_os = "emscripten"))]
+                                if i == 14 && l3_down {
+                                    // L3 toggles the display mode instead of
+                                    // acting as a regular joypad button.
+                                    continue;
+                                }
+                                if input_cb(0, RETRO_DEVICE_JOYPAD, 0, i) != 0 {
+                                    // New button pressed
+                                    JOYPAD_PRESSED = i as i32;
+                                    JOYPAD_REPEAT = 0;
+                                    machine.key_down(JOYK[i as usize]);
+                                    break;
+                                }
                             }
                         }
                     }
                 }
-
                 // 3. Run emulation frame
                 machine.run_frame();
 

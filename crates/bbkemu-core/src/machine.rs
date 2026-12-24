@@ -33,8 +33,35 @@ pub struct Machine {
     /// Matrix position the 7980 is holding, so `key_up` releases the same
     /// contact the press selected.
     pressed_7980: Option<u8>,
-    /// Key the JZ47x0 board is holding, so `key_up` releases the same pin.
-    pressed_9588: Option<Key9588>,
+    panel: PanelKeys,
+}
+
+// Keyboard events and the skin or RetroPad can hold the same GPIO.
+#[derive(Default)]
+struct PanelKeys {
+    keyboard: u8,
+    buttons: u8,
+}
+
+impl PanelKeys {
+    fn update(&mut self, board: &mut Bbk9588, keyboard: bool, key: Key9588, down: bool) {
+        let mask = 1 << key.code();
+        let before = self.keyboard | self.buttons;
+        let source = if keyboard {
+            &mut self.keyboard
+        } else {
+            &mut self.buttons
+        };
+        if down {
+            *source |= mask;
+        } else {
+            *source &= !mask;
+        }
+        let after = self.keyboard | self.buttons;
+        if (before ^ after) & mask != 0 {
+            board.set_key(key, after & mask != 0);
+        }
+    }
 }
 
 /// The 9388 and 9588 share front-panel codes. The SoC selects the wiring.
@@ -63,7 +90,7 @@ impl Machine {
         Self {
             board: Board::A(Box::new(emulator)),
             pressed_7980: None,
-            pressed_9588: None,
+            panel: PanelKeys::default(),
         }
     }
 
@@ -72,7 +99,7 @@ impl Machine {
         Self {
             board: Board::B7980(Box::new(Bbk7980::new(nor, nand))),
             pressed_7980: None,
-            pressed_9588: None,
+            panel: PanelKeys::default(),
         }
     }
 
@@ -81,7 +108,7 @@ impl Machine {
         Ok(Self {
             board: Board::Jz9588(Box::new(Bbk9588::new(image)?)),
             pressed_7980: None,
-            pressed_9588: None,
+            panel: PanelKeys::default(),
         })
     }
 
@@ -91,7 +118,7 @@ impl Machine {
         Ok(Self {
             board: Board::Jz9588(Box::new(Bbk9588::new_9388(image)?)),
             pressed_7980: None,
-            pressed_9588: None,
+            panel: PanelKeys::default(),
         })
     }
 
@@ -107,7 +134,7 @@ impl Machine {
         Ok(Self {
             board: Board::Jz9588(Box::new(board)),
             pressed_7980: None,
-            pressed_9588: None,
+            panel: PanelKeys::default(),
         })
     }
 
@@ -123,7 +150,7 @@ impl Machine {
         Ok(Self {
             board: Board::B9188(Box::new(crate::bbk9188::Machine::new(image, recovery)?)),
             pressed_7980: None,
-            pressed_9588: None,
+            panel: PanelKeys::default(),
         })
     }
 
@@ -149,7 +176,7 @@ impl Machine {
         Ok(Self {
             board: Board::Epson(Box::new(crate::s1c33::Machine::new(model, image)?)),
             pressed_7980: None,
-            pressed_9588: None,
+            panel: PanelKeys::default(),
         })
     }
     pub fn s1c33(&self) -> Option<&crate::s1c33::Machine> {
@@ -317,6 +344,13 @@ impl Machine {
         }
     }
 
+    /// Drive a JZ47x0 keyboard contact independently of the skin or joypad.
+    pub fn set_panel_keyboard(&mut self, key: BbkKey, down: bool) {
+        if let (Board::Jz9588(board), Some(key)) = (&mut self.board, key_9588(key)) {
+            self.panel.update(board, true, key, down);
+        }
+    }
+
     pub fn key_down(&mut self, key: BbkKey) {
         match &mut self.board {
             Board::A(emu) => emu.key_down(key),
@@ -331,8 +365,7 @@ impl Machine {
             }
             Board::Jz9588(board) => {
                 if let Some(key) = key_9588(key) {
-                    board.set_key(key, true);
-                    self.pressed_9588 = Some(key);
+                    self.panel.update(board, false, key, true);
                 }
             }
         }
@@ -350,8 +383,10 @@ impl Machine {
                 }
             }
             Board::Jz9588(board) => {
-                if let Some(key) = self.pressed_9588.take() {
-                    board.set_key(key, false);
+                while self.panel.buttons != 0 {
+                    let code = self.panel.buttons.trailing_zeros() as u8;
+                    self.panel
+                        .update(board, false, Key9588::from_code(code).unwrap(), false);
                 }
             }
         }
@@ -380,8 +415,7 @@ impl Machine {
             }
             Board::Jz9588(board) => {
                 if let Some(key) = Key9588::from_code(code) {
-                    board.set_key(key, true);
-                    self.pressed_9588 = Some(key);
+                    self.panel.update(board, false, key, true);
                 }
             }
         }
@@ -389,9 +423,6 @@ impl Machine {
 
     /// Release a device key code.
     pub fn key_up_code(&mut self, code: u8) {
-        if self.model().id == "9688" {
-            return self.key_up();
-        }
         match &mut self.board {
             Board::B9188(b) => b.set_key(None),
             Board::Epson(b) => b.set_key(None),
@@ -407,13 +438,13 @@ impl Machine {
                 }
             }
             Board::Jz9588(board) => {
-                // Release the key whose code this is, whichever key that is;
-                // a click that pressed one code always releases that code.
-                if let Some(key) = Key9588::from_code(code) {
-                    board.set_key(key, false);
-                }
-                if self.pressed_9588.map(Key9588::code) == Some(code) {
-                    self.pressed_9588 = None;
+                let key = if board.soc.borrow().board == crate::bbk9588::soc::Board::Model9688 {
+                    BbkKey::from_code(code).and_then(key_9588)
+                } else {
+                    Key9588::from_code(code)
+                };
+                if let Some(key) = key {
+                    self.panel.update(board, false, key, false);
                 }
             }
         }
@@ -665,5 +696,35 @@ mod tests {
         let left = plane_x(&mut machine);
         assert!(left + 90 < right, "left: {right} -> {left}");
         assert!(machine.board_9588().unwrap().cpu.faults.is_empty());
+    }
+
+    #[test]
+    fn rolling_directions_release_their_own_panel_contacts() {
+        let mut machine =
+            Machine::new_9588(crate::bbk9588::boot::tests::synthetic_image()).unwrap();
+        let held = |m: &Machine, key: Key9588| {
+            let (port, mask) = key.wiring();
+            m.board_9588().unwrap().soc.borrow().gpio_snapshot()[port].0 & mask == 0
+        };
+        machine.key_down(BbkKey::Right);
+        machine.key_down(BbkKey::Left);
+        machine.key_up_code(Key9588::Right.code());
+        assert!(!held(&machine, Key9588::Right));
+        assert!(held(&machine, Key9588::Left));
+        machine.key_down(BbkKey::Enter);
+        machine.key_up();
+        assert!(!held(&machine, Key9588::Ok));
+        assert!(!held(&machine, Key9588::Left));
+
+        machine.set_panel_keyboard(BbkKey::Left, true);
+        machine.set_panel_keyboard(BbkKey::Right, true);
+        machine.set_panel_keyboard(BbkKey::Left, false);
+        assert!(!held(&machine, Key9588::Left));
+        assert!(held(&machine, Key9588::Right));
+        machine.key_down(BbkKey::Right);
+        machine.set_panel_keyboard(BbkKey::Right, false);
+        assert!(held(&machine, Key9588::Right));
+        machine.key_up();
+        assert!(!held(&machine, Key9588::Right));
     }
 }
