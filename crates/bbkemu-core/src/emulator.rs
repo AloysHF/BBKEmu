@@ -905,6 +905,62 @@ mod firmware_tests {
     }
 
     #[test]
+    #[ignore = "requires BBKEMU_SYSTEM_DIR with all three A-series firmware sets"]
+    fn boot_a_series_drop_first_eros_piece_without_a_card() {
+        use crate::model::{MODEL_4988, MODEL_5980};
+        use BbkKey::*;
+
+        fn press(emu: &mut Emulator, key: BbkKey, frames: usize) {
+            emu.key_down(key);
+            for i in 0..frames {
+                if i == 2 {
+                    emu.key_up();
+                }
+                emu.run_frame();
+            }
+        }
+
+        // The bottom seven rows of the ten-column well exclude the frame and preview.
+        fn occupied_pixels(emu: &mut Emulator) -> usize {
+            emu.render_lcd_buffer()
+                .as_chunks::<159>()
+                .0
+                .iter()
+                .skip(60)
+                .take(28)
+                .flat_map(|row| &row[60..100])
+                .filter(|&&pixel| pixel)
+                .count()
+        }
+
+        let root = std::path::PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());
+        for (model, pages) in [(&MODEL_4980, 5), (&MODEL_4988, 9), (&MODEL_5980, 5)] {
+            let mut emu = Emulator::new(model);
+            emu.load_firmware(crate::firmware::load(&root, model).unwrap());
+            emu.boot(None);
+            for _ in 0..50 {
+                emu.run_frame();
+            }
+            press(&mut emu, Enter, 182);
+            press(&mut emu, Enter, 62);
+            if model.id == "4988" {
+                // Dismiss the two October holiday notices before the splash.
+                press(&mut emu, Enter, 62);
+                press(&mut emu, HomeMenu, 62);
+            }
+            for _ in 0..pages {
+                press(&mut emu, PgDn, 30);
+            }
+            press(&mut emu, Enter, 180);
+            press(&mut emu, Enter, 30);
+            assert_eq!(occupied_pixels(&mut emu), 0, "{}", model.id);
+            press(&mut emu, Down, 30);
+            // Each of the four cells has fourteen dark pixels.
+            assert_eq!(occupied_pixels(&mut emu), 4 * 14, "{}", model.id);
+        }
+    }
+
+    #[test]
     #[ignore = "requires BBKEMU_SYSTEM_DIR with the 5980 firmware"]
     fn boot_5980_and_look_up_each() {
         let root = std::path::PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());

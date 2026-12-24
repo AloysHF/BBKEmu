@@ -30,9 +30,9 @@ BBK (步步高) electronic dictionary game emulator written in Rust. Plays `.gam
 - **Multiple models** — supports the BBK A4980, A4988 and 5980 dictionaries, plus the 7980 study machine and the 6988, 9188, 9288, 9288S, 9288T, 9688, 9588 and 9388 dictionaries
 - **5980** — [Longman dictionary lookup](docs/Standalone-Emulator.md#the-5980-dictionary), clickable device keys and GAM cards
 - **7980 study machine** — 65C02 core, 512 KiB NOR firmware, 128 KiB SRAM, 64 MiB NAND, a 240×120 four-shade panel and its 64-contact key matrix, drawn from the same measured shell pipeline
-- **9688** — JZ4740 recovery boot and a 240×320 colour touch panel. The V2.32 recovery package boots directly to the desktop. See [firmware setup](docs/9x88.md#9688).
+- **9688** — JZ4740 recovery boot and a 240×320 colour touch panel. The V2.32 recovery package boots directly to the desktop and supports four-way steering in firmware games. See [firmware setup](docs/9x88.md#9688).
 - **6988** — S1C33 firmware, 240×160 grayscale LCD, keyboard and Longman dictionary lookup. See [CD setup](docs/9x88.md#6988).
-- **9188** — big-endian MIPS and MIPS16, four-shade LCD and FAT16 recovery data. See [firmware setup](docs/9x88.md#9188).
+- **9188** — big-endian MIPS and MIPS16, four-shade LCD and FAT16 recovery data. Press 8 on the V1.12 desktop to open Entertainment. See [firmware setup](docs/9x88.md#9188).
 - **9288 / 9288S / 9288T** — S1C33L05, landscape and portrait grayscale LCDs, keyboard and touch input, NAND boot. See [firmware setup](docs/9x88.md).
 - **9588 / 9388 dictionary** — JZ4740 (MIPS32) core, 528 MiB NAND image, 240×320 RGB565 colour panel, seven-key shell, booting the stock firmware through BootROM and U-Boot; each model has its own measured device skin
 - **RetroArch integration** — libretro core for use with RetroArch frontend
@@ -345,16 +345,19 @@ window, and the panel is decoded as two-bit grey rather than as one bit per
 pixel. Frontends address both families through the same handle, so display,
 input and the main loop stay model-neutral.
 
-The 9588 and 9388 share a third board: an Ingenic JZ4740 (MIPS32) runs BootROM,
-a first-stage loader, U-Boot and the firmware stored on a 528 MiB NAND image,
-and drives a 240×320 RGB565 colour panel with a seven-key panel. Its own MIPS
-interpreter, SoC (GPIO, INTC, TCU, RTC, LCD controller, AIC) and boot chain are
-self-contained; the same model-neutral handle, shell and input pipeline carry
-it in every frontend. The two models differ only in a sampled boot-time GPIO
-strap and in their device skin, so selecting one reuses the whole board with
-its own measured shell.
+The 9388, 9588 and 9688 use a MIPS32 interpreter and a 240×320 colour panel.
+The 9388 and 9588 boot from NAND. The 9688 starts the recovery kernel.
+The core advances peripherals at hardware events and register accesses,
+keeping the 60 Hz panel clock running while the CPU waits for an interrupt.
+Keyboard and RetroPad directions can overlap with other panel buttons.
+On recognized kernels it batches SDRAM drawing loops to improve in-game
+motion. See [JZ4740 timing and limitations](docs/9x88.md#9388-9588-and-9688-game-timing).
 
 ## Game Compatibility
+
+Start without a card to play firmware games. See the
+[model-specific launch steps and gameplay checks](docs/GAME-COMPATIBILITY.md#firmware-games),
+including Eros方块 on the 4980, 4988 and 5980.
 
 Game resources can be downloaded from [Baidu Netdisk](https://pan.baidu.com/s/1xazePiM1d9Nxhxz23UL4zA?pwd=aloy).
 

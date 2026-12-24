@@ -18,6 +18,9 @@ const RAM_MASK: u32 = (RAM_SIZE as u32) - 1;
 
 /// A memory-mapped device.
 pub trait Device {
+    /// Bring clocked registers up to the start of the accessing instruction.
+    fn sync(&mut self, _elapsed: &mut u64) {}
+
     /// Read `size` bytes (1, 2 or 4) at the device-relative offset.
     fn read(&mut self, offset: u32, size: u32) -> u32;
     /// Write `size` bytes at the device-relative offset.
@@ -59,6 +62,9 @@ pub struct Bus {
     pub ram: Vec<u8>,
     windows: Vec<Window>,
     first_device: u32,
+    /// CPU clocks accumulated since the last peripheral update.
+    pub(super) elapsed: u64,
+    pub(super) resample_irq: bool,
     /// PC of the instruction currently executing, for I/O traces.
     pub trace_pc: u32,
     /// Record MMIO accesses when true.
@@ -82,11 +88,17 @@ impl Bus {
             ram: vec![0; RAM_SIZE],
             windows: Vec::new(),
             first_device: u32::MAX,
+            elapsed: 0,
+            resample_irq: false,
             trace_pc: 0,
             trace_io: false,
             io_log: Vec::new(),
             trace_filter: None,
         }
+    }
+
+    pub(super) fn plain_sdram(&self) -> bool {
+        !self.big_endian && self.first_device as usize >= RAM_SIZE && self.ram.len() == RAM_SIZE
     }
 
     /// Install a device at a physical window. Later windows take priority.
@@ -113,6 +125,7 @@ impl Bus {
     }
 
     /// Translate a virtual address using the CP0 and TLB.
+    #[inline]
     pub fn translate(&self, vaddr: u32, store: bool, cp0: &Cp0, tlb: &Tlb) -> Translate {
         if self.big_endian {
             return Translate::Physical(vaddr & 0x1fff_ffff);
@@ -146,13 +159,20 @@ impl Bus {
     }
 
     /// Read a physical address of `size` bytes from RAM or a device.
+    #[inline]
     pub fn read_phys(&mut self, phys: u32, size: u32) -> u32 {
         let phys = phys & 0x1fff_ffff;
         if phys < self.first_device {
             return read_le(&self.ram, self.ram_index(phys, size), size);
         }
+        self.read_mapped(phys, size)
+    }
+
+    fn read_mapped(&mut self, phys: u32, size: u32) -> u32 {
         for window in self.windows.iter_mut().rev() {
             if phys >= window.base && phys < window.base.wrapping_add(window.size) {
+                self.resample_irq = true;
+                window.device.sync(&mut self.elapsed);
                 let value = window.device.read(phys - window.base, size);
                 self.log_io(phys, size, value, false);
                 return value;
@@ -163,6 +183,7 @@ impl Bus {
     }
 
     /// Write a physical address of `size` bytes to RAM or a device.
+    #[inline]
     pub fn write_phys(&mut self, phys: u32, size: u32, value: u32) {
         let phys = phys & 0x1fff_ffff;
         // The boot ROM's NAND geometry block is initialised before the first
@@ -172,8 +193,19 @@ impl Bus {
         if !self.big_endian && matches!(phys, 0x12d4 | 0x12d8 | 0x12dc) {
             return;
         }
+        if phys < self.first_device {
+            let addr = self.ram_index(phys, size);
+            write_le(&mut self.ram, addr, size, value);
+            return;
+        }
+        self.write_mapped(phys, size, value)
+    }
+
+    fn write_mapped(&mut self, phys: u32, size: u32, value: u32) {
         for window in self.windows.iter_mut().rev() {
             if phys >= window.base && phys < window.base.wrapping_add(window.size) {
+                self.resample_irq = true;
+                window.device.sync(&mut self.elapsed);
                 window.device.write(phys - window.base, size, value);
                 self.log_io(phys, size, value, true);
                 return;

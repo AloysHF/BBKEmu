@@ -46,7 +46,7 @@ pub struct Machine {
     pub soc: SocHandle,
     /// Number of first-stage bytes installed at physical zero.
     pub loader_size: usize,
-    /// Instructions executed since reset.
+    /// CPU clocks since reset, including WAIT.
     pub steps: u64,
 }
 
@@ -129,9 +129,13 @@ impl Machine {
         self.cpu.step(&mut self.bus);
 
         self.cpu.cp0.tick();
+        self.finish_cycles(1);
+    }
+
+    fn finish_cycles(&mut self, elapsed: u64) {
         let job = {
             let mut soc = self.soc.borrow_mut();
-            soc.advance(1);
+            soc.advance(elapsed);
             soc.dma_jobs.pop_front()
         };
         if let Some(job) = job {
@@ -148,7 +152,7 @@ impl Machine {
             self.cpu.cp0.clear_irq(10);
         }
 
-        self.steps += 1;
+        self.steps += elapsed;
     }
 
     /// Carry out one queued DMA transfer against physical memory.
@@ -247,19 +251,60 @@ impl Machine {
         ])
     }
 
-    /// Run at most `steps` instructions, stopping on a halt instruction.
+    /// Run at most `steps` clocks. Keep peripheral time in sync at event
+    /// boundaries and before register accesses. WAIT retires no instructions.
     pub fn run(&mut self, steps: u64) {
-        for _ in 0..steps {
-            if self.cpu.halted {
-                break;
-            }
+        let mut remaining = steps;
+        // Sample external input on the same edge as single stepping.
+        if remaining != 0 && !self.cpu.halted {
             self.step();
+            remaining -= 1;
+        }
+        while remaining != 0 && !self.cpu.halted {
+            let limit = self.soc.borrow().cycles_to_event().min(remaining);
+            if self.cpu.cp0.wait_blocks() {
+                self.bus.trace_pc = self.cpu.pc;
+                let elapsed = limit.min(self.cpu.cp0.cycles_to_compare());
+                self.cpu.cp0.advance_count(elapsed);
+                self.finish_cycles(elapsed);
+                remaining -= elapsed;
+                continue;
+            }
+            remaining -= self.run_until_event(limit);
         }
     }
 
-    /// Run one frame of the 60 Hz panel: the scan controller completes a frame
-    /// every [`soc::PANEL_FRAME_CYCLES`] CPU clocks, so that many instructions
-    /// is one displayed frame.
+    fn run_until_event(&mut self, limit: u64) -> u64 {
+        self.bus.resample_irq = false;
+        let fast_clock = self.soc.borrow().fast_sdram_clock();
+        let kernel = super::cpu::blit::Kernel::for_board(self.soc.borrow().board);
+        let mut used = 0;
+        while used < limit {
+            self.bus.trace_pc = self.cpu.pc;
+            if fast_clock && kernel.is_blit(self.cpu.pc) {
+                if let Some(clocks) = self.cpu.blit(&mut self.bus, kernel, limit - used) {
+                    self.cpu.cp0.advance_count(clocks);
+                    used += clocks;
+                    self.bus.elapsed += clocks;
+                    continue;
+                }
+            }
+            self.cpu.step(&mut self.bus);
+            self.cpu.cp0.tick();
+            used += 1;
+            self.bus.elapsed += 1;
+            if self.bus.resample_irq || self.cpu.halted || self.cpu.cp0.wait_blocks() {
+                break;
+            }
+        }
+        // A register access may have already consumed the earlier cycles.
+        let elapsed = std::mem::take(&mut self.bus.elapsed);
+        self.steps += used - elapsed;
+        self.finish_cycles(elapsed);
+        used
+    }
+
+    /// Run one 60 Hz panel interval, including any idle clocks.
     pub fn run_frame(&mut self) {
         self.run(soc::PANEL_FRAME_CYCLES);
     }
@@ -330,6 +375,68 @@ impl Machine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wait_stops_at_count_match_and_resumes_without_polling_each_clock() {
+        use super::super::cp0::reg;
+        let mut m = Machine::new(boot::tests::synthetic_image()).unwrap();
+        m.cpu.cp0.write(reg::STATUS, 1 << 15);
+        m.cpu.cp0.write(reg::COUNT, u32::MAX - 7);
+        m.cpu.cp0.write(reg::COMPARE, 992);
+        m.cpu.cp0.waiting = true;
+        m.bus.write_phys(4, 4, 0x2402_0007); // addiu v0, zero, 7
+        m.run(1001);
+        assert_eq!(m.steps, 1001);
+        assert_eq!(m.cpu.cp0.read(reg::COUNT), 993);
+        assert_eq!(m.cpu.instructions, 1);
+        assert_eq!(m.cpu.gpr[2], 7);
+        assert!(m.soc.borrow().advances < 10);
+    }
+
+    #[test]
+    fn timer_reads_and_writes_observe_the_executing_clock() {
+        use soc::tcu;
+        let mut m = Machine::new(boot::tests::synthetic_image()).unwrap();
+        m.cpu.gpr[4] = 0xb000_2000;
+        m.bus.load_phys(4, &[0; 128]);
+        m.bus.write_phys(24, 4, 0x8c82_0008); // lw v0, TCNT0(a0)
+        m.bus.write_phys(40, 4, 0xac82_0048); // sw v0, TCNT(a0)
+        m.bus.write_phys(64, 4, 0x8c83_0008); // lw v1, TCNT0(a0)
+        {
+            let mut s = m.soc.borrow_mut();
+            s.timers[0].control = tcu::TCSR_PCK_EN;
+            s.timers[0].tdfr = 100;
+            s.timers[0].tdhr = 50;
+            s.tcu_ter = 1;
+        }
+        m.run(104);
+        assert_eq!(m.cpu.gpr[2], 5);
+        assert_eq!(m.cpu.gpr[3], 11);
+        assert_eq!(m.soc.borrow().tcu_tfr, 0x10001);
+        assert_eq!(m.soc.borrow().timers[0].counter, 0);
+        assert!(m.soc.borrow().advances < 12);
+    }
+
+    #[test]
+    fn waiting_9388_wakes_on_the_exact_timer_edge() {
+        use super::super::cp0::reg;
+        let mut m = Machine::new_9388(boot::tests::synthetic_image()).unwrap();
+        m.cpu.cp0.write(reg::STATUS, 1 << 10);
+        m.cpu.cp0.waiting = true;
+        {
+            let mut s = m.soc.borrow_mut();
+            s.intc_mask = !(1 << 23);
+            s.timers[1].tdfr = 100;
+            s.timers[1].counter = 100;
+            s.tcu_ter = 2;
+        }
+        m.run(699);
+        assert!(m.cpu.cp0.wait_blocks());
+        m.run(1);
+        assert!(!m.cpu.cp0.wait_blocks());
+        assert_eq!(m.cpu.instructions, 0);
+        assert_eq!(m.soc.borrow().timers[1].counter, 100);
+    }
 
     #[test]
     fn model_9388_scans_the_bottom_row_left_to_right() {

@@ -434,6 +434,7 @@ struct App {
     skin: Option<DeviceSkin>,
     skin_buffer: Vec<u32>,
     pressed_code: Option<u8>,
+    mouse_code: Option<u8>,
     cursor_position: Option<(f64, f64)>,
     scale: u32,
     fullscreen: bool,
@@ -461,6 +462,7 @@ impl App {
             skin,
             skin_buffer: Vec::new(),
             pressed_code: None,
+            mouse_code: None,
             cursor_position: None,
             scale: cli.scale,
             fullscreen: cli.fullscreen,
@@ -583,16 +585,20 @@ impl App {
                 machine.key_down_code(code);
             }
             self.pressed_code = Some(code);
+            self.mouse_code = Some(code);
         }
     }
 
-    fn release_key(&mut self) {
-        let code = self.pressed_code.take();
+    fn release_key(&mut self, code: Option<u8>) {
+        if self.pressed_code == code {
+            self.pressed_code = None;
+        }
         if let Some(machine) = &mut self.machine {
             machine.set_touch(None);
             match code {
                 Some(code) => machine.key_up_code(code),
-                None => machine.key_up(),
+                None if !machine.is_jz47x0() => machine.key_up(),
+                None => {}
             }
         }
     }
@@ -757,7 +763,10 @@ impl ApplicationHandler for App {
                             self.press_at(x, y);
                         }
                     }
-                    ElementState::Released => self.release_key(),
+                    ElementState::Released => {
+                        let code = self.mouse_code.take();
+                        self.release_key(code);
+                    }
                 }
             }
             WindowEvent::KeyboardInput { event, .. } => {
@@ -786,6 +795,20 @@ impl ApplicationHandler for App {
                     if event.repeat && key == BbkKey::OnOff {
                         return;
                     }
+                    if let Some(machine) = self.machine.as_mut().filter(|m| m.is_jz47x0()) {
+                        if !event.repeat {
+                            let down = event.state == ElementState::Pressed;
+                            machine.set_panel_keyboard(key, down);
+                            if let Some(code) = machine.key_code(key) {
+                                if down {
+                                    self.pressed_code = Some(code);
+                                } else if self.pressed_code == Some(code) {
+                                    self.pressed_code = self.mouse_code;
+                                }
+                            }
+                        }
+                        return;
+                    }
                     match event.state {
                         ElementState::Pressed => {
                             self.pressed_code = if let Some(machine) = &mut self.machine {
@@ -795,7 +818,7 @@ impl ApplicationHandler for App {
                                 Some(key as u8)
                             };
                         }
-                        ElementState::Released => self.release_key(),
+                        ElementState::Released => self.release_key(self.pressed_code),
                     }
                 }
             }

@@ -3,7 +3,7 @@
 //! Each peripheral occupies its own KSEG1 physical window and implements the
 //! small register set the loader, U-Boot and C200 actually touch. Peripherals
 //! that raise interrupts record a bit in [`Soc::irq`]; the machine feeds the
-//! aggregated lines into CP0 after every step.
+//! aggregated lines into CP0 when an event or register access can change them.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -30,7 +30,9 @@ impl Board {
     pub fn gpio_pin(self) -> [u32; 4] {
         match self {
             // Port D bit 23 idles low; the 9588 firmware samples it at boot.
-            Board::Model9588 | Board::Model9688 => [0, 0x7800_0000, 0x4800_0000, 0x2020_0000],
+            Board::Model9588 => [0, 0x7800_0000, 0x4800_0000, 0x2020_0000],
+            // PB26 is the active-low Up contact on the 9688.
+            Board::Model9688 => [0, 0x7c00_0000, 0x4800_0000, 0x2020_0000],
             // PA24: no card. PC0/5/25: no alarm, pen or charger.
             // PC30 also supplies NAND ready to the shared boot loader.
             // PC26 idles low (power). PD0..6 idle high and PD7 is unlocked.
@@ -174,9 +176,9 @@ impl Key {
                 Key::Left => (1, 1 << 27),
                 Key::Cancel => (1, 1 << 28),
                 Key::Ok => (1, 1 << 29),
-                Key::Right => (1, 1 << 30),
-                Key::Up => (3, 1 << 21),
-                Key::Down => (2, 1 << 27),
+                Key::Right => (2, 1 << 27),
+                Key::Up => (1, 1 << 26),
+                Key::Down => (1, 1 << 30),
             };
         }
         if let Board::Model9388 = board {
@@ -229,6 +231,8 @@ pub const PANEL_FRAME_DONE: u32 = 0x0000_0001;
 pub const PANEL_READY: u32 = 0x0000_0080;
 /// CPU cycles between panel frames (~60 Hz at the 84 MHz core clock).
 pub const PANEL_FRAME_CYCLES: u64 = 1_400_000;
+
+const TOUCH_SAMPLE_CYCLES: u64 = 200_000;
 
 /// Cycles an SADC conversion takes (~1 ms at the 84 MHz core clock).
 pub const SADC_CONVERSION_CYCLES: u64 = 84_000;
@@ -379,6 +383,20 @@ impl Timer {
         }
     }
 
+    /// Round up so a fractional tick never triggers an early interrupt.
+    fn cycles_to_match(&self) -> u64 {
+        let hz = u64::from(self.tick_hz());
+        if hz == 0 {
+            return u64::MAX;
+        }
+        let mut ticks = self.tdfr.saturating_sub(self.counter).max(1);
+        if self.tdhr > self.counter {
+            ticks = ticks.min(self.tdhr - self.counter);
+        }
+        let clocks = u64::from(ticks) * u64::from(tcu::PCLK_HZ) - self.fraction;
+        clocks.div_ceil(hz)
+    }
+
     /// Effective tick rate after the prescaler, or zero when the channel is
     /// not clocked at all.
     fn tick_hz(&self) -> u32 {
@@ -474,6 +492,8 @@ pub struct Soc {
     panel_frame_countdown: u64,
     /// Emulated cycle count, used for time-based peripherals.
     cycles: u64,
+    #[cfg(test)]
+    pub(super) advances: u64,
     /// SADC (battery/touch) registers and pending conversion.
     sadc_enable: u32,
     sadc_config: u32,
@@ -562,6 +582,8 @@ impl Soc {
             panel_frame_done: false,
             panel_frame_countdown: PANEL_FRAME_CYCLES,
             cycles: 0,
+            #[cfg(test)]
+            advances: 0,
             sadc_enable: 0,
             sadc_config: sadc::CONFIG_RESET,
             sadc_control: 0,
@@ -591,13 +613,51 @@ impl Soc {
         }
     }
 
-    /// Advance timers by `cycles` CPU clocks. Called each frame by the
-    /// machine; timer compare events raise TCU IRQs.
+    /// CCLK uses PLL / 1 and PCLK uses PLL / 3. Recovery boot skips
+    /// the loader's divider setup, so assume the same ratio there.
+    pub(super) fn fast_sdram_clock(&self) -> bool {
+        self.cpccr & 0xf0f == 0x200 || (self.board == Board::Model9688 && self.cpccr == 0x0040_1007)
+    }
+
+    /// Stop at the first observable event, including masked timer matches.
+    pub(super) fn cycles_to_event(&self) -> u64 {
+        if !self.dma_jobs.is_empty() || self.lcd.wants_fetch() {
+            return 1;
+        }
+        let mut limit = self.panel_frame_countdown.min(self.lcd.cycles_to_frame());
+        if self.sadc_pending != 0 {
+            limit = limit.min(self.sadc_countdown);
+        }
+        if self.touch_down && self.board == Board::Model9688 {
+            limit = limit.min(TOUCH_SAMPLE_CYCLES - self.cycles % TOUCH_SAMPLE_CYCLES);
+        }
+        if self.rtc_control & rtc::CONTROL_RTCE != 0 {
+            limit = limit.min(RTC_CYCLES_PER_SECOND - self.rtc_fraction);
+        }
+        for (i, timer) in self.timers.iter().enumerate() {
+            if self.tcu_ter & (1 << i) == 0 || timer.tdfr == 0 {
+                continue;
+            }
+            if self.board == Board::Model9388 {
+                let div = u64::from(tcu::PCLK_HZ / tcu::EXTAL_HZ);
+                limit = limit.min(u64::from(timer.counter.max(1)) * div - timer.fraction);
+            } else if self.tcu_tsr & (1 << i) == 0 {
+                limit = limit.min(timer.cycles_to_match());
+            }
+        }
+        limit.max(1)
+    }
+
+    /// Advance the peripherals up to the next event or register access.
     pub fn advance(&mut self, cycles: u64) {
+        #[cfg(test)]
+        {
+            self.advances += 1;
+        }
         self.cycles = self.cycles.wrapping_add(cycles);
         if self.touch_down
             && self.board == Board::Model9688
-            && self.cycles.is_multiple_of(200_000)
+            && self.cycles.is_multiple_of(TOUCH_SAMPLE_CYCLES)
             && self.sadc_control & 4 == 0
         {
             self.sadc_status |= 4;
@@ -675,8 +735,13 @@ impl Soc {
                 fired |= bit;
             }
             if half != 0 && half <= full {
-                let to_half = ((half as u64 + full as u64) - start as u64) % full as u64;
-                if to_half != 0 && ticks >= to_half {
+                // An equal target is reached again after a whole period.
+                let distance = if half > start {
+                    half - start
+                } else {
+                    full - start % full + half
+                };
+                if ticks >= u64::from(distance) {
                     fired |= bit << 16;
                 }
             }
@@ -1438,6 +1503,12 @@ impl SocWindow {
 }
 
 impl Device for SocWindow {
+    fn sync(&mut self, elapsed: &mut u64) {
+        if *elapsed != 0 {
+            self.soc.borrow_mut().advance(std::mem::take(elapsed));
+        }
+    }
+
     fn read(&mut self, offset: u32, size: u32) -> u32 {
         self.soc.borrow_mut().read_at(self.base, offset, size)
     }
@@ -1533,6 +1604,15 @@ mod tests {
         // Channel 5 TCSR is 0x40 + 5 * 0x10 + 0x0c.
         soc.write_at(TCU_BASE, 0x9c, 4, 0x19);
         assert_eq!(soc.read_at(TCU_BASE, 0x9c, 4), 0x19);
+    }
+
+    #[test]
+    fn half_match_at_reload_survives_a_batched_period() {
+        let mut s = timer_period_100();
+        s.timers[0].tdhr = 100;
+        assert_eq!(s.cycles_to_event(), 6400);
+        s.advance(6400);
+        assert_eq!(s.tcu_tfr, 0x10001);
     }
 
     #[test]
@@ -1637,6 +1717,34 @@ mod tests {
         assert_eq!(soc.read_at(GPIO_BASE, 0x60, 4), idle);
         assert_eq!(soc.read_at(GPIO_BASE, 0x88, 4), 0);
         assert_eq!(soc.irq & (1 << irq::GPIO2), 0);
+    }
+
+    #[test]
+    fn model_9688_game_scan_starts_released_and_tracks_each_direction() {
+        let mut soc = Soc::new_for(Board::Model9688);
+        // Firmware scan order is right, left, down, up, cancel, confirm.
+        let scan = |soc: &mut Soc| {
+            let b = soc.read_at(GPIO_BASE, 0x100, 4);
+            let c = soc.read_at(GPIO_BASE, 0x200, 4);
+            [c >> 27, b >> 27, b >> 30, b >> 26, b >> 28, b >> 29].map(|pin| pin & 1 == 0)
+        };
+        assert_eq!(scan(&mut soc), [false; 6]);
+        for (i, key) in [
+            Key::Right,
+            Key::Left,
+            Key::Down,
+            Key::Up,
+            Key::Cancel,
+            Key::Ok,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            soc.set_key(key, true);
+            assert_eq!(scan(&mut soc), std::array::from_fn(|j| i == j));
+            soc.set_key(key, false);
+            assert_eq!(scan(&mut soc), [false; 6]);
+        }
     }
 
     #[test]

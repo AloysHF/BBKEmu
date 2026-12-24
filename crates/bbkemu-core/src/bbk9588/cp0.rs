@@ -161,6 +161,23 @@ impl Cp0 {
         }
     }
 
+    pub(super) fn cycles_to_compare(&self) -> u64 {
+        match self.read(reg::COMPARE).wrapping_sub(self.read(reg::COUNT)) {
+            0 => 1 << 32,
+            distance => u64::from(distance),
+        }
+    }
+
+    /// Advance no further than the next Count match.
+    pub(super) fn advance_count(&mut self, clocks: u64) {
+        debug_assert!(clocks <= self.cycles_to_compare());
+        let next = self.read(reg::COUNT).wrapping_add(clocks as u32);
+        self.write(reg::COUNT, next);
+        if next == self.read(reg::COMPARE) {
+            self.set_irq(15);
+        }
+    }
+
     /// Advance the Random register by one step, as the hardware does on each
     /// TLB write. Kept between `wired` and 31.
     pub fn step_random(&mut self) {
