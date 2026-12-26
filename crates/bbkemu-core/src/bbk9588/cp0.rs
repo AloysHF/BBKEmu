@@ -168,6 +168,22 @@ impl Cp0 {
         }
     }
 
+    /// Advance Count by `clocks`, latching the timer interrupt if the
+    /// Compare value is crossed.
+    pub fn advance_by(&mut self, clocks: u32) {
+        if clocks == 0 {
+            return;
+        }
+        let count = self.read(reg::COUNT);
+        let compare = self.read(reg::COMPARE);
+        let distance = compare.wrapping_sub(count);
+        let next = count.wrapping_add(clocks);
+        self.regs[reg::COUNT as usize] = next;
+        if distance == 0 || u64::from(clocks) >= u64::from(distance) {
+            self.set_irq(15);
+        }
+    }
+
     /// Advance no further than the next Count match.
     pub(super) fn advance_count(&mut self, clocks: u64) {
         debug_assert!(clocks <= self.cycles_to_compare());

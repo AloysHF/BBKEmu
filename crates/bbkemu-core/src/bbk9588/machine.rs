@@ -13,6 +13,7 @@ use super::boot::{self, BootError};
 use super::bus::{self, Bus};
 use super::cpu::Cpu;
 use super::dmac::{self, DmaJob};
+use super::hle::{self, HleState, Hook, PointReadFirmware, T800_HOOKS, T900_HOOKS};
 use super::lcd;
 use super::nand::{Nand, NAND_PAGE, NAND_PAGES_PER_BLOCK};
 use super::soc::{self, Board, Key, Soc, SocHandle, SocWindow};
@@ -21,6 +22,8 @@ use crate::lcd::Frame;
 /// Reset PC used by the 9588 boot ROM: the first instruction of the first-stage
 /// loader lives at offset 4 (offset 0 is the loader header).
 pub const RESET_PC: u32 = 0x8000_0004;
+/// Size and CRC-32 of the supported T900 kernel build.
+const T900_KERNEL: (usize, u32) = (6_757_888, 0xbc4d_acbf);
 
 /// MMIO windows that route into the shared SoC state.
 const SOC_WINDOWS: &[(u32, u32)] = &[
@@ -37,7 +40,13 @@ const SOC_WINDOWS: &[(u32, u32)] = &[
     (soc::EMC_BASE, 0x1000),
     (soc::DMAC_BASE, 0x1000),
     (soc::LCD_BASE, 0x1000),
+    (soc::I2C_BASE, 0x1000),
 ];
+
+/// Entry point of the linked T800/T900 OS kernel (`sec0_kernel.bin`).
+pub const POINTREAD_ENTRY: u32 = 0x8000_4000;
+/// Size and CRC-32 of the supported T800 kernel build.
+const T800_KERNEL: (usize, u32) = (6_446_592, 0x0438_3748);
 
 /// A running 9588.
 pub struct Machine {
@@ -48,6 +57,10 @@ pub struct Machine {
     pub loader_size: usize,
     /// CPU clocks since reset, including WAIT.
     pub steps: u64,
+    /// Host traps installed for the point-reading boards.
+    pub hooks: &'static [(u32, Hook)],
+    /// Trap-layer state (disks, overlays, settings); `None` on the NAND boards.
+    pub hle: Option<HleState>,
 }
 
 impl Machine {
@@ -75,6 +88,134 @@ impl Machine {
         bus.load_phys(0x12dc, &1u32.to_le_bytes());
 
         Ok(Self::with_bus(bus, board, image, RESET_PC, loader.len()))
+    }
+
+    /// A T800 point-reading board booting a linked kernel.
+    pub fn new_t800(firmware: PointReadFirmware) -> Result<Self, String> {
+        Self::new_pointread(Board::ModelT800, firmware)
+    }
+
+    /// A T900 point-reading board booting a linked kernel.
+    pub fn new_t900(firmware: PointReadFirmware) -> Result<Self, String> {
+        Self::new_pointread(Board::ModelT900, firmware)
+    }
+
+    fn new_pointread(board: Board, firmware: PointReadFirmware) -> Result<Self, String> {
+        let (expected, model) = match board {
+            Board::ModelT800 => (T800_KERNEL, "T800"),
+            Board::ModelT900 => (T900_KERNEL, "T900"),
+            _ => unreachable!("point-reading constructor on another board"),
+        };
+        if firmware.kernel.len() != expected.0 || hle::crc32(&firmware.kernel) != expected.1 {
+            return Err(format!(
+                "unsupported {model} firmware: expected the {model} OS kernel \
+                 (sec0_kernel.bin, {} bytes)",
+                expected.0
+            ));
+        }
+        let mut bus = Bus::new();
+        bus.load_phys(0x4000, &firmware.kernel);
+        let mut machine = Self::with_bus(
+            bus,
+            board,
+            Vec::new(),
+            POINTREAD_ENTRY,
+            firmware.kernel.len(),
+        );
+        machine.hooks = match board {
+            Board::ModelT800 => T800_HOOKS,
+            Board::ModelT900 => T900_HOOKS,
+            _ => &[],
+        };
+        machine.hle = Some(HleState::new(firmware));
+        machine.seed_pointread_boot();
+        Ok(machine)
+    }
+
+    /// A point-reading machine without the firmware CRC check, for tests that
+    /// exercise the trap layer and panel layout with synthetic images.
+    #[cfg(test)]
+    pub(crate) fn new_pointread_for_test(board: Board, firmware: PointReadFirmware) -> Self {
+        let bus = Bus::new();
+        let mut machine = Self::with_bus(bus, board, Vec::new(), POINTREAD_ENTRY, 0);
+        machine.hooks = match board {
+            Board::ModelT800 => T800_HOOKS,
+            Board::ModelT900 => T900_HOOKS,
+            _ => &[],
+        };
+        machine.hle = Some(HleState::new(firmware));
+        machine
+    }
+
+    /// Reproduce the bootloader's last act before it jumps to the kernel:
+    /// copy the splash bitmap embedded in the kernel into the framebuffer
+    /// (rotated for the panel) and install the initial LCDC descriptor.
+    fn seed_pointread_boot(&mut self) {
+        let board = self.soc.borrow().board;
+        match board {
+            Board::ModelT800 => {
+                const SPLASH_PA: usize = 0x0042_af50;
+                const FB_PA: usize = 0x01f8_2000;
+                const DESC_PA: u32 = 0x0062_9aa0;
+                let total = 240 * 320;
+                if SPLASH_PA + total * 2 > bus::RAM_SIZE {
+                    return;
+                }
+                let mut source = vec![0u16; total];
+                for (i, pixel) in source.iter_mut().enumerate() {
+                    let at = SPLASH_PA + i * 2;
+                    *pixel = u16::from_le_bytes([self.bus.ram[at], self.bus.ram[at + 1]]);
+                }
+                if (0..total).step_by(64).filter(|&i| source[i] != 0).count() < 100 {
+                    return;
+                }
+                for (i, &pixel) in source.iter().enumerate() {
+                    let at = FB_PA + (total - 1 - i) * 2;
+                    self.bus.ram[at..at + 2].copy_from_slice(&pixel.to_le_bytes());
+                }
+                self.write_ram_u32(DESC_PA as usize, DESC_PA);
+                self.write_ram_u32(DESC_PA as usize + 4, FB_PA as u32);
+                self.soc.borrow_mut().lcd.seed(DESC_PA, FB_PA as u32);
+            }
+            Board::ModelT900 => {
+                const SPLASH_PA: usize = 0x0044_6e10;
+                const FB_PA: usize = 0x01f8_0000;
+                const DESC_PA: u32 = 0x0067_6a90;
+                let width = 320usize;
+                let height = 240usize;
+                let total = width * height;
+                if SPLASH_PA + total * 2 > bus::RAM_SIZE {
+                    return;
+                }
+                let mut source = vec![0u16; total];
+                for (i, pixel) in source.iter_mut().enumerate() {
+                    let at = SPLASH_PA + i * 2;
+                    *pixel = u16::from_le_bytes([self.bus.ram[at], self.bus.ram[at + 1]]);
+                }
+                if (0..total).step_by(64).filter(|&i| source[i] != 0).count() < 100 {
+                    return;
+                }
+                // The panel scans a transposed 240x320 buffer.
+                for y in 0..height {
+                    let row = height - 1 - y;
+                    for x in 0..width {
+                        let pixel = source[y * width + x];
+                        let at = FB_PA + (x * height + row) * 2;
+                        self.bus.ram[at..at + 2].copy_from_slice(&pixel.to_le_bytes());
+                    }
+                }
+                self.write_ram_u32(DESC_PA as usize, DESC_PA);
+                self.write_ram_u32(DESC_PA as usize + 4, FB_PA as u32);
+                self.soc.borrow_mut().lcd.seed(DESC_PA, FB_PA as u32);
+            }
+            _ => {}
+        }
+    }
+
+    fn write_ram_u32(&mut self, phys: usize, value: u32) {
+        if phys + 4 <= bus::RAM_SIZE {
+            self.bus.ram[phys..phys + 4].copy_from_slice(&value.to_le_bytes());
+        }
     }
 
     /// The recovery package supplies a linked kernel without the NAND boot stages.
@@ -107,11 +248,13 @@ impl Machine {
         for &(base, size) in SOC_WINDOWS {
             bus.map_device(base, size, Box::new(SocWindow::new(base, soc.clone())));
         }
-        let nand = Nand::from_owned(image).with_soc(soc.clone());
-        if board == Board::Model9388 {
-            nand.map_9388(&mut bus);
-        } else {
-            bus.map_device(soc::NAND_BASE, 0x2_0000, Box::new(nand));
+        if !board.is_pointread() {
+            let nand = Nand::from_owned(image).with_soc(soc.clone());
+            if board == Board::Model9388 {
+                nand.map_9388(&mut bus);
+            } else {
+                bus.map_device(soc::NAND_BASE, 0x2_0000, Box::new(nand));
+            }
         }
 
         Self {
@@ -120,12 +263,21 @@ impl Machine {
             soc,
             loader_size,
             steps: 0,
+            hooks: &[],
+            hle: None,
         }
     }
 
     /// Run one instruction and advance the peripherals by one CPU cycle.
     pub fn step(&mut self) {
         self.bus.trace_pc = self.cpu.pc;
+        if let Some(hook) = self.hook_at(self.cpu.pc) {
+            let extra = self.call_hook(hook);
+            self.cpu.cp0.advance_by(extra as u32);
+            self.cpu.cp0.tick();
+            self.finish_cycles(1 + extra);
+            return;
+        }
         self.cpu.step(&mut self.bus);
 
         self.cpu.cp0.tick();
@@ -182,6 +334,17 @@ impl Machine {
                 }
             }
             DmaKind::MscWrite => {}
+            DmaKind::AudioTx => {
+                self.soc.borrow_mut().schedule_audio_dma(job);
+                return;
+            }
+            DmaKind::AudioRx => {
+                for index in 0..bytes as u32 {
+                    self.write_phys_byte(job.target.wrapping_add(index), 0);
+                }
+                self.soc.borrow_mut().schedule_audio_dma(job);
+                return;
+            }
         }
         self.soc.borrow_mut().finish_dma(job);
     }
@@ -281,12 +444,28 @@ impl Machine {
         let mut used = 0;
         while used < limit {
             self.bus.trace_pc = self.cpu.pc;
-            if fast_clock && kernel.is_blit(self.cpu.pc) {
-                if let Some(clocks) = self.cpu.blit(&mut self.bus, kernel, limit - used) {
-                    self.cpu.cp0.advance_count(clocks);
-                    used += clocks;
-                    self.bus.elapsed += clocks;
-                    continue;
+            if let Some(hook) = self.hook_at(self.cpu.pc) {
+                let extra = self.call_hook(hook);
+                let charge = (1 + extra).min(limit - used);
+                self.cpu.cp0.advance_by((charge - 1) as u32);
+                self.cpu.cp0.tick();
+                used += charge;
+                self.bus.elapsed += charge;
+                if self.bus.resample_irq || self.cpu.halted || self.cpu.cp0.wait_blocks() {
+                    break;
+                }
+                continue;
+            }
+            if fast_clock {
+                if let Some(kernel) = kernel {
+                    if kernel.is_blit(self.cpu.pc) {
+                        if let Some(clocks) = self.cpu.blit(&mut self.bus, kernel, limit - used) {
+                            self.cpu.cp0.advance_count(clocks);
+                            used += clocks;
+                            self.bus.elapsed += clocks;
+                            continue;
+                        }
+                    }
                 }
             }
             self.cpu.step(&mut self.bus);
@@ -306,31 +485,79 @@ impl Machine {
 
     /// Run one 60 Hz panel interval, including any idle clocks.
     pub fn run_frame(&mut self) {
-        self.run(soc::PANEL_FRAME_CYCLES);
+        let cycles = self.soc.borrow().board.frame_cycles();
+        self.run(cycles);
     }
 
-    /// Both panels scan bottom-up. Only the 9588 also reverses each row.
+    /// Decode the current panel image into a model-neutral RGB565 frame.
+    ///
+    /// The 9588/9688/T800 panels are mounted upside down, the 9388 scans
+    /// left-to-right, and the T900 stores its 320x240 landscape image
+    /// transposed in a 240x320 buffer. A 32-bit RGB source is reduced to
+    /// RGB565 for the frontend.
     pub fn frame(&self) -> Frame {
         let soc = self.soc.borrow();
         let lcd = &soc.lcd;
-        let Some(base) = lcd.frame_address() else {
-            return Frame::blank(lcd::geometry());
+        let (width, height) = match soc.board {
+            Board::ModelT900 => (320u32, 240u32),
+            _ => (lcd::WIDTH, lcd::HEIGHT),
         };
-        let mut frame = Frame::blank(lcd::geometry());
-        for y in 0..lcd::HEIGHT {
-            for x in 0..lcd::WIDTH {
-                let source = base.wrapping_add(y * lcd::STRIDE).wrapping_add(x * 2);
-                let column = match soc.board {
-                    Board::Model9388 => x,
-                    Board::Model9588 | Board::Model9688 => lcd::WIDTH - 1 - x,
-                };
-                let index = (lcd::HEIGHT - 1 - y) * lcd::WIDTH + column;
-                let offset = index as usize * 2;
-                frame.pixels[offset] = self.read_phys_byte(source);
-                frame.pixels[offset + 1] = self.read_phys_byte(source + 1);
+        let geometry = crate::lcd::Geometry::rgb565(width as usize, height as usize);
+        let Some(base) = lcd.frame_address() else {
+            return Frame::blank(geometry);
+        };
+        let mut frame = Frame::blank(geometry);
+        let bpp32 = lcd.bpp_code() == 5;
+        match soc.board {
+            Board::ModelT900 => {
+                for y in 0..height {
+                    let row = height - 1 - y;
+                    for x in 0..width {
+                        let index = x * height + row;
+                        let pixel = self.read_pixel(base, index, bpp32);
+                        let offset = ((y * width + x) * 2) as usize;
+                        frame.pixels[offset..offset + 2].copy_from_slice(&pixel.to_le_bytes());
+                    }
+                }
+            }
+            board => {
+                for y in 0..height {
+                    for x in 0..width {
+                        let index = y * width + x;
+                        let column = match board {
+                            Board::Model9388 => x,
+                            _ => width - 1 - x,
+                        };
+                        let out_index = (height - 1 - y) * width + column;
+                        let pixel = self.read_pixel(base, index, bpp32);
+                        let offset = out_index as usize * 2;
+                        frame.pixels[offset..offset + 2].copy_from_slice(&pixel.to_le_bytes());
+                    }
+                }
             }
         }
         frame
+    }
+
+    /// Read one panel pixel as RGB565. The 32-bit format stores `0x00RRGGBB`
+    /// in little-endian order.
+    fn read_pixel(&self, base: u32, index: u32, bpp32: bool) -> u16 {
+        if bpp32 {
+            let addr = base.wrapping_add(index.wrapping_mul(4));
+            let value = u32::from_le_bytes([
+                self.read_phys_byte(addr),
+                self.read_phys_byte(addr + 1),
+                self.read_phys_byte(addr + 2),
+                self.read_phys_byte(addr + 3),
+            ]) & 0x00ff_ffff;
+            let r = ((value >> 16) & 0xff) as u16;
+            let g = ((value >> 8) & 0xff) as u16;
+            let b = (value & 0xff) as u16;
+            ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)
+        } else {
+            let addr = base.wrapping_add(index.wrapping_mul(2));
+            u16::from_le_bytes([self.read_phys_byte(addr), self.read_phys_byte(addr + 1)])
+        }
     }
 
     /// Frames the controller has completed since reset.
@@ -340,6 +567,38 @@ impl Machine {
 
     /// Drive the selected board's front-panel GPIO input.
     pub fn set_key(&mut self, key: Key, down: bool) {
+        let board = self.soc.borrow().board;
+        if board.is_pointread() {
+            let code = match board {
+                Board::ModelT800 => match key {
+                    Key::Ok => 0x00,
+                    Key::Cancel => 0x9d,
+                    Key::Left => 0x05,
+                    Key::Right => 0x06,
+                    Key::Up => 0x03,
+                    Key::Down => 0x04,
+                    Key::Power => {
+                        self.soc.borrow_mut().set_key(key, down);
+                        return;
+                    }
+                },
+                Board::ModelT900 => match key {
+                    Key::Up => 0x00,
+                    Key::Down => 0x04,
+                    Key::Ok => 0x06,
+                    Key::Cancel => 0x0d,
+                    Key::Left => 0x05,
+                    Key::Right => 0x0b,
+                    Key::Power => {
+                        self.soc.borrow_mut().set_key(key, down);
+                        return;
+                    }
+                },
+                _ => unreachable!(),
+            };
+            self.point_key(code, down);
+            return;
+        }
         self.soc.borrow_mut().set_key(key, down);
     }
 
@@ -493,5 +752,106 @@ mod tests {
         let machine = Machine::new(image).expect("machine");
         assert!(machine.frame().is_blank());
         assert_eq!(machine.frame_count(), 0);
+    }
+
+    fn pointread_machine(board: Board) -> Machine {
+        Machine::new_pointread_for_test(
+            board,
+            PointReadFirmware::for_test(vec![0; 16], vec![0; 16], vec![0; 16]),
+        )
+    }
+
+    #[test]
+    fn t800_panel_scans_upside_down() {
+        let mut machine = pointread_machine(Board::ModelT800);
+        let base = 0x1f8_2000u32;
+        {
+            let mut soc = machine.soc.borrow_mut();
+            soc.lcd.framebuffer = base;
+            soc.lcd.framebuffer_valid = true;
+        }
+        machine.bus.load_phys(base, &0x1234u16.to_le_bytes());
+        let frame = machine.frame();
+        assert_eq!((frame.width(), frame.height()), (240, 320));
+        assert_eq!(frame.rgb(239, 319), Some(0x1234));
+        assert_eq!(frame.rgb(0, 0), Some(0));
+    }
+
+    #[test]
+    fn t900_panel_scans_transposed_landscape() {
+        let mut machine = pointread_machine(Board::ModelT900);
+        let base = 0x1f8_0000u32;
+        {
+            let mut soc = machine.soc.borrow_mut();
+            soc.lcd.framebuffer = base;
+            soc.lcd.framebuffer_valid = true;
+        }
+        let (x, y) = (5u32, 7u32);
+        let index = x * 240 + (240 - 1 - y);
+        machine
+            .bus
+            .load_phys(base + index * 2, &0x4321u16.to_le_bytes());
+        let frame = machine.frame();
+        assert_eq!((frame.width(), frame.height()), (320, 240));
+        assert_eq!(frame.rgb(5, 7), Some(0x4321));
+        assert_eq!(frame.rgb(0, 0), Some(0));
+    }
+
+    #[test]
+    fn pointread_32bpp_pixels_are_reduced_to_rgb565() {
+        let mut machine = pointread_machine(Board::ModelT800);
+        let base = 0x1f8_2000u32;
+        {
+            let mut soc = machine.soc.borrow_mut();
+            soc.lcd.write(lcd::reg::CTRL, 4, 5);
+            soc.lcd.framebuffer = base;
+            soc.lcd.framebuffer_valid = true;
+        }
+        // The first buffer word is the bottom-right pixel on this panel.
+        machine.bus.load_phys(base, &0x00ff_8040u32.to_le_bytes());
+        let frame = machine.frame();
+        assert_eq!(frame.rgb(239, 319), Some(0xfc08));
+    }
+
+    #[test]
+    #[ignore = "requires BBKEMU_SYSTEM_DIR with the T800 firmware"]
+    fn t800_real_firmware_boots_and_animates_the_splash() {
+        let root = std::path::PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());
+        let mut machine = Machine::new_t800(
+            crate::firmware::load_pointread(&root, &crate::model::MODEL_T800, None).unwrap(),
+        )
+        .unwrap();
+        for _ in 0..30 {
+            machine.run_frame();
+        }
+        let first = machine.frame();
+        assert!(!first.is_blank());
+        assert!(!machine.cpu.halted);
+        assert!(machine.cpu.faults.is_empty(), "{:?}", machine.cpu.faults);
+        for _ in 0..20 {
+            machine.run_frame();
+        }
+        let second = machine.frame();
+        assert_ne!(first.pixels, second.pixels, "the boot animation advances");
+        assert!(!machine.cpu.halted);
+        assert!(machine.cpu.faults.is_empty(), "{:?}", machine.cpu.faults);
+    }
+
+    #[test]
+    #[ignore = "requires BBKEMU_SYSTEM_DIR with the T900 firmware"]
+    fn t900_real_firmware_boots_to_a_landscape_splash() {
+        let root = std::path::PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());
+        let mut machine = Machine::new_t900(
+            crate::firmware::load_pointread(&root, &crate::model::MODEL_T900, None).unwrap(),
+        )
+        .unwrap();
+        for _ in 0..30 {
+            machine.run_frame();
+        }
+        let frame = machine.frame();
+        assert_eq!((frame.width(), frame.height()), (320, 240));
+        assert!(!frame.is_blank());
+        assert!(!machine.cpu.halted);
+        assert!(machine.cpu.faults.is_empty(), "{:?}", machine.cpu.faults);
     }
 }

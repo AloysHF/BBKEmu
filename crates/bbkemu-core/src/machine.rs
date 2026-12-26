@@ -12,7 +12,7 @@ use crate::bbk9588::soc::Key as Key9588;
 use crate::emulator::Emulator;
 use crate::input::BbkKey;
 use crate::lcd::Frame;
-use crate::model::{BbkModel, MODEL_7980, MODEL_9388, MODEL_9588};
+use crate::model::{BbkModel, MODEL_7980, MODEL_9388, MODEL_9588, MODEL_T800, MODEL_T900};
 
 /// The board behind a [`Machine`].
 ///
@@ -60,6 +60,21 @@ impl PanelKeys {
         let after = self.keyboard | self.buttons;
         if (before ^ after) & mask != 0 {
             board.set_key(key, after & mask != 0);
+        }
+    }
+}
+
+/// Raw SADC codes for a panel coordinate on a point-reading board.
+fn pointread_touch(board: crate::bbk9588::soc::Board, x: usize, y: usize) -> (u32, u32) {
+    use crate::bbk9588::soc::Board;
+    match board {
+        Board::ModelT900 => {
+            let (x, y) = (x.min(319) as u32, y.min(239) as u32);
+            (302 + y * 3250 / 220, 3907 - x * 3200 / 300)
+        }
+        _ => {
+            let (x, y) = (x.min(239) as u32, y.min(319) as u32);
+            (3940 - x * 3700 / 240, 50 + y * 3260 / 320)
         }
     }
 }
@@ -117,6 +132,42 @@ impl Machine {
     pub fn new_9388(image: Vec<u8>) -> Result<Self, crate::bbk9588::boot::BootError> {
         Ok(Self {
             board: Board::Jz9588(Box::new(Bbk9588::new_9388(image)?)),
+            pressed_7980: None,
+            panel: PanelKeys::default(),
+        })
+    }
+
+    /// A T800 point-reading board from its firmware directory.
+    pub fn boot_t800(
+        root: &std::path::Path,
+        save_dir: Option<&std::path::Path>,
+    ) -> Result<Self, String> {
+        let firmware = crate::firmware::load_pointread(root, &MODEL_T800, save_dir)?;
+        Self::new_t800(firmware)
+    }
+
+    /// A T900 point-reading board from its firmware directory.
+    pub fn boot_t900(
+        root: &std::path::Path,
+        save_dir: Option<&std::path::Path>,
+    ) -> Result<Self, String> {
+        let firmware = crate::firmware::load_pointread(root, &MODEL_T900, save_dir)?;
+        Self::new_t900(firmware)
+    }
+
+    /// A T800 point-reading board from already loaded firmware.
+    pub fn new_t800(firmware: crate::bbk9588::hle::PointReadFirmware) -> Result<Self, String> {
+        Ok(Self {
+            board: Board::Jz9588(Box::new(Bbk9588::new_t800(firmware)?)),
+            pressed_7980: None,
+            panel: PanelKeys::default(),
+        })
+    }
+
+    /// A T900 point-reading board from already loaded firmware.
+    pub fn new_t900(firmware: crate::bbk9588::hle::PointReadFirmware) -> Result<Self, String> {
+        Ok(Self {
+            board: Board::Jz9588(Box::new(Bbk9588::new_t900(firmware)?)),
             pressed_7980: None,
             panel: PanelKeys::default(),
         })
@@ -198,6 +249,8 @@ impl Machine {
                     Model9388 => &MODEL_9388,
                     Model9588 => &MODEL_9588,
                     Model9688 => &crate::model::MODEL_9688,
+                    ModelT800 => &MODEL_T800,
+                    ModelT900 => &MODEL_T900,
                 }
             }
         }
@@ -340,7 +393,35 @@ impl Machine {
             Board::Jz9588(b) if b.soc.borrow().board == crate::bbk9588::soc::Board::Model9688 => {
                 b.soc.borrow_mut().touch_9688(point)
             }
+            Board::Jz9588(b) if b.soc.borrow().board.is_pointread() => {
+                let board = b.soc.borrow().board;
+                match point {
+                    Some((x, y)) => {
+                        let (x, y) = pointread_touch(board, x, y);
+                        b.set_touch(x, y, true);
+                    }
+                    None => b.set_touch(0, 0, false),
+                }
+            }
             _ => {}
+        }
+    }
+
+    /// Report a click on the electromagnetic point board (54x72 cells).
+    pub fn point_board(&mut self, bx: u32, by: u32) {
+        if let Board::Jz9588(b) = &mut self.board {
+            if b.soc.borrow().board.is_pointread() {
+                b.point_board(bx, by);
+            }
+        }
+    }
+
+    /// Send a raw point-reading key code to the firmware.
+    pub fn point_key(&mut self, code: u32, down: bool) {
+        if let Board::Jz9588(b) = &mut self.board {
+            if b.soc.borrow().board.is_pointread() {
+                b.point_key(code, down);
+            }
         }
     }
 
@@ -726,5 +807,52 @@ mod tests {
         assert!(held(&machine, Key9588::Right));
         machine.key_up();
         assert!(!held(&machine, Key9588::Right));
+    }
+    #[test]
+    fn pointread_machines_route_panel_keys_and_touch() {
+        use crate::bbk9588::hle::PointReadFirmware;
+        use crate::bbk9588::soc::{sadc, SADC_BASE};
+        let firmware = || PointReadFirmware::for_test(vec![0; 16], vec![0; 16], vec![0; 16]);
+        let test_machine = |board| Machine {
+            board: Board::Jz9588(Box::new(Bbk9588::new_pointread_for_test(board, firmware()))),
+            pressed_7980: None,
+            panel: PanelKeys::default(),
+        };
+
+        let mut m = test_machine(crate::bbk9588::soc::Board::ModelT800);
+        assert_eq!(m.model().id, "T800");
+        let soc = m.board_9588().unwrap().soc.clone();
+        m.key_down(BbkKey::Enter);
+        assert_eq!(soc.borrow().pca9555_state & 1, 0, "Ok is expander bit 0");
+        m.key_up();
+        assert_eq!(soc.borrow().pca9555_state & 1, 1);
+
+        m.set_touch(Some((120, 160)));
+        assert!(soc.borrow().touch_down);
+        let x = soc.borrow_mut().read_at(SADC_BASE, sadc::TOUCH, 4);
+        let y = soc.borrow_mut().read_at(SADC_BASE, sadc::TOUCH, 4);
+        assert_eq!((x, y), (3940 - 120 * 3700 / 240, 50 + 160 * 3260 / 320));
+        assert_ne!(soc.borrow().irq & (1 << 12), 0, "T800 SADC is IRQ 12");
+        m.set_touch(None);
+        assert!(!soc.borrow().touch_down);
+
+        let mut m = test_machine(crate::bbk9588::soc::Board::ModelT900);
+        assert_eq!(m.model().id, "T900");
+        let soc = m.board_9588().unwrap().soc.clone();
+        m.key_down(BbkKey::Up);
+        assert_eq!(
+            soc.borrow().key_matrix_state & 1,
+            0,
+            "Up is matrix contact 0"
+        );
+        m.key_up();
+        assert_eq!(soc.borrow().key_matrix_state & 1, 1);
+
+        m.set_touch(Some((160, 120)));
+        assert!(soc.borrow().touch_down);
+        let x = soc.borrow_mut().read_at(SADC_BASE, sadc::TOUCH, 4);
+        let y = soc.borrow_mut().read_at(SADC_BASE, sadc::TOUCH, 4);
+        assert_eq!((x, y), (302 + 120 * 3250 / 220, 3907 - 160 * 3200 / 300));
+        assert_ne!(soc.borrow().irq & (1 << 18), 0, "T900 SADC is IRQ 18");
     }
 }
