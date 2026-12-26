@@ -86,7 +86,7 @@ applies on content load.
 
 | Option | Values | Default | Effect |
 |---|---|---|---|
-| BBK Model | 4980, 4988, 5980, 6988, 7980, 9188, 9288, 9288S, 9288T, 9688, 9588, 9388 | 4980 | Machine to emulate; selects the `bbkemu/<model>/` firmware folder |
+| BBK Model | 4980, 4988, 5980, 6988, 7980, 9188, 9288, 9288S, 9288T, 9688, 9588, 9388, T800, T900 | 4980 | Machine to emulate; selects the `bbkemu/<model>/` firmware folder |
 | Device Shell (Full Keyboard) | enabled, disabled | enabled | Show the full device shell with its on-screen keys or only the bare LCD (L3 toggles live) |
 | Swap LCD Width/Height | portrait, landscape | portrait | Swap display dimensions for landscape orientation |
 | CPU Clock Rate | 0.25, 0.50, 0.75, 1.00, 1.50, 2.00, 3.00, 4.00, 8.00 | 1.00 | CPU speed multiplier |
@@ -118,6 +118,12 @@ Start the 9188 without content. Put `9188_OS2.abs` and `系统恢复目录/` in 
 The 9288 family boots from `system/bbkemu/<model>/nand.bin` without content or accepts a
 raw NAND as content. Modified blocks go to the frontend save directory when
 available. Use the pointer on the 9288S LCD for calibration. See [firmware setup](9x88.md).
+
+Select T800 or T900 and start without content after copying the linked
+firmware files to `system/bbkemu/T800/` or `system/bbkemu/T900/`
+(see [firmware setup](9x88.md#t800--t900)). Changed book volumes and
+settings go to the frontend save directory when available. The pointer taps
+the touch panel, RetroPad directions and A/B drive the keys.
 
 The 9588 and 9388 select `system/bbkemu/9588/nand.bin` or
 `system/bbkemu/9388/nand.bin` and boot that image on their shared JZ4740 board;

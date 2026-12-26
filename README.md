@@ -16,7 +16,7 @@
   <a href="https://qm.qq.com/q/LAO7DKAWUC"><img src="https://img.shields.io/badge/QQ%E7%BE%A4-Join%20Us-12B7F5?logo=tencent-qq&logoColor=white" alt="QQ Group"></a>
 </p>
 
-BBK (步步高) electronic dictionary game emulator written in Rust. Plays `.gam` game files from BBK A4980, A4988 and 5980 dictionaries, and boots the firmware of the BBK 7980 study machine and the BBK 6988, 9188, 9288, 9288S, 9288T, 9688, 9588 and 9388 dictionaries.
+BBK (步步高) electronic dictionary game emulator written in Rust. Plays `.gam` game files from BBK A4980, A4988 and 5980 dictionaries, boots the firmware of the BBK 7980 study machine and the BBK 6988, 9188, 9288, 9288S, 9288T, 9688, 9588 and 9388 dictionaries, and runs the T800 and T900 point-reading pens.
 
 ## Features
 
@@ -27,7 +27,7 @@ BBK (步步高) electronic dictionary game emulator written in Rust. Plays `.gam
 - **Keyboard input** — model-specific keyboard matrices and front-panel buttons
 - **Audio system** — tone generation with configurable frequency and duration
 - **GAM file support** — loads BBK game files with automatic header parsing
-- **Multiple models** — supports the BBK A4980, A4988 and 5980 dictionaries, plus the 7980 study machine and the 6988, 9188, 9288, 9288S, 9288T, 9688, 9588 and 9388 dictionaries
+- **Multiple models** — supports the BBK A4980, A4988 and 5980 dictionaries, the 7980 study machine, the 6988, 9188, 9288, 9288S, 9288T, 9688, 9588 and 9388 dictionaries, and the T800 and T900 point-reading pens
 - **5980** — [Longman dictionary lookup](docs/Standalone-Emulator.md#the-5980-dictionary), clickable device keys and GAM cards
 - **7980 study machine** — 65C02 core, 512 KiB NOR firmware, 128 KiB SRAM, 64 MiB NAND, a 240×120 four-shade panel and its 64-contact key matrix, drawn from the same measured shell pipeline
 - **9688** — JZ4740 recovery boot and a 240×320 colour touch panel. The V2.32 recovery package boots directly to the desktop and supports four-way steering in firmware games. See [firmware setup](docs/9x88.md#9688).
@@ -35,6 +35,7 @@ BBK (步步高) electronic dictionary game emulator written in Rust. Plays `.gam
 - **9188** — big-endian MIPS and MIPS16, four-shade LCD and FAT16 recovery data. Press 8 on the V1.12 desktop to open Entertainment. See [firmware setup](docs/9x88.md#9188).
 - **9288 / 9288S / 9288T** — S1C33L05, landscape and portrait grayscale LCDs, keyboard and touch input, NAND boot. See [firmware setup](docs/9x88.md).
 - **9588 / 9388 dictionary** — JZ4740 (MIPS32) core, 528 MiB NAND image, 240×320 RGB565 colour panel, seven-key shell, booting the stock firmware through BootROM and U-Boot; each model has its own measured device skin
+- **T800 / T900 point-reading pens** — XBurst (MIPS32) board at 336 MHz, portrait 240×320 and landscape 320×240 colour touch panels, keypad expander and key matrix, copy-on-write book volumes; see [firmware setup](docs/9x88.md#t800--t900).
 - **RetroArch integration** — libretro core for use with RetroArch frontend
 - **Browser support** — WebAssembly core for EmulatorJS, no install required
 - **Developer tools** — debugger with breakpoints, watchpoints, and syscall logging
@@ -53,6 +54,8 @@ for models without an emulated board.
 - **syscode.bin** — NOR firmware (512 KiB), 7980
 - **nand.bin** — NAND image (optional), 7980
 - **nand.bin** — NAND image (528 MiB, whole system), 9588 / 9388
+- **sec0_kernel.bin, sec1_mplayer.bin, sec2_engine.bin** — linked kernel and overlays, T800 / T900
+- **disk_*.img, sysinfo.bin** — optional FAT16 book volumes and settings block, T800 / T900
 
 These files are not distributed with the emulator and must be obtained
 separately. Every frontend reads them from the same fixed location below its
@@ -85,8 +88,20 @@ system/
     ├── 9688/系统数据/
     ├── 9588/
     │   └── nand.bin
-    └── 9388/
-        └── nand.bin
+    ├── 9388/
+    │   └── nand.bin
+    ├── T800/
+    │   ├── sec0_kernel.bin
+    │   ├── sec1_mplayer.bin
+    │   ├── sec2_engine.bin
+    │   ├── sysinfo.bin      (optional)
+    │   └── disk_*.img       (optional)
+    └── T900/
+        ├── sec0_kernel.bin
+        ├── sec1_mplayer.bin
+        ├── sec2_engine.bin
+        ├── sysinfo.bin      (optional)
+        └── disk_*.img       (optional)
 ```
 
 The model is selected with `--model` (standalone), the `bbkemu_model` core
@@ -94,9 +109,9 @@ option (RetroArch, RetroDroid) or the firmware archive layout (EmulatorJS).
 For RetroDroid, use `--export-retrodroid DIR` to prepare the 6988, 9188
 or 9688 recovery files. See [Android firmware setup](docs/Android-Libretro-Core.md#firmware-setup).
 
-The A-series runs `.gam` game cards. The 6988, 7980, 9188, 9288, 9288S, 9288T, 9688, 9588 and 9388 have no card slot:
-they boot their own firmware and load their applications from NAND, so they are
-started without a game argument.
+The A-series runs `.gam` game cards. The 6988, 7980, 9188, 9288, 9288S, 9288T, 9688, 9588, 9388, T800 and T900 have no card slot:
+they boot their own firmware and load their applications from the firmware
+folder, NAND or book volumes, so they are started without a game argument.
 
 The NAND image is what decides which 7980 titles exist. A stock chip carries the
 built-in programs (自建词库, 背诵浏览, 英语世界, 科学计算, the games) but not the
@@ -154,6 +169,10 @@ bbk-emu --system-dir /path/to/system --model 9588
 
 # The 9388 dictionary boots its NAND image (no game card)
 bbk-emu --system-dir /path/to/system --model 9388
+
+# The T800 and T900 point-reading pens boot their linked firmware
+bbk-emu --system-dir /path/to/system --model T800
+bbk-emu --system-dir /path/to/system --model T900 --nand-save saves
 ```
 
 **Keyboard shortcuts:** `F1` Power off/on | `F5` Save state | `F8` Load state | `F12` Screenshot | `Escape` Exit
@@ -209,7 +228,7 @@ setup and build instructions.
 - ✅ SRAM support (flash memory)
 - ✅ Cheat codes support
 
-Selecting the 6988, 7980, 9188, 9288, 9288S, 9288T, 9688, 9588 or 9388 in the model option gives video and input
+Selecting the 6988, 7980, 9188, 9288, 9288S, 9288T, 9688, 9588, 9388, T800 or T900 in the model option gives video and input
 support. Save states, cheats, PSG audio and CPU/timer rate options are
 available on the A-series only.
 
@@ -307,10 +326,10 @@ crates/
 │       ├── font.rs            # Font rendering
 │       ├── font_data.rs       # Built-in font bitmap data
 │       ├── gam.rs             # GAM file loader and parser
-│       ├── model.rs           # BBK model definitions (A4980, A4988, 5980, 6988, 7980, 9188, 9288, 9288S, 9288T, 9688, 9588, 9388)
+│       ├── model.rs           # BBK model definitions (A4980, A4988, 5980, 6988, 7980, 9188, 9288, 9288S, 9288T, 9688, 9588, 9388, T800, T900)
 │       ├── bbk7980/           # 65C02 board: bus, LCD, NAND, key matrix
 │       ├── s1c33/            # S1C33 CPU and peripherals
-│       ├── bbk9588/           # JZ4740 board: MIPS core, SoC, NAND boot (9588/9388)
+│       ├── bbk9588/           # JZ4740 board: MIPS core, SoC, NAND boot (9588/9388), point-reading traps (T800/T900)
 │       ├── debug.rs           # Debugger with breakpoints and watchpoints
 │       └── save.rs            # Save state serialization
 ├── bbkemu/                    # Standalone binary (-> bbk-emu)
@@ -347,6 +366,9 @@ input and the main loop stay model-neutral.
 
 The 9388, 9588 and 9688 use a MIPS32 interpreter and a 240×320 colour panel.
 The 9388 and 9588 boot from NAND. The 9688 starts the recovery kernel.
+The T800 and T900 run their linked RTOS kernel on the same XBurst core with a
+keypad expander or matrix and a colour touch panel; NAND, settings and overlay
+loads are serviced by host traps and written to copy-on-write volumes.
 The core advances peripherals at hardware events and register accesses,
 keeping the 60 Hz panel clock running while the CPU waits for an interrupt.
 Keyboard and RetroPad directions can overlap with other panel buttons.
