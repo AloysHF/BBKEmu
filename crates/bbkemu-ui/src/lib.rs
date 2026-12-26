@@ -164,6 +164,9 @@ pub fn panel_geometry(model: &BbkModel) -> Geometry {
     if model.id == "9188" {
         return Geometry::shades(320, 240, 4);
     }
+    if model.is_pointread() {
+        return Geometry::rgb565(model.lcd_width.into(), model.lcd_height.into());
+    }
     if model.is_s1c33() {
         return Geometry::rgb565(model.lcd_width.into(), model.lcd_height.into());
     }
@@ -994,9 +997,9 @@ mod tests {
 
     /// Models whose shells are measured from the newer reference art and
     /// registered in `BbkModel` ahead of full machine support.
-    const NEW_MODEL_IDS: [&str; 16] = [
+    const NEW_MODEL_IDS: [&str; 18] = [
         "3288", "3289", "3680", "3980", "3988", "4668", "4680", "5980", "5988", "6980", "6988",
-        "9188", "9288", "9288S", "9288T", "9688",
+        "9188", "9288", "9288S", "9288T", "9688", "T800", "T900",
     ];
 
     fn new_models() -> Vec<&'static BbkModel> {

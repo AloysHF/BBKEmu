@@ -31,6 +31,8 @@ mod bbk9288t;
 mod bbk9388;
 mod bbk9588;
 mod bbk9688;
+mod bbk_t800;
+mod bbk_t900;
 mod font;
 mod kit;
 
@@ -1218,6 +1220,8 @@ new_shells! {
     bbk3680 => "3680",
     bbk3289 => "3289",
     bbk3288 => "3288",
+    bbk_t800 => "T800",
+    bbk_t900 => "T900",
 }
 
 /// Draw the 9388 shell. Like the 9588 it runs its own JZ47x0 machine and has
