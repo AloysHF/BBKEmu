@@ -23,6 +23,10 @@ pub enum Board {
     Model9688,
     /// The 9388 board.
     Model9388,
+    /// The T800 point-reading board (240x320 portrait).
+    ModelT800,
+    /// The T900 point-reading board (320x240 landscape).
+    ModelT900,
 }
 
 impl Board {
@@ -37,7 +41,26 @@ impl Board {
             // PC30 also supplies NAND ready to the shared boot loader.
             // PC26 idles low (power). PD0..6 idle high and PD7 is unlocked.
             Board::Model9388 => [0x0100_0000, 0x7800_0000, 0x4200_0021, 0xff],
+            // PD29 idles high: the power key is released. The keypad sits
+            // behind an I2C expander, not on the GPIO pins.
+            Board::ModelT800 => [0, 0, 0, 0x2000_0000],
+            // PB31 power key released; PC12/PC18 report a running battery;
+            // PC23/PC24 are the idle key-matrix lines.
+            Board::ModelT900 => [0, 0x8000_0000, 0x0184_1000, 0x2000_0000],
         }
+    }
+
+    /// CPU cycles per 60 Hz panel interval.
+    pub const fn frame_cycles(self) -> u64 {
+        match self {
+            Board::ModelT800 | Board::ModelT900 => 5_600_000,
+            _ => 1_400_000,
+        }
+    }
+
+    /// True for the point-reading boards that boot a linked kernel directly.
+    pub const fn is_pointread(self) -> bool {
+        matches!(self, Board::ModelT800 | Board::ModelT900)
     }
 }
 
@@ -102,6 +125,8 @@ pub const GPIO_BASE: u32 = 0x1001_0000;
 pub const AIC_BASE: u32 = 0x1002_0000;
 pub const MSC_BASE: u32 = 0x1002_1000;
 pub const UART_BASE: u32 = 0x1003_0000;
+/// I2C controller (keypad expander on the T800).
+pub const I2C_BASE: u32 = 0x1004_2000;
 /// Board-specific panel/status block. It is not the JZ4740 LCD controller:
 /// the firmware uses it as a ready/frame handshake around scanout.
 pub const PANEL_BASE: u32 = 0x1004_3000;
@@ -180,6 +205,11 @@ impl Key {
                 Key::Up => (1, 1 << 26),
                 Key::Down => (1, 1 << 30),
             };
+        }
+        if board.is_pointread() {
+            // Point-reading keys are served by the keypad expander / matrix,
+            // not by direct GPIO lines.
+            return (0, 0);
         }
         if let Board::Model9388 = board {
             // The 9388 keypad ISR labels PD3 as voice. Power has its own ISR.
@@ -372,6 +402,9 @@ pub struct Timer {
     pub fraction: u64,
 }
 
+/// CPU clock of the XBurst point-reading boards.
+pub const POINTREAD_CLOCK_HZ: u32 = 336_000_000;
+
 impl Timer {
     /// Source clock in Hz selected by TCSR, before the prescaler.
     fn source_hz(&self) -> u32 {
@@ -384,8 +417,8 @@ impl Timer {
     }
 
     /// Round up so a fractional tick never triggers an early interrupt.
-    fn cycles_to_match(&self) -> u64 {
-        let hz = u64::from(self.tick_hz());
+    fn cycles_to_match_for(&self, board: Board) -> u64 {
+        let hz = u64::from(self.tick_hz_for(board));
         if hz == 0 {
             return u64::MAX;
         }
@@ -393,14 +426,23 @@ impl Timer {
         if self.tdhr > self.counter {
             ticks = ticks.min(self.tdhr - self.counter);
         }
-        let clocks = u64::from(ticks) * u64::from(tcu::PCLK_HZ) - self.fraction;
+        let base = u64::from(base_clock_hz(board));
+        let clocks = u64::from(ticks) * base - self.fraction;
         clocks.div_ceil(hz)
     }
 
     /// Effective tick rate after the prescaler, or zero when the channel is
     /// not clocked at all.
-    fn tick_hz(&self) -> u32 {
-        let source = self.source_hz();
+    ///
+    /// The point-reading kernels always count from the 12 MHz crystal, as
+    /// their timer prescaler is documented: 28 core cycles per EXTAL tick at
+    /// 336 MHz regardless of the TCSR clock-select bits.
+    fn tick_hz_for(&self, board: Board) -> u32 {
+        let source = if board.is_pointread() {
+            tcu::EXTAL_HZ
+        } else {
+            self.source_hz()
+        };
         let divisor = match (self.control & tcu::TCSR_PRESCALE_MASK) >> tcu::TCSR_PRESCALE_SHIFT {
             0 => 1,
             1 => 4,
@@ -415,6 +457,15 @@ impl Timer {
         } else {
             source / divisor
         }
+    }
+}
+
+/// CPU clock feeding the peripheral timers.
+fn base_clock_hz(board: Board) -> u32 {
+    if board.is_pointread() {
+        POINTREAD_CLOCK_HZ
+    } else {
+        tcu::PCLK_HZ
     }
 }
 
@@ -519,6 +570,26 @@ pub struct Soc {
     pub lcd: Lcd,
     /// Transfers the DMA engine has queued for the machine to carry out.
     pub dma_jobs: VecDeque<DmaJob>,
+    /// Cycles left before each audio DMA channel retires its block.
+    audio_dma: [u32; super::dmac::CHANNELS],
+    /// AIC register file (plus the JZ4750 ICDC window at 0xA4/0xA8).
+    aic_regs: [u32; 64],
+    /// ICDC register file addressed through RGADW/RGDATA.
+    icdc_regs: [u8; 32],
+    icdc_reg_addr: u8,
+    /// I2C controller registers and the PCA9555 keypad expander.
+    i2c_regs: [u32; 16],
+    i2c_dev_addr: u8,
+    i2c_reg_addr: u8,
+    i2c_tx_phase: u8,
+    i2c_rx_mode: bool,
+    pub(crate) pca9555_state: u16,
+    /// T900 keypad: 74HC595 shift register and latched column select.
+    hc595_shift: u8,
+    hc595_latch: u8,
+    /// T900 2x7 key matrix, active low per contact (bit 0..6 = PC23 rows,
+    /// bit 7..13 = PC24 rows).
+    pub(crate) key_matrix_state: u16,
 }
 
 impl Default for Soc {
@@ -535,6 +606,12 @@ impl Soc {
 
     /// A board of the given model, wiring its boot-time GPIO straps.
     pub fn new_for(board: Board) -> Self {
+        let pins = board.gpio_pin();
+        let pointread = board.is_pointread();
+        let mut i2c_regs = [0u32; 16];
+        i2c_regs[0x08 / 4] = 0x04; // I2C_SR: transfer done
+        let mut icdc_regs = [0u8; 32];
+        icdc_regs[4] = 0x55; // 22050 Hz DAC/ADC rate
         Self {
             board,
             irq: 0,
@@ -548,12 +625,12 @@ impl Soc {
             tcu_tfr: 0,
             tcu_tmr: 0,
             timers: [Timer::default(); 8],
-            gpio_pin: board.gpio_pin(),
+            gpio_pin: pins,
             nand_busy: false,
             nand_ops: Vec::new(),
             nand_last_page: 0,
             nand_last_column: 0,
-            gpio_dat: [0; 4],
+            gpio_dat: if pointread { pins } else { [0; 4] },
             gpio_pe: [0xffff_ffff; 4],
             gpio_fun: [0; 4],
             gpio_sel: [0; 4],
@@ -580,7 +657,7 @@ impl Soc {
             panel_regs: [0; 64],
             panel_ready: false,
             panel_frame_done: false,
-            panel_frame_countdown: PANEL_FRAME_CYCLES,
+            panel_frame_countdown: board.frame_cycles(),
             cycles: 0,
             #[cfg(test)]
             advances: 0,
@@ -599,18 +676,58 @@ impl Soc {
             touch_down: false,
             msc: Msc::new(),
             dmac: Dmac::new(),
-            lcd: Lcd::new(),
+            lcd: Lcd::with_frame_cycles(board.frame_cycles()),
             dma_jobs: VecDeque::new(),
+            audio_dma: [0; super::dmac::CHANNELS],
+            aic_regs: [0; 64],
+            icdc_regs,
+            icdc_reg_addr: 0,
+            i2c_regs,
+            i2c_dev_addr: 0,
+            i2c_reg_addr: 0,
+            i2c_tx_phase: 0,
+            i2c_rx_mode: false,
+            pca9555_state: 0xffff,
+            hc595_shift: 0,
+            hc595_latch: 0x07,
+            key_matrix_state: 0xffff,
+        }
+    }
+
+    /// Translate a logical interrupt source to this board's INTC bit.
+    ///
+    /// The T900's interrupt controller numbers its sources differently from
+    /// the JZ4740: GPIO ports sit at bits 16..11 (one per port), SADC at 18,
+    /// DMA at 29, and the timer channels share two lines (0 at 23, the rest
+    /// at 21).
+    fn irq_bit_for(&self, source: u32) -> u32 {
+        if self.board == Board::ModelT900 {
+            match source {
+                irq::SADC => 18,
+                irq::DMA => 29,
+                irq::GPIO0 => 16,
+                irq::GPIO1 => 15,
+                irq::GPIO2 => 14,
+                irq::GPIO3 => 13,
+                other => other,
+            }
+        } else {
+            source
+        }
+    }
+
+    fn set_irq_bit(&mut self, bit: u32, level: bool) {
+        if level {
+            self.irq |= 1 << bit;
+        } else {
+            self.irq &= !(1 << bit);
         }
     }
 
     /// Raise or clear an interrupt source.
     pub fn set_irq(&mut self, source: u32, level: bool) {
-        if level {
-            self.irq |= 1 << source;
-        } else {
-            self.irq &= !(1 << source);
-        }
+        let bit = self.irq_bit_for(source);
+        self.set_irq_bit(bit, level);
     }
 
     /// CCLK uses PLL / 1 and PCLK uses PLL / 3. Recovery boot skips
@@ -625,14 +742,20 @@ impl Soc {
             return 1;
         }
         let mut limit = self.panel_frame_countdown.min(self.lcd.cycles_to_frame());
+        for countdown in self.audio_dma {
+            if countdown != 0 {
+                limit = limit.min(u64::from(countdown));
+            }
+        }
         if self.sadc_pending != 0 {
             limit = limit.min(self.sadc_countdown);
         }
         if self.touch_down && self.board == Board::Model9688 {
             limit = limit.min(TOUCH_SAMPLE_CYCLES - self.cycles % TOUCH_SAMPLE_CYCLES);
         }
+        let rtc_second = u64::from(base_clock_hz(self.board));
         if self.rtc_control & rtc::CONTROL_RTCE != 0 {
-            limit = limit.min(RTC_CYCLES_PER_SECOND - self.rtc_fraction);
+            limit = limit.min(rtc_second - self.rtc_fraction);
         }
         for (i, timer) in self.timers.iter().enumerate() {
             if self.tcu_ter & (1 << i) == 0 || timer.tdfr == 0 {
@@ -642,7 +765,7 @@ impl Soc {
                 let div = u64::from(tcu::PCLK_HZ / tcu::EXTAL_HZ);
                 limit = limit.min(u64::from(timer.counter.max(1)) * div - timer.fraction);
             } else if self.tcu_tsr & (1 << i) == 0 {
-                limit = limit.min(timer.cycles_to_match());
+                limit = limit.min(timer.cycles_to_match_for(self.board));
             }
         }
         limit.max(1)
@@ -680,9 +803,26 @@ impl Soc {
         }
         if self.panel_frame_countdown <= cycles {
             self.panel_frame_done = true;
-            self.panel_frame_countdown = PANEL_FRAME_CYCLES;
+            self.panel_frame_countdown = self.board.frame_cycles();
         } else {
             self.panel_frame_countdown -= cycles;
+        }
+        let mut audio_done = false;
+        for channel in 0..super::dmac::CHANNELS {
+            let countdown = &mut self.audio_dma[channel];
+            if *countdown == 0 {
+                continue;
+            }
+            if u64::from(*countdown) <= cycles {
+                *countdown = 0;
+                self.dmac.finish(channel);
+                audio_done = true;
+            } else {
+                *countdown -= cycles as u32;
+            }
+        }
+        if audio_done {
+            self.sync_dma_irq();
         }
         if self.board == Board::Model9388 {
             self.advance_9388_timers(cycles);
@@ -702,12 +842,14 @@ impl Soc {
     /// TCU interrupt outputs report, gated by the TMR mask.
     fn advance_tcu(&mut self, cycles: u64) {
         let mut fired = 0u32;
+        let board = self.board;
+        let base = u64::from(base_clock_hz(board));
         for channel in 0..self.timers.len() {
             let bit = 1u32 << channel;
             if self.tcu_ter & bit == 0 || self.tcu_tsr & bit != 0 {
                 continue;
             }
-            let tick_hz = self.timers[channel].tick_hz() as u64;
+            let tick_hz = self.timers[channel].tick_hz_for(board) as u64;
             if tick_hz == 0 {
                 continue;
             }
@@ -715,11 +857,11 @@ impl Soc {
             // Accumulate in source-clock cycles so a slow channel keeps its
             // remainder across calls instead of drifting.
             timer.fraction += cycles * tick_hz;
-            let ticks = timer.fraction / tcu::PCLK_HZ as u64;
+            let ticks = timer.fraction / base;
             if ticks == 0 {
                 continue;
             }
-            timer.fraction -= ticks * tcu::PCLK_HZ as u64;
+            timer.fraction -= ticks * base;
 
             let full = timer.tdfr & tcu::COUNTER_MASK;
             let half = timer.tdhr & tcu::COUNTER_MASK;
@@ -761,6 +903,11 @@ impl Soc {
     /// match flags ride the same lines.
     fn sync_tcu_irq(&mut self) {
         let active = self.tcu_tfr & !self.tcu_tmr;
+        if self.board == Board::ModelT900 {
+            self.set_irq_bit(23, active & 0x0001_0001 != 0);
+            self.set_irq_bit(21, active & 0x003e_003e != 0);
+            return;
+        }
         for (output, source) in [(0u32, irq::TCU0), (1, irq::TCU1), (2, irq::TCU2)] {
             let channels: u32 = match output {
                 0 => 0x0000_0001,
@@ -793,6 +940,43 @@ impl Soc {
                 .finish_dma(job.kind == super::dmac::DmaKind::MscRead);
         }
         self.sync_dma_irq();
+    }
+
+    /// Start pacing an audio DMA block. The channel retires once its samples
+    /// have had time to drain at the configured codec rate.
+    pub(super) fn schedule_audio_dma(&mut self, job: DmaJob) {
+        if job.channel >= super::dmac::CHANNELS {
+            return;
+        }
+        const RATES_4740: [u32; 16] = [
+            8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000, 22050, 22050, 22050,
+            22050, 22050, 22050, 22050,
+        ];
+        const RATES_ICDC: [u32; 16] = [
+            96000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 9600, 8000, 22050,
+            22050, 22050, 22050, 22050,
+        ];
+        let rate = match self.board {
+            Board::ModelT900 => {
+                let reg = self.icdc_regs[4];
+                let nibble = if job.kind == super::dmac::DmaKind::AudioRx {
+                    reg >> 4
+                } else {
+                    reg
+                };
+                RATES_ICDC[(nibble & 0xf) as usize]
+            }
+            _ => {
+                let reg = self.aic_regs[0x84 / 4];
+                RATES_4740[((reg >> 8) & 0xf) as usize]
+            }
+        };
+        let stereo = self.aic_regs[1] & (1 << 11) == 0;
+        let channels = if stereo { 2u64 } else { 1u64 };
+        let samples = u64::from(job.bytes) / (channels * 2);
+        let mut chunk_cycles = samples * 336_000_000 / u64::from(rate.max(1));
+        chunk_cycles = chunk_cycles.clamp(32_768, 60_000_000);
+        self.audio_dma[job.channel] = chunk_cycles as u32;
     }
 
     fn sync_lcd_irq(&mut self) {
@@ -857,6 +1041,12 @@ impl Soc {
             DMAC_BASE => self.dmac.read(offset, size),
             LCD_BASE => self.lcd.read(offset, size),
             EMC_BASE => self.emc_read(offset),
+            I2C_BASE => self
+                .i2c_regs
+                .get((offset / 4) as usize)
+                .copied()
+                .unwrap_or(0),
+            AIC_BASE => self.aic_read(offset),
             // Unmodelled peripherals read as zero rather than all-ones: a
             // floating 0xffff_ffff makes firmware spin forever on status bits.
             _ => 0,
@@ -888,7 +1078,115 @@ impl Soc {
                 self.sync_lcd_irq();
             }
             EMC_BASE => self.emc_write(offset, value),
+            I2C_BASE => self.i2c_write(offset, value),
+            AIC_BASE => self.aic_write(offset, value),
             _ => {}
+        }
+    }
+
+    /// AIC register file plus the JZ4750 ICDC codec window.
+    fn aic_read(&self, offset: u32) -> u32 {
+        match offset & !3 {
+            0xa4 => self.aic_regs[0xa4 / 4] & !(1 << 16),
+            0xa8 => u32::from(self.icdc_regs[(self.icdc_reg_addr & 0x1f) as usize]),
+            aligned => self
+                .aic_regs
+                .get((aligned / 4) as usize)
+                .copied()
+                .unwrap_or(0),
+        }
+    }
+
+    fn aic_write(&mut self, offset: u32, value: u32) {
+        match offset & !3 {
+            0xa4 => {
+                let address = ((value >> 8) & 0x1f) as u8;
+                self.icdc_reg_addr = address;
+                if value & (1 << 16) != 0 {
+                    self.icdc_regs[address as usize] = value as u8;
+                }
+                self.aic_regs[0xa4 / 4] = value & !(1 << 16);
+            }
+            0xa8 => self.aic_regs[0xa8 / 4] = value,
+            aligned => {
+                if let Some(reg) = self.aic_regs.get_mut((aligned / 4) as usize) {
+                    *reg = value;
+                }
+            }
+        }
+    }
+
+    fn i2c_read_slave(&self) -> u8 {
+        if self.i2c_dev_addr == 0x24 {
+            if self.i2c_reg_addr & 1 == 0 {
+                (self.pca9555_state & 0xff) as u8
+            } else {
+                (self.pca9555_state >> 8) as u8
+            }
+        } else {
+            0xff
+        }
+    }
+
+    fn i2c_write(&mut self, offset: u32, value: u32) {
+        match offset {
+            0x00 => self.i2c_regs[0] = value & 0xff,
+            0x04 => {
+                self.i2c_regs[1] = value & !0x0c;
+                if value & 0x08 != 0 {
+                    // START: the next byte written is the slave address.
+                    self.i2c_tx_phase = 0;
+                    self.i2c_rx_mode = false;
+                } else if self.i2c_rx_mode {
+                    // Read phase: hand the CPU the next slave register.
+                    self.i2c_regs[0] = u32::from(self.i2c_read_slave());
+                    self.i2c_regs[0x08 / 4] = 0x06;
+                    self.i2c_reg_addr = self.i2c_reg_addr.wrapping_add(1);
+                }
+                if value & 0x04 != 0 {
+                    self.i2c_rx_mode = false;
+                    self.i2c_tx_phase = 0;
+                }
+            }
+            0x08 => {
+                if value & 0x02 != 0 {
+                    let dr = self.i2c_regs[0] as u8;
+                    if self.i2c_tx_phase == 0 {
+                        self.i2c_dev_addr = dr >> 1;
+                        self.i2c_rx_mode = dr & 1 != 0;
+                        self.i2c_tx_phase = 1;
+                    } else if self.i2c_tx_phase == 1 {
+                        self.i2c_reg_addr = dr;
+                        self.i2c_tx_phase = 2;
+                    }
+                    self.i2c_regs[0x08 / 4] = 0x04;
+                } else {
+                    self.i2c_regs[0x08 / 4] = (value & !0x02) | 0x04;
+                }
+            }
+            _ => {
+                if let Some(reg) = self.i2c_regs.get_mut((offset / 4) as usize) {
+                    *reg = value;
+                }
+            }
+        }
+    }
+
+    /// Press or release one of the T800's 14 active-low expander keys.
+    pub fn set_expander_key(&mut self, bit: u8, down: bool) {
+        if bit >= 14 {
+            return;
+        }
+        let mask = 1u16 << bit;
+        if down {
+            self.pca9555_state &= !mask;
+        } else {
+            self.pca9555_state |= mask;
+        }
+        // The expander interrupt is wired to PC25.
+        if self.board == Board::ModelT800 && self.gpio_im[3] & (1 << 25) == 0 {
+            self.gpio_flg[3] |= 1 << 25;
+            self.sync_gpio_irq(3);
         }
     }
 
@@ -945,12 +1243,13 @@ impl Soc {
         if self.rtc_control & rtc::CONTROL_RTCE == 0 {
             return;
         }
+        let per_second = u64::from(base_clock_hz(self.board));
         self.rtc_fraction += cycles;
-        if self.rtc_fraction < RTC_CYCLES_PER_SECOND {
+        if self.rtc_fraction < per_second {
             return;
         }
-        let seconds = self.rtc_fraction / RTC_CYCLES_PER_SECOND;
-        self.rtc_fraction -= seconds * RTC_CYCLES_PER_SECOND;
+        let seconds = self.rtc_fraction / per_second;
+        self.rtc_fraction -= seconds * per_second;
         self.rtc_seconds = self.rtc_seconds.wrapping_add(seconds as u32);
         self.rtc_control |= rtc::CONTROL_1HZ;
         if self.rtc_control & rtc::CONTROL_AE != 0 && self.rtc_seconds == self.rtc_alarm {
@@ -1129,6 +1428,12 @@ impl Soc {
         }
         match reg {
             gpio::PIN => {
+                if self.board == Board::ModelT900 {
+                    return self.t900_gpio_matrix(port);
+                }
+                if self.board.is_pointread() {
+                    return self.gpio_dat[port];
+                }
                 let mut level = self.gpio_pin[port];
                 if port == 2 && self.nand_busy {
                     level &= !(1 << 30);
@@ -1136,7 +1441,12 @@ impl Soc {
                 }
                 level
             }
-            gpio::DAT => self.gpio_dat[port],
+            gpio::DAT => {
+                if self.board == Board::ModelT900 {
+                    return self.t900_gpio_matrix(port);
+                }
+                self.gpio_dat[port]
+            }
             gpio::PE => self.gpio_pe[port],
             gpio::FUN => self.gpio_fun[port],
             gpio::SEL => self.gpio_sel[port],
@@ -1166,6 +1476,8 @@ impl Soc {
         if port >= 4 {
             return;
         }
+        let prev_c = self.gpio_dat[2];
+        let prev_d = self.gpio_dat[3];
         match reg {
             gpio::DAT => self.gpio_dat[port] = value,
             // Driving the output latch set is also how this firmware
@@ -1199,7 +1511,44 @@ impl Soc {
             gpio::FLG => self.gpio_flg[port] &= !value,
             _ => {}
         }
+        // The T900 keys are scanned through a 74HC595: PD25 clocks a serial
+        // bit (PC31) in, PC30 latches it as the active matrix column.
+        if self.board == Board::ModelT900 {
+            if (prev_d & (1 << 25)) == 0 && (self.gpio_dat[3] & (1 << 25)) != 0 {
+                let serial = ((self.gpio_dat[2] >> 31) & 1) as u8;
+                self.hc595_shift = (self.hc595_shift >> 1) | (serial << 7);
+            }
+            if (prev_c & (1 << 30)) == 0 && (self.gpio_dat[2] & (1 << 30)) != 0 {
+                self.hc595_latch = self.hc595_shift;
+            }
+        }
         self.sync_gpio_irq(port);
+    }
+
+    /// Port levels with the T900 key matrix overlaid on PC23/PC24.
+    fn t900_gpio_matrix(&self, port: usize) -> u32 {
+        let mut level = self.gpio_dat[port];
+        if port != 2 {
+            return level;
+        }
+        level &= !((1 << 23) | (1 << 24));
+        let col = self.hc595_latch & 7;
+        if col < 7 {
+            if (self.key_matrix_state >> col) & 1 != 0 {
+                level |= 1 << 23;
+            }
+            if (self.key_matrix_state >> (col + 7)) & 1 != 0 {
+                level |= 1 << 24;
+            }
+        } else {
+            if self.key_matrix_state & 0x007f == 0x007f {
+                level |= 1 << 23;
+            }
+            if self.key_matrix_state & 0x3f80 == 0x3f80 {
+                level |= 1 << 24;
+            }
+        }
+        level
     }
 
     /// Raise or drop one port's interrupt line from its latched flags.
@@ -1387,9 +1736,66 @@ impl Soc {
 
     /// Only the 9388 power switch is active high.
     pub fn set_key(&mut self, key: Key, down: bool) {
+        if self.board == Board::ModelT800 {
+            // Power is a direct active-low pin; the other keys sit on the
+            // PCA9555 expander as firmware key codes.
+            let bit = match key {
+                Key::Power => {
+                    self.drive_pin(3, 1 << 29, !down);
+                    return;
+                }
+                Key::Ok => 0,
+                Key::Cancel => 0x9d,
+                Key::Left => 0x05,
+                Key::Right => 0x06,
+                Key::Up => 0x03,
+                Key::Down => 0x04,
+            };
+            if bit < 14 {
+                self.set_expander_key(bit, down);
+            }
+            return;
+        }
+        if self.board == Board::ModelT900 {
+            // Power is PB31 (active low); navigation keys are matrix codes.
+            if key == Key::Power {
+                self.drive_pin(1, 1 << 31, !down);
+                return;
+            }
+            let code = match key {
+                Key::Up => 0x00,
+                Key::Down => 0x04,
+                Key::Ok => 0x06,
+                Key::Cancel => 0x0d,
+                Key::Left => 0x05,
+                Key::Right => 0x0b,
+                Key::Power => unreachable!(),
+            };
+            self.set_t900_key(code, down);
+            return;
+        }
         let (port, mask) = key.wiring_for(self.board);
         let active_high = self.board == Board::Model9388 && key == Key::Power;
         self.drive_pin(port, mask, down == active_high);
+    }
+
+    /// Press or release one of the T900's 14 keypad contacts. Keys below 14
+    /// are scanned from the 2x7 matrix; higher codes are GUI key messages.
+    pub fn set_t900_key(&mut self, code: u32, down: bool) {
+        if self.board != Board::ModelT900 || code >= 14 {
+            return;
+        }
+        let bit = 1u16 << code;
+        if down {
+            self.key_matrix_state &= !bit;
+        } else {
+            self.key_matrix_state |= bit;
+        }
+        let pin = if code < 7 { 1 << 23 } else { 1 << 24 };
+        if self.gpio_im[2] & pin == 0 {
+            self.gpio_flg[2] |= pin;
+            self.sync_gpio_irq(2);
+        }
     }
 
     fn drive_pin(&mut self, port: usize, mask: u32, high: bool) {
@@ -1398,6 +1804,14 @@ impl Soc {
             self.gpio_pin[port] |= mask;
         } else {
             self.gpio_pin[port] &= !mask;
+        }
+        if self.board.is_pointread() {
+            // The point-reading boards read PIN/DAT from the output latch.
+            if high {
+                self.gpio_dat[port] |= mask;
+            } else {
+                self.gpio_dat[port] &= !mask;
+            }
         }
         if self.board == Board::Model9388 {
             // The keypad ISR alternates falling (2) and rising (3) edges.
@@ -1420,6 +1834,8 @@ impl Soc {
         let (port, mask) = match self.board {
             Board::Model9588 | Board::Model9688 => (1, 1 << 18),
             Board::Model9388 => (2, 1 << 25),
+            Board::ModelT800 => (3, 1 << 29),
+            Board::ModelT900 => (2, 1 << 12),
         };
         self.drive_pin(port, mask, !connected);
     }
@@ -1915,5 +2331,172 @@ mod tests {
             7,
             "alias and channel register must agree"
         );
+    }
+
+    #[test]
+    fn t800_timer_counts_from_the_crystal_at_336mhz() {
+        let mut soc = Soc::new_for(Board::ModelT800);
+        // Channel 0 as the T800 kernel programs it: EXTAL / 4, period 130.
+        soc.write_at(TCU_BASE, tcu::CHANNEL_BASE + tcu::TCSR, 4, 0x0c);
+        soc.write_at(TCU_BASE, tcu::CHANNEL_BASE + tcu::TDFR, 4, 130);
+        soc.write_at(TCU_BASE, tcu::CHANNEL_BASE + tcu::TDHR, 4, 130);
+        soc.write_at(TCU_BASE, tcu::TESR, 4, 1);
+        // 28 core cycles per EXTAL tick, prescaler /4: 112 cycles per count.
+        soc.advance(112 * 129);
+        assert_eq!(soc.timers[0].counter, 129);
+        assert_eq!(soc.tcu_tfr & 1, 0);
+        soc.advance(112);
+        assert_eq!(soc.timers[0].counter, 0);
+        assert_eq!(soc.tcu_tfr & 1, 1);
+        assert_eq!(soc.irq & (1 << irq::TCU0), 1 << irq::TCU0);
+    }
+
+    #[test]
+    fn t800_expander_key_pulls_the_state_low_and_raises_pc25() {
+        let mut soc = Soc::new_for(Board::ModelT800);
+        soc.write_at(GPIO_BASE, 0x300 + gpio::IMC, 4, 1 << 25);
+        soc.set_expander_key(3, true);
+        assert_eq!(soc.pca9555_state & (1 << 3), 0);
+        assert_ne!(soc.gpio_flg[3] & (1 << 25), 0);
+        assert_ne!(soc.irq & (1 << irq::GPIO3), 0);
+        soc.write_at(GPIO_BASE, 0x300 + gpio::FLG, 4, 1 << 25);
+        soc.set_expander_key(3, false);
+        assert_eq!(soc.pca9555_state & (1 << 3), 1 << 3);
+        assert_ne!(soc.gpio_flg[3] & (1 << 25), 0, "release latches too");
+    }
+
+    /// Shift one byte into the T900's 74HC595 and latch it as a column.
+    fn t900_select_column(soc: &mut Soc, column: u8) {
+        for bit in 0..8 {
+            let serial = 1 << 31;
+            if column >> bit & 1 != 0 {
+                soc.write_at(GPIO_BASE, 0x200 + gpio::DATS, 4, serial);
+            } else {
+                soc.write_at(GPIO_BASE, 0x200 + gpio::DATC, 4, serial);
+            }
+            soc.write_at(GPIO_BASE, 0x300 + gpio::DATC, 4, 1 << 25);
+            soc.write_at(GPIO_BASE, 0x300 + gpio::DATS, 4, 1 << 25);
+        }
+        soc.write_at(GPIO_BASE, 0x200 + gpio::DATC, 4, 1 << 30);
+        soc.write_at(GPIO_BASE, 0x200 + gpio::DATS, 4, 1 << 30);
+    }
+
+    fn t900_matrix_bits(soc: &mut Soc, column: u8) -> (bool, bool) {
+        t900_select_column(soc, column);
+        let level = soc.read_at(GPIO_BASE, 0x200 + gpio::DAT, 4);
+        (level & (1 << 23) != 0, level & (1 << 24) != 0)
+    }
+
+    #[test]
+    fn t900_keys_are_scanned_through_the_shift_register_matrix() {
+        let mut soc = Soc::new_for(Board::ModelT900);
+        // Released: every column reads high on both sense lines.
+        assert_eq!(t900_matrix_bits(&mut soc, 0), (true, true));
+        assert_eq!(t900_matrix_bits(&mut soc, 6), (true, true));
+
+        // Key 0 sits on column 0, PC23; key 7 on column 0, PC24.
+        soc.set_t900_key(0, true);
+        assert_eq!(t900_matrix_bits(&mut soc, 0), (false, true));
+        assert_eq!(t900_matrix_bits(&mut soc, 1), (true, true));
+        soc.set_t900_key(7, true);
+        assert_eq!(t900_matrix_bits(&mut soc, 0), (false, false));
+
+        // Key 13 is column 6, PC24.
+        soc.set_t900_key(13, true);
+        assert_eq!(t900_matrix_bits(&mut soc, 6), (true, false));
+        assert_eq!(t900_matrix_bits(&mut soc, 0), (false, false));
+
+        soc.set_t900_key(0, false);
+        assert_eq!(t900_matrix_bits(&mut soc, 0), (true, false));
+    }
+
+    #[test]
+    fn t900_key_press_latches_the_sense_line_irq() {
+        let mut soc = Soc::new_for(Board::ModelT900);
+        soc.write_at(GPIO_BASE, 0x200 + gpio::IMC, 4, 1 << 23);
+        soc.set_t900_key(0, true);
+        assert_ne!(soc.gpio_flg[2] & (1 << 23), 0);
+        // T900 wires GPIO port 2 to INTC bit 14 (one bit per port, 16..11).
+        assert_ne!(soc.irq & (1 << 14), 0);
+    }
+
+    #[test]
+    fn t900_irq_sources_use_the_console_bit_numbers() {
+        let mut soc = Soc::new_for(Board::ModelT900);
+        soc.set_irq(irq::DMA, true);
+        assert_ne!(soc.irq & (1 << 29), 0, "T900 DMA is INTC bit 29");
+        assert_eq!(soc.irq & (1 << 20), 0);
+        soc.set_irq(irq::SADC, true);
+        assert_ne!(soc.irq & (1 << 18), 0, "T900 SADC is INTC bit 18");
+        soc.set_irq(irq::GPIO3, true);
+        assert_ne!(soc.irq & (1 << 13), 0, "port 3 is INTC bit 13");
+    }
+
+    #[test]
+    fn t800_audio_dma_is_paced_by_the_codec_rate() {
+        let mut soc = Soc::new_for(Board::ModelT800);
+        soc.aic_regs[0x04 / 4] = 1 << 11; // M2S: mono
+        soc.aic_regs[0x84 / 4] = 0x0400; // 22050 Hz
+        soc.write_at(DMAC_BASE, 0x300, 4, 1);
+        let base = 3 * 0x20;
+        soc.write_at(DMAC_BASE, base, 4, 0x8e_4000);
+        soc.write_at(DMAC_BASE, base + 4, 4, crate::bbk9588::dmac::AIC_DR);
+        soc.write_at(DMAC_BASE, base + 8, 4, 0x240);
+        soc.write_at(DMAC_BASE, base + 12, 4, 0x18);
+        soc.write_at(DMAC_BASE, base + 20, 4, 0x0080_2202); // 2-byte units, TIE
+        soc.write_at(DMAC_BASE, base + 16, 4, 0x8000_0001);
+        let job = soc.dma_jobs.pop_front().expect("audio transfer queued");
+        assert_eq!(job.kind, crate::bbk9588::dmac::DmaKind::AudioTx);
+        assert_eq!(job.bytes, 1152);
+        soc.schedule_audio_dma(job);
+        assert_eq!(soc.irq & (1 << 20), 0, "not finished immediately");
+        soc.advance(4_000_000);
+        assert_eq!(soc.irq & (1 << 20), 0);
+        soc.advance(5_000_000);
+        assert_ne!(soc.irq & (1 << 20), 0, "TIE raises DMA IRQ 20");
+        assert_eq!(soc.dmac.read(0x304, 4) & (1 << 3), 1 << 3);
+        assert_ne!(
+            soc.dmac.read(base + 16, 4) & crate::bbk9588::dmac::dcs::TT,
+            0,
+            "channel reports terminal count"
+        );
+    }
+
+    #[test]
+    fn t900_audio_dma_raises_the_t900_dma_line() {
+        let mut soc = Soc::new_for(Board::ModelT900);
+        soc.aic_regs[0x04 / 4] = 1 << 11;
+        soc.icdc_regs[4] = 0x55; // 22050 Hz DAC/ADC
+        soc.write_at(DMAC_BASE, 0x300, 4, 1);
+        let base = 3 * 0x20;
+        soc.write_at(DMAC_BASE, base, 4, 0x92_3aa0);
+        soc.write_at(DMAC_BASE, base + 4, 4, crate::bbk9588::dmac::AIC_DR);
+        soc.write_at(DMAC_BASE, base + 8, 4, 0x240);
+        soc.write_at(DMAC_BASE, base + 12, 4, 0x18);
+        soc.write_at(DMAC_BASE, base + 20, 4, 0x0080_2202);
+        soc.write_at(DMAC_BASE, base + 16, 4, 0x8000_0001);
+        let job = soc.dma_jobs.pop_front().expect("audio transfer queued");
+        assert_eq!(job.kind, crate::bbk9588::dmac::DmaKind::AudioTx);
+        soc.schedule_audio_dma(job);
+        soc.advance(10_000_000);
+        assert_ne!(soc.irq & (1 << 29), 0, "T900 DMA IRQ is bit 29");
+        assert_eq!(soc.irq & (1 << 20), 0);
+    }
+
+    #[test]
+    fn polling_dma_channels_stay_out_of_dirqp() {
+        let mut soc = Soc::new_for(Board::ModelT800);
+        soc.write_at(DMAC_BASE, 0x300, 4, 1);
+        let base = 4 * 0x20;
+        soc.write_at(DMAC_BASE, base, 4, 0x88_5604);
+        soc.write_at(DMAC_BASE, base + 4, 4, 0x92_baa0);
+        soc.write_at(DMAC_BASE, base + 8, 4, 0x240);
+        soc.write_at(DMAC_BASE, base + 12, 4, 8);
+        soc.write_at(DMAC_BASE, base + 20, 4, 0x00c0_0400); // TIE clear
+        soc.write_at(DMAC_BASE, base + 16, 4, 0x8000_0001);
+        let job = soc.dma_jobs.pop_front().expect("copy queued");
+        soc.finish_dma(job);
+        assert_eq!(soc.dmac.read(0x304, 4) & (1 << 4), 0);
+        assert_eq!(soc.irq & (1 << 20), 0);
     }
 }

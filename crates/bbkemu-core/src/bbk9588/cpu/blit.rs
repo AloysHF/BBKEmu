@@ -97,11 +97,12 @@ fn pixel(ram: &[u8], start: usize) -> u32 {
 }
 
 impl Kernel {
-    pub(in crate::bbk9588) fn for_board(board: Board) -> &'static Self {
+    pub(in crate::bbk9588) fn for_board(board: Board) -> Option<&'static Self> {
         match board {
-            Board::Model9388 => &KERNELS[0],
-            Board::Model9588 => &KERNELS[1],
-            Board::Model9688 => &KERNELS[2],
+            Board::Model9388 => Some(&KERNELS[0]),
+            Board::Model9588 => Some(&KERNELS[1]),
+            Board::Model9688 => Some(&KERNELS[2]),
+            Board::ModelT800 | Board::ModelT900 => None,
         }
     }
 
@@ -320,7 +321,7 @@ mod tests {
         let mut machine =
             crate::bbk9588::machine::Machine::new(crate::firmware::load_9588(&root).unwrap())
                 .unwrap();
-        let k = Kernel::for_board(Board::Model9588);
+        let k = Kernel::for_board(Board::Model9588).unwrap();
         for _ in 0..600 {
             machine.run_frame();
             if matches_code(&machine.bus.ram, k.plot, 32, k.plot_hash) {
