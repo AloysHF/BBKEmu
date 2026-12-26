@@ -9,7 +9,7 @@
 use crate::a100::A100;
 use crate::bbk7980::{self, Bbk7980};
 use crate::bbk9588::machine::Machine as Bbk9588;
-use crate::bbk9588::soc::Key as Key9588;
+use crate::bbk9588::soc::{Board as Board9588, Key as Key9588, POINTREAD_POWER_KEY};
 use crate::emulator::Emulator;
 use crate::input::BbkKey;
 use crate::lcd::Frame;
@@ -43,6 +43,8 @@ pub struct Machine {
 struct PanelKeys {
     keyboard: u8,
     buttons: u8,
+    /// Firmware key code currently held on a point-reading board.
+    pointread: Option<u8>,
 }
 
 impl PanelKeys {
@@ -93,6 +95,61 @@ fn key_9588(key: BbkKey) -> Option<Key9588> {
         BbkKey::Right => Key9588::Right,
         _ => return None,
     })
+}
+
+/// Firmware key code for a semantic key on a point-reading board, or the
+/// [`POINTREAD_POWER_KEY`] sentinel for the power switch.
+fn pointread_key_code(board: Board9588, key: BbkKey) -> Option<u8> {
+    if key == BbkKey::OnOff {
+        return Some(POINTREAD_POWER_KEY);
+    }
+    Some(match board {
+        Board9588::ModelT800 => match key {
+            BbkKey::Up => 0x03,
+            BbkKey::Down => 0x04,
+            BbkKey::Left | BbkKey::PgUp => 0x05,
+            BbkKey::Right | BbkKey::PgDn => 0x06,
+            BbkKey::Enter | BbkKey::Space => 0x00,
+            BbkKey::Exit | BbkKey::M => 0x9d,
+            BbkKey::P => 0x9c,
+            BbkKey::B => 0x9b,
+            BbkKey::Key1 => 0x0b,
+            BbkKey::Key2 => 0x0d,
+            BbkKey::Key3 => 0x0a,
+            BbkKey::Key4 => 0x09,
+            BbkKey::Key5 => 0x08,
+            BbkKey::Key6 => 0x07,
+            BbkKey::Key7 => 0x01,
+            BbkKey::Key8 => 0x0c,
+            _ => return None,
+        },
+        Board9588::ModelT900 => match key {
+            BbkKey::Up => 0x00,
+            BbkKey::Down => 0x04,
+            BbkKey::Enter | BbkKey::Space => 0x06,
+            BbkKey::Exit | BbkKey::M => 0x0d,
+            BbkKey::B => 0x09,
+            BbkKey::Key1 => 0x05,
+            BbkKey::Key2 => 0x0a,
+            BbkKey::Key3 => 0x0b,
+            BbkKey::Key4 => 0x03,
+            BbkKey::Key5 => 0x01,
+            BbkKey::Key6 => 0x0c,
+            BbkKey::Key7 => 0x02,
+            BbkKey::Key8 => 0x07,
+            _ => return None,
+        },
+        _ => return None,
+    })
+}
+
+/// Send a press or release of a point-reading key code to the board.
+fn press_pointread(board: &mut Bbk9588, code: u8, down: bool) {
+    if code == POINTREAD_POWER_KEY {
+        board.set_key(Key9588::Power, down);
+    } else {
+        board.point_key(code as u32, down);
+    }
 }
 
 impl Machine {
@@ -408,7 +465,34 @@ impl Machine {
             Board::B9188(_) | Board::A(_) | Board::A100(_) | Board::Epson(_) => Some(key as u8),
             Board::B7980(_) => bbk7980::position(key),
             Board::Jz9588(_) if self.model().id == "9688" => Some(key as u8),
-            Board::Jz9588(_) => key_9588(key).map(Key9588::code),
+            Board::Jz9588(board) => {
+                let kind = board.soc.borrow().board;
+                if kind.is_pointread() {
+                    pointread_key_code(kind, key)
+                } else {
+                    key_9588(key).map(Key9588::code)
+                }
+            }
+        }
+    }
+
+    /// True once the point-reading firmware has powered the board down.
+    pub fn is_powered_off(&self) -> bool {
+        match &self.board {
+            Board::Jz9588(board) => board.is_powered_off(),
+            _ => false,
+        }
+    }
+
+    /// Append captured point-reading PCM (interleaved i16) to `out` and return
+    /// the stream format `(rate, channels)`. Returns `None` on other boards.
+    pub fn take_audio(&mut self, out: &mut Vec<i16>) -> Option<(u32, u8)> {
+        match &mut self.board {
+            Board::Jz9588(board) if board.soc.borrow().board.is_pointread() => {
+                board.take_audio(out);
+                Some(board.audio_format())
+            }
+            _ => None,
         }
     }
 
@@ -452,6 +536,16 @@ impl Machine {
 
     /// Drive a JZ47x0 keyboard contact independently of the skin or joypad.
     pub fn set_panel_keyboard(&mut self, key: BbkKey, down: bool) {
+        if let Board::Jz9588(board) = &self.board {
+            if board.soc.borrow().board.is_pointread() {
+                if down {
+                    self.key_down(key);
+                } else if let Some(code) = self.key_code(key) {
+                    self.key_up_code(code);
+                }
+                return;
+            }
+        }
         if let (Board::Jz9588(board), Some(key)) = (&mut self.board, key_9588(key)) {
             self.panel.update(board, true, key, down);
         }
@@ -471,7 +565,13 @@ impl Machine {
                 }
             }
             Board::Jz9588(board) => {
-                if let Some(key) = key_9588(key) {
+                let kind = board.soc.borrow().board;
+                if kind.is_pointread() {
+                    if let Some(code) = pointread_key_code(kind, key) {
+                        press_pointread(board, code, true);
+                        self.panel.pointread = Some(code);
+                    }
+                } else if let Some(key) = key_9588(key) {
                     self.panel.update(board, false, key, true);
                 }
             }
@@ -491,10 +591,16 @@ impl Machine {
                 }
             }
             Board::Jz9588(board) => {
-                while self.panel.buttons != 0 {
-                    let code = self.panel.buttons.trailing_zeros() as u8;
-                    self.panel
-                        .update(board, false, Key9588::from_code(code).unwrap(), false);
+                if board.soc.borrow().board.is_pointread() {
+                    if let Some(code) = self.panel.pointread.take() {
+                        press_pointread(board, code, false);
+                    }
+                } else {
+                    while self.panel.buttons != 0 {
+                        let code = self.panel.buttons.trailing_zeros() as u8;
+                        self.panel
+                            .update(board, false, Key9588::from_code(code).unwrap(), false);
+                    }
                 }
             }
         }
@@ -527,7 +633,11 @@ impl Machine {
                 self.pressed_7980 = Some(code);
             }
             Board::Jz9588(board) => {
-                if let Some(key) = Key9588::from_code(code) {
+                let kind = board.soc.borrow().board;
+                if kind.is_pointread() {
+                    press_pointread(board, code, true);
+                    self.panel.pointread = Some(code);
+                } else if let Some(key) = Key9588::from_code(code) {
                     self.panel.update(board, false, key, true);
                 }
             }
@@ -555,13 +665,21 @@ impl Machine {
                 }
             }
             Board::Jz9588(board) => {
-                let key = if board.soc.borrow().board == crate::bbk9588::soc::Board::Model9688 {
-                    BbkKey::from_code(code).and_then(key_9588)
+                let kind = board.soc.borrow().board;
+                if kind.is_pointread() {
+                    press_pointread(board, code, false);
+                    if self.panel.pointread == Some(code) {
+                        self.panel.pointread = None;
+                    }
                 } else {
-                    Key9588::from_code(code)
-                };
-                if let Some(key) = key {
-                    self.panel.update(board, false, key, false);
+                    let key = if kind == Board9588::Model9688 {
+                        BbkKey::from_code(code).and_then(key_9588)
+                    } else {
+                        Key9588::from_code(code)
+                    };
+                    if let Some(key) = key {
+                        self.panel.update(board, false, key, false);
+                    }
                 }
             }
         }
@@ -954,5 +1072,43 @@ mod tests {
         let y = soc.borrow_mut().read_at(SADC_BASE, sadc::TOUCH, 4);
         assert_eq!((x, y), (302 + 120 * 3250 / 220, 3907 - 160 * 3200 / 300));
         assert_ne!(soc.borrow().irq & (1 << 18), 0, "T900 SADC is IRQ 18");
+    }
+
+    #[test]
+    fn pointread_machine_forwards_board_clicks_audio_and_power() {
+        use crate::bbk9588::hle::PointReadFirmware;
+        let firmware = || PointReadFirmware::for_test(vec![0; 16], vec![0; 16], vec![0; 16]);
+        let test_machine = |board| Machine {
+            board: Board::Jz9588(Box::new(Bbk9588::new_pointread_for_test(board, firmware()))),
+            pressed_7980: None,
+            panel: PanelKeys::default(),
+        };
+
+        let mut m = test_machine(crate::bbk9588::soc::Board::ModelT800);
+        // Audio starts silent but reports the codec format.
+        let mut pcm = Vec::new();
+        assert_eq!(m.take_audio(&mut pcm), Some((22050, 2)));
+        assert!(pcm.is_empty());
+        assert!(!m.is_powered_off());
+        // A board click is forwarded; the message itself is covered by the
+        // point-reading firmware tests.
+        m.point_board(10, 20);
+
+        // The power key is a hold on the power pin, released by key_up.
+        let soc = m.board_9588().unwrap().soc.clone();
+        let power = || soc.borrow().gpio_snapshot()[3].0 & (1 << 29);
+        assert_eq!(m.key_code(BbkKey::OnOff), Some(POINTREAD_POWER_KEY));
+        assert_eq!(power(), 1 << 29);
+        m.key_down(BbkKey::OnOff);
+        assert_eq!(power(), 0);
+        m.key_up();
+        assert_eq!(power(), 1 << 29);
+
+        // Panel key codes route through the same hold/release pair.
+        assert_eq!(m.key_code(BbkKey::Enter), Some(0x00));
+        m.key_down_code(0x00);
+        assert_eq!(soc.borrow().pca9555_state & 1, 0);
+        m.key_up_code(0x00);
+        assert_eq!(soc.borrow().pca9555_state & 1, 1);
     }
 }

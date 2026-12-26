@@ -41,6 +41,7 @@ const SOC_WINDOWS: &[(u32, u32)] = &[
     (soc::DMAC_BASE, 0x1000),
     (soc::LCD_BASE, 0x1000),
     (soc::I2C_BASE, 0x1000),
+    (soc::IPU_BASE, 0x1000),
 ];
 
 /// Entry point of the linked T800/T900 OS kernel (`sec0_kernel.bin`).
@@ -61,6 +62,12 @@ pub struct Machine {
     pub hooks: &'static [(u32, Hook)],
     /// Trap-layer state (disks, overlays, settings); `None` on the NAND boards.
     pub hle: Option<HleState>,
+    /// PCM captured from the audio DMA stream (interleaved i16).
+    audio_samples: Vec<i16>,
+    /// Sample rate of `audio_samples`.
+    audio_rate: u32,
+    /// Channel count of `audio_samples`.
+    audio_channels: u8,
 }
 
 impl Machine {
@@ -265,6 +272,9 @@ impl Machine {
             steps: 0,
             hooks: &[],
             hle: None,
+            audio_samples: Vec::new(),
+            audio_rate: 22050,
+            audio_channels: 2,
         }
     }
 
@@ -296,6 +306,27 @@ impl Machine {
         if self.soc.borrow().lcd.wants_fetch() {
             self.serve_lcd_descriptor();
         }
+        let ipu_request = self.soc.borrow_mut().take_ipu_request();
+        if let Some(regs) = ipu_request {
+            self.ipu_execute(&regs);
+        }
+        let wdt_off = self.soc.borrow_mut().take_wdt_power_off();
+        let (board, powered_off) = {
+            let soc = self.soc.borrow();
+            (soc.board, soc.powered_off())
+        };
+        if wdt_off
+            && board == Board::ModelT900
+            && (0x8001_CB30..=0x8001_CBD0).contains(&self.bus.trace_pc)
+        {
+            // The T900 power-off routine enables the watchdog from its own
+            // tight loop; that write is the firmware's way of switching off.
+            log::debug!(target: "bbkemu::hle", "T900 firmware power-off (WDT)");
+            self.cpu.halted = true;
+        }
+        if powered_off {
+            self.cpu.halted = true;
+        }
 
         // The INTC is wired to hardware interrupt 2 (Cause.IP2).
         if self.soc.borrow().intc_pending() {
@@ -317,14 +348,30 @@ impl Machine {
         let bytes = job.bytes as usize;
         match job.kind {
             DmaKind::Ram => {
-                // Copy through a temporary buffer so overlapping or
-                // unaligned ranges behave like the real engine's units.
-                let mut scratch = vec![0u8; bytes];
-                for (index, byte) in scratch.iter_mut().enumerate() {
-                    *byte = self.read_phys_byte(job.source.wrapping_add(index as u32));
-                }
-                for (index, byte) in scratch.iter().enumerate() {
-                    self.write_phys_byte(job.target.wrapping_add(index as u32), *byte);
+                let unit = job.unit.max(1) as usize;
+                if job.source_inc {
+                    // Copy through a temporary buffer so overlapping or
+                    // unaligned ranges behave like the real engine's units.
+                    let mut scratch = vec![0u8; bytes];
+                    for (index, byte) in scratch.iter_mut().enumerate() {
+                        *byte = self.read_phys_byte(job.source.wrapping_add(index as u32));
+                    }
+                    for (index, byte) in scratch.iter().enumerate() {
+                        self.write_phys_byte(job.target.wrapping_add(index as u32), *byte);
+                    }
+                } else {
+                    // Fixed source (DCMD.SAI clear): repeat the same unit into
+                    // the destination, the hardware's memset/fill path.
+                    let mut pattern = vec![0u8; unit];
+                    for (index, byte) in pattern.iter_mut().enumerate() {
+                        *byte = self.read_phys_byte(job.source.wrapping_add(index as u32));
+                    }
+                    for chunk in 0..bytes / unit {
+                        let base = job.target.wrapping_add((chunk * unit) as u32);
+                        for (index, byte) in pattern.iter().enumerate() {
+                            self.write_phys_byte(base.wrapping_add(index as u32), *byte);
+                        }
+                    }
                 }
             }
             DmaKind::MscRead => {
@@ -335,6 +382,25 @@ impl Machine {
             }
             DmaKind::MscWrite => {}
             DmaKind::AudioTx => {
+                let (rate, channels) = self.soc.borrow().audio_format(job);
+                if rate != self.audio_rate || channels != self.audio_channels {
+                    self.audio_rate = rate;
+                    self.audio_channels = channels;
+                    self.audio_samples.clear();
+                }
+                let source = (job.source & 0x1fff_ffff) as usize;
+                let end = source.saturating_add(bytes).min(self.bus.ram.len());
+                // Keep at most about two seconds buffered: a frontend that
+                // never drains must not grow the buffer without bound.
+                let cap = rate as usize * channels as usize;
+                if source < end && self.audio_samples.len() < cap {
+                    let mut data = &self.bus.ram[source..end];
+                    while data.len() >= 2 && self.audio_samples.len() < cap {
+                        self.audio_samples
+                            .push(i16::from_le_bytes([data[0], data[1]]));
+                        data = &data[2..];
+                    }
+                }
                 self.soc.borrow_mut().schedule_audio_dma(job);
                 return;
             }
@@ -612,6 +678,144 @@ impl Machine {
         self.soc.borrow_mut().set_touch(x, y, down);
     }
 
+    /// Sample rate and channel count of the captured audio stream.
+    pub fn audio_format(&self) -> (u32, u8) {
+        (self.audio_rate, self.audio_channels)
+    }
+
+    /// Append all captured PCM samples (interleaved signed 16-bit) to `out`
+    /// and clear the internal buffer.
+    pub fn take_audio(&mut self, out: &mut Vec<i16>) {
+        out.append(&mut self.audio_samples);
+    }
+
+    /// True once the firmware has powered the board down.
+    pub fn is_powered_off(&self) -> bool {
+        self.soc.borrow().powered_off()
+    }
+
+    /// JZ4750 IPU frame conversion: YUV (planar, optional scaling) in SDRAM to
+    /// packed RGB in SDRAM. `regs` holds CTRL..OUT_STRIDE.
+    fn ipu_execute(&mut self, regs: &[u32; 12]) {
+        let d_fmt = regs[2];
+        let y_addr = (regs[3] & 0x1fff_ffff) as usize;
+        let u_addr = (regs[4] & 0x1fff_ffff) as usize;
+        let v_addr = (regs[5] & 0x1fff_ffff) as usize;
+        let in_gs = regs[6];
+        let y_stride = regs[7];
+        let uv_stride = regs[8];
+        let out_addr = (regs[9] & 0x1fff_ffff) as usize;
+        let out_gs = regs[10];
+        let out_stride = regs[11];
+
+        let in_fmt = d_fmt & 3;
+        let out_fmt = (d_fmt >> 19) & 3;
+        let in_w = ((in_gs >> 16) & 0xfff) as usize;
+        let in_h = (in_gs & 0xfff) as usize;
+        let out_w_bytes = ((out_gs >> 16) & 0x1fff) as usize;
+        let out_h = (out_gs & 0xfff) as usize;
+        let bpp = if out_fmt == 2 { 4usize } else { 2usize };
+        let out_w = out_w_bytes / bpp;
+        let ram_size = self.bus.ram.len();
+        if in_w == 0
+            || in_h == 0
+            || out_w == 0
+            || out_h == 0
+            || out_w > 1024
+            || out_h > 1024
+            || y_addr >= ram_size
+            || u_addr >= ram_size
+            || v_addr >= ram_size
+            || out_addr >= ram_size
+        {
+            return;
+        }
+        let u_stride = ((uv_stride >> 16) & 0xfff) as usize;
+        let v_stride = (uv_stride & 0xfff) as usize;
+        let cx_shift = if in_fmt == 0 || in_fmt == 1 {
+            1usize
+        } else if in_fmt == 3 {
+            2usize
+        } else {
+            0usize
+        };
+        let cy_shift = usize::from(in_fmt == 0);
+        let y_stride = if y_stride == 0 {
+            in_w
+        } else {
+            y_stride as usize
+        };
+        let u_stride = if u_stride == 0 {
+            in_w >> cx_shift
+        } else {
+            u_stride
+        };
+        let v_stride = if v_stride == 0 {
+            in_w >> cx_shift
+        } else {
+            v_stride
+        };
+        let out_stride = if out_stride == 0 {
+            out_w * bpp
+        } else {
+            out_stride as usize
+        };
+        let ix_tbl: Vec<usize> = (0..out_w).map(|ox| ox * in_w / out_w).collect();
+        let cx_tbl: Vec<usize> = ix_tbl.iter().map(|&ix| ix >> cx_shift).collect();
+        let uv_max = (in_w - 1) >> cx_shift;
+
+        for oy in 0..out_h {
+            let iy = oy * in_h / out_h;
+            let cy = iy >> cy_shift;
+            let y_row = y_addr + iy * y_stride;
+            let u_row = u_addr + cy * u_stride;
+            let v_row = v_addr + cy * v_stride;
+            let o_row = out_addr + oy * out_stride;
+            if y_row + in_w > ram_size || o_row + out_w * bpp > ram_size {
+                break;
+            }
+            let has_uv = u_row + uv_max < ram_size && v_row + uv_max < ram_size;
+            for ox in 0..out_w {
+                let yv = i32::from(self.bus.ram[y_row + ix_tbl[ox]]);
+                let (uv, vv) = if has_uv {
+                    (
+                        i32::from(self.bus.ram[u_row + cx_tbl[ox]]),
+                        i32::from(self.bus.ram[v_row + cx_tbl[ox]]),
+                    )
+                } else {
+                    (128, 128)
+                };
+                let c = yv - 16;
+                let d = uv - 128;
+                let e = vv - 128;
+                let r = ((298 * c + 409 * e + 128) >> 8).clamp(0, 255) as u8;
+                let g = ((298 * c - 100 * d - 208 * e + 128) >> 8).clamp(0, 255) as u8;
+                let b = ((298 * c + 516 * d + 128) >> 8).clamp(0, 255) as u8;
+                let dst = o_row + ox * bpp;
+                match out_fmt {
+                    2 => {
+                        self.bus.ram[dst] = b;
+                        self.bus.ram[dst + 1] = g;
+                        self.bus.ram[dst + 2] = r;
+                        self.bus.ram[dst + 3] = 0;
+                    }
+                    0 => {
+                        let px = (u16::from(r >> 3) << 10)
+                            | (u16::from(g >> 3) << 5)
+                            | u16::from(b >> 3);
+                        self.bus.ram[dst..dst + 2].copy_from_slice(&px.to_le_bytes());
+                    }
+                    _ => {
+                        let px = (u16::from(r & 0xf8) << 8)
+                            | (u16::from(g & 0xfc) << 3)
+                            | u16::from(b >> 3);
+                        self.bus.ram[dst..dst + 2].copy_from_slice(&px.to_le_bytes());
+                    }
+                }
+            }
+        }
+    }
+
     /// Bytes the firmware has written to the emulated UART, lossily decoded.
     pub fn uart_output(&self) -> String {
         String::from_utf8_lossy(&self.soc.borrow().uart_log).into_owned()
@@ -828,13 +1032,235 @@ mod tests {
         assert!(!first.is_blank());
         assert!(!machine.cpu.halted);
         assert!(machine.cpu.faults.is_empty(), "{:?}", machine.cpu.faults);
+        // The boot voice streams through the codec; the machine captures it.
+        let mut pcm = Vec::new();
+        let mut captured = 0usize;
+        machine.take_audio(&mut pcm);
+        captured += pcm.len();
         for _ in 0..20 {
             machine.run_frame();
+            pcm.clear();
+            machine.take_audio(&mut pcm);
+            captured += pcm.len();
         }
         let second = machine.frame();
         assert_ne!(first.pixels, second.pixels, "the boot animation advances");
         assert!(!machine.cpu.halted);
         assert!(machine.cpu.faults.is_empty(), "{:?}", machine.cpu.faults);
+        assert!(captured > 0, "the T800 boot voice must be captured");
+        assert_eq!(machine.audio_format(), (22050, 1));
+    }
+
+    /// The IPU converts a planar YUV frame to packed RGB in SDRAM, scaling by
+    /// nearest neighbour on the way; CTRL.RST leaves the end flag set.
+    #[test]
+    fn ipu_converts_yuv_to_rgb565_and_rgb32_in_sdram() {
+        let mut machine = pointread_machine(Board::ModelT800);
+        let y_base = 0x0100_0000u32;
+        let u_base = 0x0100_1000u32;
+        let v_base = 0x0100_2000u32;
+        let out_base = 0x0100_3000u32;
+        // 2x2 YUV420: black and white columns, neutral chroma.
+        machine.bus.load_phys(y_base, &[16, 235, 16, 235]);
+        machine.bus.load_phys(u_base, &[128, 128]);
+        machine.bus.load_phys(v_base, &[128, 128]);
+        {
+            let mut soc = machine.soc.borrow_mut();
+            // Reset leaves the end flag set and clears RST/RUN.
+            soc.write_at(soc::IPU_BASE, 0x00, 4, 0x42);
+            assert_eq!(soc.read_at(soc::IPU_BASE, 0x00, 4) & 0x42, 0);
+            assert_ne!(soc.read_at(soc::IPU_BASE, 0x04, 4) & 1, 0);
+            // D_FMT: YUV420 in (0), RGB565 out (0).
+            soc.write_at(soc::IPU_BASE, 0x08, 4, 0);
+            soc.write_at(soc::IPU_BASE, 0x0c, 4, y_base);
+            soc.write_at(soc::IPU_BASE, 0x10, 4, u_base);
+            soc.write_at(soc::IPU_BASE, 0x14, 4, v_base);
+            // Input 2x2, output 4 pixels wide (8 bytes) by 2 rows: 2x scale.
+            soc.write_at(soc::IPU_BASE, 0x18, 4, (2 << 16) | 2);
+            soc.write_at(soc::IPU_BASE, 0x1c, 4, 2);
+            soc.write_at(soc::IPU_BASE, 0x20, 4, 1);
+            soc.write_at(soc::IPU_BASE, 0x24, 4, out_base);
+            soc.write_at(soc::IPU_BASE, 0x28, 4, (8 << 16) | 2);
+            soc.write_at(soc::IPU_BASE, 0x2c, 4, 0);
+            soc.write_at(soc::IPU_BASE, 0x00, 4, 0x02); // RUN
+        }
+        machine.finish_cycles(1);
+        let px = |machine: &Machine, index: u32| {
+            let at = (out_base & 0x1fff_ffff) as usize + index as usize * 2;
+            u16::from_le_bytes([machine.bus.ram[at], machine.bus.ram[at + 1]])
+        };
+        // Each source column is doubled: black, black, white, white.
+        assert_eq!(px(&machine, 0), 0x0000);
+        assert_eq!(px(&machine, 1), 0x0000);
+        assert_eq!(px(&machine, 2), 0x7fff);
+        assert_eq!(px(&machine, 3), 0x7fff);
+        assert_eq!(px(&machine, 4), 0x0000);
+        assert_eq!(px(&machine, 7), 0x7fff);
+
+        // Output format 2 is 32-bit 0x00RRGGBB written little-endian.
+        let out32 = 0x0100_4000u32;
+        machine.bus.load_phys(y_base, &[235]);
+        machine.bus.load_phys(u_base, &[128]);
+        machine.bus.load_phys(v_base, &[128]);
+        {
+            let mut soc = machine.soc.borrow_mut();
+            soc.write_at(soc::IPU_BASE, 0x08, 4, 2 << 19);
+            soc.write_at(soc::IPU_BASE, 0x18, 4, (1 << 16) | 1);
+            soc.write_at(soc::IPU_BASE, 0x1c, 4, 1);
+            soc.write_at(soc::IPU_BASE, 0x20, 4, 1);
+            soc.write_at(soc::IPU_BASE, 0x24, 4, out32);
+            soc.write_at(soc::IPU_BASE, 0x28, 4, (4 << 16) | 1);
+            soc.write_at(soc::IPU_BASE, 0x2c, 4, 4);
+            soc.write_at(soc::IPU_BASE, 0x00, 4, 0x02);
+        }
+        machine.finish_cycles(1);
+        let at = (out32 & 0x1fff_ffff) as usize;
+        assert_eq!(&machine.bus.ram[at..at + 4], &[0xff, 0xff, 0xff, 0x00]);
+    }
+
+    /// Audio DMA blocks are captured as PCM and report the codec's format.
+    #[test]
+    fn audio_dma_captures_pcm_and_reports_the_codec_format() {
+        let mut machine = pointread_machine(Board::ModelT900);
+        {
+            let mut soc = machine.soc.borrow_mut();
+            // ICDC register 4: playback nibble 2 = 44100 Hz, AICCR.M2S = mono.
+            soc.write_at(soc::AIC_BASE, 0xa4, 4, (4 << 8) | (1 << 16) | 2);
+            soc.write_at(soc::AIC_BASE, 0x04, 4, 1 << 11);
+        }
+        machine
+            .bus
+            .load_phys(0x0100_0000, &[0x34, 0x12, 0x78, 0x56]);
+        machine.run_dma(DmaJob {
+            channel: 1,
+            kind: dmac::DmaKind::AudioTx,
+            source: 0x0100_0000,
+            target: dmac::AIC_DR,
+            bytes: 4,
+            source_inc: true,
+            unit: 2,
+        });
+        assert_eq!(machine.audio_format(), (44100, 1));
+        let mut pcm = Vec::new();
+        machine.take_audio(&mut pcm);
+        assert_eq!(pcm, vec![0x1234, 0x5678]);
+        pcm.clear();
+        machine.take_audio(&mut pcm);
+        assert!(pcm.is_empty(), "a second take does not repeat the block");
+
+        // The T800 reads its rate from the AIC sample-rate nibble (3 = 16 kHz)
+        // and is stereo unless AICCR.M2S is set.
+        let t800 = pointread_machine(Board::ModelT800);
+        t800.soc
+            .borrow_mut()
+            .write_at(soc::AIC_BASE, 0x84, 4, 3 << 8);
+        let job = DmaJob {
+            channel: 0,
+            kind: dmac::DmaKind::AudioTx,
+            source: 0,
+            target: dmac::AIC_DR,
+            bytes: 2,
+            source_inc: true,
+            unit: 2,
+        };
+        assert_eq!(t800.soc.borrow().audio_format(job), (16000, 2));
+    }
+
+    /// The power key pulls its GPIO pin low and lets go on its own once the
+    /// hold budget has elapsed, or immediately when released.
+    #[test]
+    fn the_power_key_holds_then_releases_automatically() {
+        for (board, port, mask) in [
+            (Board::ModelT800, 3, 1u32 << 29),
+            (Board::ModelT900, 1, 1u32 << 31),
+        ] {
+            let mut soc = Soc::new_for(board);
+            let pin = |soc: &Soc| soc.gpio_snapshot()[port].0 & mask;
+            assert_eq!(pin(&soc), mask, "power pin idles high");
+            soc.set_key(Key::Power, true);
+            assert_eq!(pin(&soc), 0, "pressing the power key pulls it low");
+            // An explicit short hold expires on schedule.
+            soc.press_power_key(100);
+            soc.advance(50);
+            assert_eq!(pin(&soc), 0, "still held halfway through the budget");
+            soc.advance(50);
+            assert_eq!(pin(&soc), mask, "auto-released at the budget's end");
+            // Releasing early is immediate.
+            soc.set_key(Key::Power, true);
+            soc.set_key(Key::Power, false);
+            assert_eq!(pin(&soc), mask);
+        }
+    }
+
+    /// The T900 firmware switches itself off by enabling the watchdog from its
+    /// power-off loop; the same write from anywhere else is an ordinary timer
+    /// write, and the T800 does not use this path at all.
+    #[test]
+    fn t900_watchdog_write_powers_off_only_from_the_power_off_loop() {
+        let mut machine = pointread_machine(Board::ModelT900);
+        machine.bus.trace_pc = 0x8001_0000;
+        machine.soc.borrow_mut().write_at(soc::TCU_BASE, 0x04, 4, 1);
+        machine.finish_cycles(1);
+        assert!(!machine.cpu.halted, "ordinary watchdog write must not halt");
+
+        machine.bus.trace_pc = 0x8001_CB40;
+        machine.soc.borrow_mut().write_at(soc::TCU_BASE, 0x04, 4, 1);
+        machine.finish_cycles(1);
+        assert!(machine.cpu.halted, "power-off loop halts the CPU");
+        assert!(!machine.is_powered_off());
+
+        let mut t800 = pointread_machine(Board::ModelT800);
+        t800.bus.trace_pc = 0x8001_CB40;
+        t800.soc.borrow_mut().write_at(soc::TCU_BASE, 0x04, 4, 1);
+        t800.finish_cycles(1);
+        assert!(!t800.cpu.halted, "the T800 has no WDT power-off path");
+    }
+
+    /// Putting the RTC into hibernate mode powers the board down and halts it.
+    #[test]
+    fn rtc_hibernate_hold_powers_the_board_down() {
+        let mut machine = pointread_machine(Board::ModelT800);
+        assert!(!machine.is_powered_off());
+        machine
+            .soc
+            .borrow_mut()
+            .write_at(soc::RTC_BASE, soc::rtc::HOLD, 4, soc::rtc::HOLD_PD);
+        assert!(machine.is_powered_off());
+        machine.finish_cycles(1);
+        assert!(machine.cpu.halted);
+    }
+
+    /// A memory-to-memory DMA with SAI clear repeats its source unit across
+    /// the destination instead of copying one contiguous block.
+    #[test]
+    fn fixed_source_dma_fills_the_destination() {
+        let mut machine = pointread_machine(Board::ModelT800);
+        machine.bus.load_phys(0x0100_0000, &[0xaa, 0xbb]);
+        machine.bus.load_phys(0x0100_1000, &[0; 16]);
+        machine.run_dma(DmaJob {
+            channel: 0,
+            kind: dmac::DmaKind::Ram,
+            source: 0x0100_0000,
+            target: 0x0100_1000,
+            bytes: 8,
+            source_inc: false,
+            unit: 2,
+        });
+        let at = 0x0100_1000;
+        assert_eq!(
+            &machine.bus.ram[at..at + 8],
+            &[0xaa, 0xbb, 0xaa, 0xbb, 0xaa, 0xbb, 0xaa, 0xbb]
+        );
+    }
+
+    /// Writing the CPM clock-gate register reads bit 10 back forced high.
+    #[test]
+    fn cpm_clock_gate_reads_back_set() {
+        let mut soc = Soc::new_for(Board::ModelT800);
+        soc.write_at(soc::CPM_BASE, 0x10, 4, 0);
+        assert_eq!(soc.read_at(soc::CPM_BASE, 0x10, 4), 1 << 10);
+        soc.write_at(soc::CPM_BASE, 0x10, 4, 0x55);
+        assert_eq!(soc.read_at(soc::CPM_BASE, 0x10, 4), 0x55 | (1 << 10));
     }
 
     #[test]
@@ -845,13 +1271,20 @@ mod tests {
             crate::firmware::load_pointread(&root, &crate::model::MODEL_T900, None).unwrap(),
         )
         .unwrap();
-        for _ in 0..30 {
+        let mut pcm = Vec::new();
+        let mut captured = 0usize;
+        for _ in 0..60 {
             machine.run_frame();
+            pcm.clear();
+            machine.take_audio(&mut pcm);
+            captured += pcm.len();
         }
         let frame = machine.frame();
         assert_eq!((frame.width(), frame.height()), (320, 240));
         assert!(!frame.is_blank());
         assert!(!machine.cpu.halted);
         assert!(machine.cpu.faults.is_empty(), "{:?}", machine.cpu.faults);
+        assert!(captured > 0, "the T900 boot voice must be captured");
+        assert_eq!(machine.audio_format(), (22050, 1));
     }
 }

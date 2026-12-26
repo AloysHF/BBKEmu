@@ -105,6 +105,11 @@ pub struct DmaJob {
     pub source: u32,
     pub target: u32,
     pub bytes: u32,
+    /// DCMD.SAI: the source address advances between units. When clear the
+    /// transfer repeats the same unit (a fill).
+    pub source_inc: bool,
+    /// Transfer unit size in bytes (DCMD.TSZ).
+    pub unit: u32,
 }
 
 /// One channel's register state.
@@ -284,6 +289,7 @@ impl Dmac {
         let bytes = state.dtc * unit;
         let target = state.dta & 0x1fff_ffff;
         let source = state.dsa & 0x1fff_ffff;
+        let source_inc = state.dcm & dcm::SAI != 0;
         let job = if target == AIC_DR {
             DmaJob {
                 channel,
@@ -291,6 +297,8 @@ impl Dmac {
                 source: state.dsa,
                 target: state.dta,
                 bytes,
+                source_inc,
+                unit,
             }
         } else if source == AIC_DR {
             DmaJob {
@@ -299,6 +307,8 @@ impl Dmac {
                 source: state.dsa,
                 target: state.dta,
                 bytes,
+                source_inc,
+                unit,
             }
         } else if state.drt == REQUEST_AUTO {
             DmaJob {
@@ -307,6 +317,8 @@ impl Dmac {
                 source: state.dsa,
                 target: state.dta,
                 bytes,
+                source_inc,
+                unit,
             }
         } else {
             let transfer = msc.begin_dma(channel, state.dtc)?;
@@ -320,6 +332,8 @@ impl Dmac {
                 source: state.dsa,
                 target: state.dta,
                 bytes: transfer.bytes,
+                source_inc,
+                unit,
             }
         };
         self.channels[channel].busy = true;

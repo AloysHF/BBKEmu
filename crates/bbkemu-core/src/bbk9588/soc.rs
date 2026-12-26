@@ -255,6 +255,10 @@ impl Key {
     }
 }
 
+/// Shell click code that stands for the point-reading power switch. The
+/// T800/T900 firmware key codes end at 0x9D, so 0xFE is free for the pin.
+pub const POINTREAD_POWER_KEY: u8 = 0xfe;
+
 /// Status bits of the panel block.
 pub const PANEL_STATUS: u32 = 0x0c;
 pub const PANEL_FRAME_DONE: u32 = 0x0000_0001;
@@ -329,6 +333,7 @@ pub mod rtc {
 pub const EMC_BASE: u32 = 0x1301_0000;
 pub const DMAC_BASE: u32 = 0x1302_0000;
 pub const LCD_BASE: u32 = 0x1305_0000;
+pub const IPU_BASE: u32 = 0x1308_0000;
 pub const NAND_BASE: u32 = 0x1800_0000;
 
 /// TCU register offsets. The timer block is not laid out channel-first: the
@@ -590,6 +595,18 @@ pub struct Soc {
     /// T900 2x7 key matrix, active low per contact (bit 0..6 = PC23 rows,
     /// bit 7..13 = PC24 rows).
     pub(crate) key_matrix_state: u16,
+    /// CPM register at offset 0x10 (its bit 10 reads back forced high).
+    cpm_reg_10: u32,
+    /// JZ4750 IPU register file (0x1308_0000).
+    ipu_regs: [u32; 32],
+    /// A conversion was requested through IPU_CTRL.RUN and has not run yet.
+    ipu_pending: bool,
+    /// RTC hibernate control wrote HCR.PD: the board has powered down.
+    power_off: bool,
+    /// Watchdog enable written; the machine checks the PC it came from.
+    wdt_power_off: bool,
+    /// Cycles left before an injected power-key hold releases its pin.
+    power_hold_cycles: u32,
 }
 
 impl Default for Soc {
@@ -691,6 +708,12 @@ impl Soc {
             hc595_shift: 0,
             hc595_latch: 0x07,
             key_matrix_state: 0xffff,
+            cpm_reg_10: 0,
+            ipu_regs: [0; 32],
+            ipu_pending: false,
+            power_off: false,
+            wdt_power_off: false,
+            power_hold_cycles: 0,
         }
     }
 
@@ -753,6 +776,9 @@ impl Soc {
         if self.touch_down && self.board == Board::Model9688 {
             limit = limit.min(TOUCH_SAMPLE_CYCLES - self.cycles % TOUCH_SAMPLE_CYCLES);
         }
+        if self.power_hold_cycles != 0 {
+            limit = limit.min(u64::from(self.power_hold_cycles));
+        }
         let rtc_second = u64::from(base_clock_hz(self.board));
         if self.rtc_control & rtc::CONTROL_RTCE != 0 {
             limit = limit.min(rtc_second - self.rtc_fraction);
@@ -778,6 +804,14 @@ impl Soc {
             self.advances += 1;
         }
         self.cycles = self.cycles.wrapping_add(cycles);
+        if self.power_hold_cycles != 0 {
+            if u64::from(self.power_hold_cycles) <= cycles {
+                self.power_hold_cycles = 0;
+                self.release_power_key();
+            } else {
+                self.power_hold_cycles -= cycles as u32;
+            }
+        }
         if self.touch_down
             && self.board == Board::Model9688
             && self.cycles.is_multiple_of(TOUCH_SAMPLE_CYCLES)
@@ -948,6 +982,18 @@ impl Soc {
         if job.channel >= super::dmac::CHANNELS {
             return;
         }
+        let (rate, channels) = self.audio_format(job);
+        let samples = u64::from(job.bytes) / (u64::from(channels) * 2);
+        let mut chunk_cycles = samples * 336_000_000 / u64::from(rate.max(1));
+        chunk_cycles = chunk_cycles.clamp(32_768, 60_000_000);
+        self.audio_dma[job.channel] = chunk_cycles as u32;
+    }
+
+    /// Sample rate and channel count of an audio DMA block on this board.
+    ///
+    /// The T900 takes its rate from the ICDC codec register and its channel
+    /// count from AICCR.M2S; the T800 uses the JZ4740 AIC sample-rate nibble.
+    pub fn audio_format(&self, job: DmaJob) -> (u32, u8) {
         const RATES_4740: [u32; 16] = [
             8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000, 22050, 22050, 22050,
             22050, 22050, 22050, 22050,
@@ -972,11 +1018,7 @@ impl Soc {
             }
         };
         let stereo = self.aic_regs[1] & (1 << 11) == 0;
-        let channels = if stereo { 2u64 } else { 1u64 };
-        let samples = u64::from(job.bytes) / (channels * 2);
-        let mut chunk_cycles = samples * 336_000_000 / u64::from(rate.max(1));
-        chunk_cycles = chunk_cycles.clamp(32_768, 60_000_000);
-        self.audio_dma[job.channel] = chunk_cycles as u32;
+        (rate, if stereo { 2 } else { 1 })
     }
 
     fn sync_lcd_irq(&mut self) {
@@ -1027,6 +1069,7 @@ impl Soc {
         match base {
             CPM_BASE => match offset {
                 0x00 => self.cpccr,
+                0x10 => self.cpm_reg_10,
                 0x20 => self.clkgr,
                 _ => 0,
             },
@@ -1047,6 +1090,11 @@ impl Soc {
                 .copied()
                 .unwrap_or(0),
             AIC_BASE => self.aic_read(offset),
+            IPU_BASE => self
+                .ipu_regs
+                .get((offset / 4) as usize)
+                .copied()
+                .unwrap_or(0),
             // Unmodelled peripherals read as zero rather than all-ones: a
             // floating 0xffff_ffff makes firmware spin forever on status bits.
             _ => 0,
@@ -1057,6 +1105,8 @@ impl Soc {
         match base {
             CPM_BASE => match offset {
                 0x00 => self.cpccr = value,
+                // Bit 10 reads back forced high (USB/audio clock gate).
+                0x10 => self.cpm_reg_10 = value | (1 << 10),
                 0x20 => self.clkgr = value,
                 _ => {}
             },
@@ -1080,8 +1130,49 @@ impl Soc {
             EMC_BASE => self.emc_write(offset, value),
             I2C_BASE => self.i2c_write(offset, value),
             AIC_BASE => self.aic_write(offset, value),
+            IPU_BASE => self.ipu_write(offset, value),
             _ => {}
         }
+    }
+
+    /// JZ4750 IPU register write: CTRL.RST leaves OUT_END set and clears the
+    /// reset/run bits; CTRL.RUN schedules a frame conversion.
+    fn ipu_write(&mut self, offset: u32, value: u32) {
+        let index = (offset / 4) as usize;
+        if index >= self.ipu_regs.len() {
+            return;
+        }
+        self.ipu_regs[index] = value;
+        if offset == 0x00 {
+            if value & 0x40 != 0 {
+                self.ipu_regs[1] |= 1;
+                self.ipu_regs[0] &= !0x42;
+            } else if value & 0x02 != 0 {
+                self.ipu_pending = true;
+                self.ipu_regs[1] |= 1;
+            }
+        }
+    }
+
+    /// Take a pending IPU conversion request and return the first twelve
+    /// registers (CTRL..OUT_STRIDE) the machine needs to run it.
+    pub fn take_ipu_request(&mut self) -> Option<[u32; 12]> {
+        if !std::mem::take(&mut self.ipu_pending) {
+            return None;
+        }
+        let mut regs = [0u32; 12];
+        regs.copy_from_slice(&self.ipu_regs[..12]);
+        Some(regs)
+    }
+
+    /// True once the firmware has powered the board down (RTC hibernate).
+    pub fn powered_off(&self) -> bool {
+        self.power_off
+    }
+
+    /// Take the watchdog power-off write the firmware performed, if any.
+    pub fn take_wdt_power_off(&mut self) -> bool {
+        std::mem::take(&mut self.wdt_power_off)
     }
 
     /// AIC register file plus the JZ4750 ICDC codec window.
@@ -1227,7 +1318,12 @@ impl Soc {
                 self.rtc_control &= !rtc::CONTROL_AF;
             }
             rtc::REGULATOR => self.rtc_regulator = value & 0x83ff_ffff,
-            rtc::HOLD => self.rtc_hold = value & rtc::HOLD_PD,
+            rtc::HOLD => {
+                self.rtc_hold = value & rtc::HOLD_PD;
+                if self.rtc_hold & rtc::HOLD_PD != 0 {
+                    self.power_off = true;
+                }
+            }
             rtc::WAKE_FREQ => self.rtc_wake_freq = value & 0x0000_ffe0,
             rtc::WAKE_COUNT => self.rtc_wake_count = value & 0x0000_0fe0,
             rtc::WAKE_CONTROL => self.rtc_wake_control = value & 0x0000_0001,
@@ -1372,6 +1468,12 @@ impl Soc {
                 }
             }
             return;
+        }
+        if self.board.is_pointread() && offset == 0x04 && value & 1 != 0 {
+            // WDT_TCER enable: the firmware's power-off routine toggles the
+            // watchdog from a tight loop, and the machine halts the CPU when
+            // the write came from that routine.
+            self.wdt_power_off = true;
         }
         match offset {
             tcu::TESR => self.tcu_ter |= value & 0xff,
@@ -1734,6 +1836,32 @@ impl Soc {
         value
     }
 
+    /// Press the power switch: pull its pin low and release it automatically
+    /// after `hold_cycles` (800 ms-scale hold the firmware needs to power off).
+    pub fn press_power_key(&mut self, hold_cycles: u32) {
+        let (port, mask) = match self.board {
+            Board::ModelT800 => (3, 1u32 << 29),
+            Board::ModelT900 => (1, 1u32 << 31),
+            _ => return,
+        };
+        self.power_hold_cycles = if hold_cycles == 0 {
+            800_000_000
+        } else {
+            hold_cycles
+        };
+        self.drive_pin(port, mask, false);
+    }
+
+    /// Release the power switch immediately.
+    pub fn release_power_key(&mut self) {
+        self.power_hold_cycles = 0;
+        match self.board {
+            Board::ModelT800 => self.drive_pin(3, 1 << 29, true),
+            Board::ModelT900 => self.drive_pin(1, 1 << 31, true),
+            _ => {}
+        }
+    }
+
     /// Only the 9388 power switch is active high.
     pub fn set_key(&mut self, key: Key, down: bool) {
         if self.board == Board::ModelT800 {
@@ -1741,7 +1869,11 @@ impl Soc {
             // PCA9555 expander as firmware key codes.
             let bit = match key {
                 Key::Power => {
-                    self.drive_pin(3, 1 << 29, !down);
+                    if down {
+                        self.press_power_key(0);
+                    } else {
+                        self.release_power_key();
+                    }
                     return;
                 }
                 Key::Ok => 0,
@@ -1759,7 +1891,11 @@ impl Soc {
         if self.board == Board::ModelT900 {
             // Power is PB31 (active low); navigation keys are matrix codes.
             if key == Key::Power {
-                self.drive_pin(1, 1 << 31, !down);
+                if down {
+                    self.press_power_key(0);
+                } else {
+                    self.release_power_key();
+                }
                 return;
             }
             let code = match key {
