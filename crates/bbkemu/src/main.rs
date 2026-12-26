@@ -52,12 +52,12 @@ struct Cli {
     #[arg(short, long)]
     fullscreen: bool,
 
-    /// Firmware models: 4980, 4988, 5980, 6988, 7980, 9188, 9288, 9288S, 9288T, 9388, 9588, 9688.
+    /// Firmware models: 4980, 4988, 5980, 6988, 7980, 9188, 9288, 9288S, 9288T, 9388, 9588, 9688, T800, T900.
     /// Shell previews: 3288, 3289, 3680, 3980, 3988, 4668, 4680, 5988, 6980.
     #[arg(short, long, default_value = "4980")]
     model: String,
 
-    /// Save S1C33 NAND block changes in this directory
+    /// Save NAND and point-reading disk/settings changes in this directory
     #[arg(long, value_name = "DIR")]
     nand_save: Option<PathBuf>,
 
@@ -176,6 +176,7 @@ fn main() -> Result<()> {
     }
     let is_7980 = bbk_model.id == model::MODEL_7980.id;
     let is_jz47x0 = bbk_model.id == model::MODEL_9588.id || bbk_model.id == model::MODEL_9388.id;
+    let is_pointread = bbk_model.id == model::MODEL_T800.id || bbk_model.id == model::MODEL_T900.id;
 
     log::info!("Creating emulator...");
     let (mut machine, save_path, flash_path) = if bbk_model.id == "9688" {
@@ -204,6 +205,21 @@ fn main() -> Result<()> {
         let (board, path) = Machine::boot_s1c33(bbk_model, image, cli.nand_save.as_deref())
             .map_err(anyhow::Error::msg)?;
         (board, PathBuf::new(), path)
+    } else if is_pointread {
+        if cli.game.is_some() {
+            anyhow::bail!(
+                "the {} runs its own firmware and has no game-card slot; \
+                 run it without a GAME argument",
+                bbk_model.name
+            );
+        }
+        let board = if bbk_model.id == model::MODEL_T800.id {
+            Machine::boot_t800(&cli.system_dir, cli.nand_save.as_deref())
+        } else {
+            Machine::boot_t900(&cli.system_dir, cli.nand_save.as_deref())
+        }
+        .map_err(|error| anyhow::anyhow!("{}: {error}", bbk_model.name))?;
+        (board, PathBuf::new(), None)
     } else if is_jz47x0 {
         if cli.game.is_some() {
             anyhow::bail!(

@@ -242,7 +242,7 @@ struct RetroVariable {
 unsafe impl Sync for RetroVariable {}
 
 const MODEL_OPTION: &CStr =
-    c"BBK Model; 4980|4988|5980|6988|7980|9588|9388|9188|9288|9288S|9288T|9688";
+    c"BBK Model; 4980|4988|5980|6988|7980|9588|9388|9188|9288|9288S|9288T|9688|T800|T900";
 
 /// Core options in the libretro `Label; choice1|choice2` format.
 ///
@@ -1019,7 +1019,7 @@ pub unsafe extern "C" fn retro_load_game(info: *const RetroGameInfo) -> bool {
         #[cfg(not(target_os = "emscripten"))]
         let bbk_model = selected_model();
         let is_7980 = bbk_model.id == model::MODEL_7980.id;
-        let is_jz47x0 = matches!(bbk_model.id, "9588" | "9388" | "9688");
+        let is_jz47x0 = matches!(bbk_model.id, "9588" | "9388" | "9688" | "T800" | "T900");
 
         let content_path = if info.is_null() || (*info).path.is_null() {
             None
@@ -1078,6 +1078,21 @@ pub unsafe extern "C" fn retro_load_game(info: *const RetroGameInfo) -> bool {
                         board
                     }
                     Err(e) => return fail(&e),
+                }
+            } else if matches!(bbk_model.id, "T800" | "T900") {
+                let root = match firmware_root() {
+                    Some(dir) => dir,
+                    None => return fail("Missing system directory"),
+                };
+                let save = get_save_directory();
+                let booted = if bbk_model.id == "T800" {
+                    Machine::boot_t800(&root, save.as_deref())
+                } else {
+                    Machine::boot_t900(&root, save.as_deref())
+                };
+                match booted {
+                    Ok(board) => board,
+                    Err(e) => return fail(&format!("BBKEmu: {e}")),
                 }
             } else if is_jz47x0 {
                 // The NAND image is the whole system: a content file is the
