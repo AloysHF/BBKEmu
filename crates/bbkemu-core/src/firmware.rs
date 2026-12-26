@@ -330,6 +330,95 @@ pub fn load_7980(system_dir: &Path) -> Result<Firmware7980, String> {
     })
 }
 
+/// Point-reading kernel binary (linked at 0x8000_4000).
+pub const POINTREAD_KERNEL: &str = "sec0_kernel.bin";
+/// Media-player overlay loaded on demand.
+pub const POINTREAD_MPLAYER: &str = "sec1_mplayer.bin";
+/// Reading-engine overlay loaded on demand.
+pub const POINTREAD_ENGINE: &str = "sec2_engine.bin";
+/// Settings block persisted across sessions.
+pub const POINTREAD_SYSINFO: &str = "sysinfo.bin";
+
+/// Load the T800 or T900 firmware and attach its copy-on-write save data.
+///
+/// The firmware directory holds the three linked kernel/overlay binaries and
+/// the raw FAT16 volume images; `sysinfo.bin` and the volumes are optional
+/// (a missing volume starts blank). Writes go to `<save>/bbkemu/<model>/` so
+/// the original firmware files are never modified.
+pub fn load_pointread(
+    system_dir: &Path,
+    model: &BbkModel,
+    save_dir: Option<&Path>,
+) -> Result<crate::bbk9588::hle::PointReadFirmware, String> {
+    use crate::bbk9588::hle::{PointReadFirmware, VirtualDisk, DISK_NAMES};
+    let dir = firmware_dir(system_dir, model).ok_or_else(|| {
+        format!(
+            "firmware directory not found: {}/bbkemu/{}\n\
+             Copy {POINTREAD_KERNEL}, {POINTREAD_MPLAYER} and {POINTREAD_ENGINE} into that directory.",
+            system_dir.display(),
+            model.id
+        )
+    })?;
+    let mut missing = Vec::new();
+    let kernel = read_rom(&dir, POINTREAD_KERNEL, &mut missing)?;
+    let mplayer = read_rom(&dir, POINTREAD_MPLAYER, &mut missing)?;
+    let engine = read_rom(&dir, POINTREAD_ENGINE, &mut missing)?;
+    if !missing.is_empty() {
+        return Err(format!(
+            "missing firmware: {} in {}",
+            missing.join(", "),
+            dir.display()
+        ));
+    }
+    let overlay_dir = save_dir.map(|save| save.join(CORE_DIR).join(model.id));
+    if let Some(overlay) = &overlay_dir {
+        std::fs::create_dir_all(overlay).map_err(|e| format!("{}: {e}", overlay.display()))?;
+    }
+    let sysinfo_path = overlay_dir.as_ref().map(|d| d.join(POINTREAD_SYSINFO));
+    let sysinfo = match sysinfo_path.as_ref().and_then(|p| std::fs::read(p).ok()) {
+        Some(saved) if saved.len() >= 2048 => Some(saved[..2048].to_vec()),
+        _ => match exact_child(&dir, POINTREAD_SYSINFO).filter(|p| p.is_file()) {
+            Some(path) => {
+                let bytes = std::fs::read(&path)
+                    .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+                if bytes.len() < 2048 {
+                    return Err(format!(
+                        "{}: expected at least 2048 bytes, got {}",
+                        path.display(),
+                        bytes.len()
+                    ));
+                }
+                Some(bytes[..2048].to_vec())
+            }
+            None => None,
+        },
+    };
+    let mut disks: [VirtualDisk; 4] = [
+        VirtualDisk::empty(),
+        VirtualDisk::empty(),
+        VirtualDisk::empty(),
+        VirtualDisk::empty(),
+    ];
+    for (index, name) in DISK_NAMES.iter().enumerate() {
+        let mut disk = match exact_child(&dir, name).filter(|p| p.is_file()) {
+            Some(path) => VirtualDisk::from_file(&path),
+            None => VirtualDisk::empty(),
+        };
+        if let Some(overlay) = &overlay_dir {
+            disk = disk.with_overlay(&overlay.join(format!("{name}.overlay")));
+        }
+        disks[index] = disk;
+    }
+    Ok(PointReadFirmware {
+        kernel: kernel.expect("kernel is present when nothing is missing"),
+        mplayer: mplayer.expect("mplayer is present when nothing is missing"),
+        engine: engine.expect("engine is present when nothing is missing"),
+        sysinfo,
+        sysinfo_path,
+        disks,
+    })
+}
+
 /// Load the 9588 firmware: a raw NAND dump, required, since the whole system
 /// lives on that chip.
 pub fn load_9588(system_dir: &Path) -> Result<Vec<u8>, String> {
@@ -536,5 +625,70 @@ mod tests {
         assert_eq!(load_9388(&root).unwrap(), b"short");
 
         std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn pointread_names_every_missing_linked_binary() {
+        let root = temp_dir("pointread-missing");
+        let dir = root.join("bbkemu/T800");
+        std::fs::create_dir_all(&dir).unwrap();
+        let err = load_pointread(&root, &crate::model::MODEL_T800, None)
+            .err()
+            .expect("missing binaries must fail");
+        assert!(err.contains(POINTREAD_KERNEL), "{err}");
+        assert!(err.contains(POINTREAD_MPLAYER), "{err}");
+        assert!(err.contains(POINTREAD_ENGINE), "{err}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn pointread_creates_overlays_and_prefers_saved_sysinfo() {
+        let root = temp_dir("pointread-load");
+        let dir = root.join("bbkemu/T800");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(POINTREAD_KERNEL), b"kernel").unwrap();
+        std::fs::write(dir.join(POINTREAD_MPLAYER), b"mplayer").unwrap();
+        std::fs::write(dir.join(POINTREAD_ENGINE), b"engine").unwrap();
+        std::fs::write(dir.join(POINTREAD_SYSINFO), vec![0xaa; 2048]).unwrap();
+        let mut hide = vec![0u8; 1024];
+        hide[0] = 0x42;
+        std::fs::write(dir.join("disk_hide.img"), &hide).unwrap();
+
+        let save = root.join("save");
+        let mut fw = load_pointread(&root, &crate::model::MODEL_T800, Some(&save)).unwrap();
+        assert_eq!(fw.kernel, b"kernel");
+        assert_eq!(fw.sysinfo.as_deref(), Some(&[0xaa; 2048][..]));
+        assert!(save.join(CORE_DIR).join("T800").is_dir());
+        let mut sector = [0u8; 512];
+        fw.disks[2].read_sectors(0, &mut sector);
+        assert_eq!(sector[0], 0x42);
+        fw.disks[2].write_sectors(0, &[0x77u8; 512]);
+
+        // The saved settings block wins over the firmware directory copy,
+        // and the overlay written above survives a fresh load.
+        std::fs::write(
+            save.join(CORE_DIR).join("T800").join(POINTREAD_SYSINFO),
+            vec![0xbb; 2048],
+        )
+        .unwrap();
+        let mut fw = load_pointread(&root, &crate::model::MODEL_T800, Some(&save)).unwrap();
+        assert_eq!(fw.sysinfo.as_deref(), Some(&[0xbb; 2048][..]));
+        let mut sector = [0u8; 512];
+        fw.disks[2].read_sectors(0, &mut sector);
+        assert_eq!(sector, [0x77u8; 512]);
+
+        // A short sysinfo.bin in the firmware folder is rejected.
+        let bad = temp_dir("pointread-short");
+        let dir = bad.join("bbkemu/T800");
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in [POINTREAD_KERNEL, POINTREAD_MPLAYER, POINTREAD_ENGINE] {
+            std::fs::write(dir.join(name), b"x").unwrap();
+        }
+        std::fs::write(dir.join(POINTREAD_SYSINFO), vec![0u8; 100]).unwrap();
+        let err = load_pointread(&bad, &crate::model::MODEL_T800, None)
+            .err()
+            .expect("a short sysinfo must fail");
+        assert!(err.contains("2048"), "{err}");
+        std::fs::remove_dir_all(root).unwrap();
+        std::fs::remove_dir_all(bad).unwrap();
     }
 }

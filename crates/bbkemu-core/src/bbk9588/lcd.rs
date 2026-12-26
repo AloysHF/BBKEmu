@@ -132,6 +132,8 @@ pub struct Lcd {
     /// Frame fetch waiting for the machine.
     pending: Option<DescriptorFetch>,
     countdown: u64,
+    /// Cycles between completed frames (60 Hz at the board's CPU clock).
+    frame_cycles: u64,
 }
 
 impl Default for Lcd {
@@ -142,6 +144,10 @@ impl Default for Lcd {
 
 impl Lcd {
     pub fn new() -> Self {
+        Self::with_frame_cycles(FRAME_CYCLES)
+    }
+
+    pub fn with_frame_cycles(frame_cycles: u64) -> Self {
         Self {
             regs: [0; REG_COUNT],
             command: [0; 2],
@@ -151,8 +157,24 @@ impl Lcd {
             framebuffer_valid: false,
             frames: 0,
             pending: None,
-            countdown: FRAME_CYCLES,
+            countdown: frame_cycles,
+            frame_cycles,
         }
+    }
+
+    /// Install a boot-time descriptor and framebuffer so the panel shows the
+    /// boot splash before the kernel programs the controller itself.
+    pub fn seed(&mut self, descriptor: u32, framebuffer: u32) {
+        self.set(reg::DA0, descriptor & !reg::DA_ALIGN_MASK);
+        self.descriptor = descriptor;
+        self.descriptor_valid = true;
+        self.framebuffer = framebuffer;
+        self.framebuffer_valid = true;
+    }
+
+    /// Pixel format code in the control register: 5 selects 32-bit RGB.
+    pub fn bpp_code(&self) -> u32 {
+        self.get(reg::CTRL) & 7
     }
 
     fn get(&self, offset: u32) -> u32 {
@@ -222,7 +244,7 @@ impl Lcd {
                 if ctrl & reg::CTRL_ENA != 0 {
                     let state = self.get(reg::STATE);
                     self.set(reg::STATE, state & !(reg::STATE_LDD | reg::STATE_QD));
-                    self.countdown = FRAME_CYCLES;
+                    self.countdown = self.frame_cycles;
                     self.queue_fetch(0);
                     if self.get(reg::DA1) != 0 {
                         self.queue_fetch(1);
@@ -329,7 +351,7 @@ impl Lcd {
             self.countdown -= cycles;
             return;
         }
-        self.countdown = FRAME_CYCLES;
+        self.countdown = self.frame_cycles;
         self.frames = self.frames.wrapping_add(1);
         self.finish_channel(0);
         if self.get(reg::DA1) != 0 || self.command[1] != 0 {

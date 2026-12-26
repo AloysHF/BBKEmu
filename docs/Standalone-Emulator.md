@@ -46,8 +46,20 @@ from a fixed, case-sensitive location below the system directory:
     ├── 9688/系统数据/
     ├── 9588/
     │   └── nand.bin      # whole system
-    └── 9388/
-        └── nand.bin      # whole system
+    ├── 9388/
+    │   └── nand.bin      # whole system
+    ├── T800/
+    │   ├── sec0_kernel.bin
+    │   ├── sec1_mplayer.bin
+    │   ├── sec2_engine.bin
+    │   ├── sysinfo.bin   # optional settings block
+    │   └── disk_*.img    # optional FAT16 book volumes
+    └── T900/
+        ├── sec0_kernel.bin
+        ├── sec1_mplayer.bin
+        ├── sec2_engine.bin
+        ├── sysinfo.bin   # optional settings block
+        └── disk_*.img    # optional FAT16 book volumes
 ```
 
 `--system-dir` defaults to `system`, so the layout above relative to the
@@ -160,6 +172,25 @@ skin for each model. The 9388 boot-straps one GPIO differently so its stock
 firmware starts. Save states, cheats, audio and the CPU/timer rate options do
 not apply to either board yet; `--lcd-only` shows the bare 240×320 panel.
 
+### The T800 and T900 point-reading pens
+
+The T800 and T900 boot their linked RTOS kernel from
+`system/bbkemu/T800/` or `system/bbkemu/T900/` with no card slot. Start them
+without a `GAME` argument:
+
+```bash
+bbk-emu --system-dir /path/to/system --model T800
+bbk-emu --system-dir /path/to/system --model T900 --nand-save saves
+```
+
+`sec0_kernel.bin`, `sec1_mplayer.bin` and `sec2_engine.bin` are required.
+The book volumes `disk_a.img`, `disk_res.img`, `disk_hide.img`, `disk_3.img`
+and `sysinfo.bin` are optional. Changed sectors and settings are written to
+`<save>/bbkemu/<model>/` when `--nand-save` is given, leaving the original
+files untouched. Click or tap the panel for touch, use the five-way pad with
+确定 and 退出, and see [firmware setup](9x88.md#t800--t900) for timing and
+limitations.
+
 ### Dictionary mode
 
 The `GAME` argument is optional. Leave it out and the emulator boots the
@@ -201,14 +232,14 @@ bbk-emu [OPTIONS] [GAME_PATH]
 | `--system-dir <DIR>` | path | `system` | Root directory of the firmware tree (`<DIR>/bbkemu/<model>/`). |
 | `-s, --scale <N>` | `1`–`16` | `4` | Integer scaling factor for the window. |
 | `-f, --fullscreen` | flag | off | Run in borderless fullscreen at the desktop resolution. |
-| `-m, --model <MODEL>` | `4980`, `4988`, `5980`, `6988`, `7980`, `9188`, `9288`, `9288S`, `9288T`, `9688`, `9588`, `9388` | `4980` | Select a firmware folder. The [shell preview models](#shell-previews) are also accepted. |
+| `-m, --model <MODEL>` | `4980`, `4988`, `5980`, `6988`, `7980`, `9188`, `9288`, `9288S`, `9288T`, `9688`, `9588`, `9388`, `T800`, `T900` | `4980` | Select a firmware folder. The [shell preview models](#shell-previews) are also accepted. |
 | `-d, --debug` | flag | off | Enable debug logging output. |
 | `-o, --output <PATH>` | path | `output.png` | Output file path for headless mode screenshots. |
 | `--frames <N>` | integer | — | Run headless for N frames, save screenshot, then exit. |
 | `--swap-lcd` | flag | off | Swap LCD width and height for landscape display. |
 | `--export-retrodroid <DIR>` | directory | off | Export the 6988, 9188 or 9688 recovery files to a new `<DIR>/<model>/` and exit. See [RetroDroid setup](Android-Libretro-Core.md#firmware-setup). |
-| `--nand-save <DIR>` | directory | off | Store S1C33 NAND changes separately from the dump. |
-| `--lcd-only` | flag | off | Show only the LCD (159×96, 240×120 for the 7980, 320×240 for the 9188/9288, 160×240 for the 9288S, 240×160 for the 6988/9288T, 240×320 for the 9588/9388/9688) instead of the whole device. |
+| `--nand-save <DIR>` | directory | off | Store S1C33 NAND changes, and point-reading disk and settings changes, separately from the firmware files. |
+| `--lcd-only` | flag | off | Show only the LCD (159×96, 240×120 for the 7980, 320×240 for the 9188/9288/T900, 160×240 for the 9288S, 240×160 for the 6988/9288T, 240×320 for the 9588/9388/9688/T800) instead of the whole device. |
 | `--cpu-rate <N>` | `0.25`–`8.0` | `1.0` | CPU clock rate multiplier. |
 | `--timer-rate <N>` | `0.25`–`8.0` | `1.0` | Timer clock rate multiplier. |
 | `--key-repeat-interval <N>` | integer (ms) | `0` | Minimum key repeat interval in milliseconds (0 = no limit). |

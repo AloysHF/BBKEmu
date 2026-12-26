@@ -277,6 +277,31 @@ pub const MODEL_9688: BbkModel = BbkModel {
     panel_shades: [0; 4],
 };
 
+/// BBK T800 point-reading pen. An Ingenic XBurst (MIPS32) board running its
+/// own RTOS kernel from a linked binary, with a 240x320 portrait panel, a
+/// PCA9555 I2C keypad expander and an electromagnetic point board.
+pub const MODEL_T800: BbkModel = BbkModel {
+    id: "T800",
+    name: "T800",
+    lcd_width: 240,
+    lcd_height: 320,
+    bank_sys_d: 0,
+    entry_point: 0,
+    panel_shades: [0; 4],
+};
+
+/// BBK T900 point-reading pen. Same XBurst family and RTOS as the T800 but a
+/// 320x240 landscape panel, a 74HC595-driven key matrix and the ICDC codec.
+pub const MODEL_T900: BbkModel = BbkModel {
+    id: "T900",
+    name: "T900",
+    lcd_width: 320,
+    lcd_height: 240,
+    bank_sys_d: 0,
+    entry_point: 0,
+    panel_shades: [0; 4],
+};
+
 /// BBK 9288T with a 240 by 160 landscape panel.
 pub const MODEL_9288T: BbkModel = BbkModel {
     id: "9288T",
@@ -311,7 +336,12 @@ impl BbkModel {
     }
 
     pub fn has_touch(&self) -> bool {
-        matches!(self.id, "9288S" | "9688")
+        matches!(self.id, "9288S" | "9688" | "T800" | "T900")
+    }
+
+    /// Point-reading pens: XBurst RTOS boards driven from a firmware folder.
+    pub fn is_pointread(&self) -> bool {
+        matches!(self.id, "T800" | "T900")
     }
 
     pub fn is_s1c33(&self) -> bool {
@@ -344,6 +374,8 @@ pub fn from_id(id: &str) -> Option<&'static BbkModel> {
         "9288S" | "9288s" => Some(&MODEL_9288S),
         "9288T" | "9288t" => Some(&MODEL_9288T),
         "9688" => Some(&MODEL_9688),
+        "T800" | "t800" => Some(&MODEL_T800),
+        "T900" | "t900" => Some(&MODEL_T900),
         _ => None,
     }
 }
@@ -360,5 +392,27 @@ pub fn detect_model(bank_sys_d: u16) -> &'static BbkModel {
             );
             &MODEL_4980
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn t800_and_t900_are_pointread_colour_models() {
+        let t800 = from_id("T800").expect("T800 is registered");
+        assert_eq!((t800.id, t800.name), ("T800", "T800"));
+        assert!(std::ptr::eq(from_id("t800").unwrap(), &MODEL_T800));
+        assert_eq!((t800.lcd_width, t800.lcd_height), (240, 320));
+        assert!(t800.is_pointread() && t800.has_touch());
+        assert!(!t800.is_s1c33());
+
+        let t900 = from_id("T900").expect("T900 is registered");
+        assert_eq!((t900.id, t900.name), ("T900", "T900"));
+        assert!(std::ptr::eq(from_id("t900").unwrap(), &MODEL_T900));
+        assert_eq!((t900.lcd_width, t900.lcd_height), (320, 240));
+        assert!(t900.is_pointread() && t900.has_touch());
+        assert!(!t900.is_s1c33());
     }
 }

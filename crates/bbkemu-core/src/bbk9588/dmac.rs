@@ -77,6 +77,10 @@ pub mod dmacr {
 /// `DRT` value that selects a memory-to-memory transfer.
 pub const REQUEST_AUTO: u32 = 8;
 
+/// AIC data register (I2S TX/RX FIFO); a channel aimed at it is an audio
+/// stream rather than a card or memory-to-memory move.
+pub const AIC_DR: u32 = 0x1002_0034;
+
 /// What the machine has to move for a channel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DmaKind {
@@ -86,6 +90,11 @@ pub enum DmaKind {
     MscRead,
     /// Memory to card: the data is dropped, only the handshake matters.
     MscWrite,
+    /// Memory to the AIC playback FIFO; completion is paced by the sample
+    /// rate instead of happening immediately.
+    AudioTx,
+    /// AIC capture FIFO to memory; also paced by the sample rate.
+    AudioRx,
 }
 
 /// One transfer the machine must carry out.
@@ -273,7 +282,25 @@ impl Dmac {
             return None;
         }
         let bytes = state.dtc * unit;
-        let job = if state.drt == REQUEST_AUTO {
+        let target = state.dta & 0x1fff_ffff;
+        let source = state.dsa & 0x1fff_ffff;
+        let job = if target == AIC_DR {
+            DmaJob {
+                channel,
+                kind: DmaKind::AudioTx,
+                source: state.dsa,
+                target: state.dta,
+                bytes,
+            }
+        } else if source == AIC_DR {
+            DmaJob {
+                channel,
+                kind: DmaKind::AudioRx,
+                source: state.dsa,
+                target: state.dta,
+                bytes,
+            }
+        } else if state.drt == REQUEST_AUTO {
             DmaJob {
                 channel,
                 kind: DmaKind::Ram,
@@ -322,11 +349,19 @@ impl Dmac {
         }
     }
 
-    /// Recompute `DIRQP` from the channel status words.
+    /// Recompute `DIRQP` from the channel status words. Only channels that
+    /// requested an interrupt (TIE/VIE) or stopped abnormally report pending;
+    /// a polling channel that finished leaves its DIRQP bit clear, so the
+    /// interrupt dispatcher only ever sees channels with a registered handler.
     fn sync(&mut self) {
         let mut pending = 0;
         for (index, channel) in self.channels.iter().enumerate() {
-            if channel.dcs & dcs::STATUS_MASK != 0 {
+            let status = channel.dcs;
+            let command = channel.dcm;
+            if status & (dcs::AR | dcs::HLT) != 0
+                || (status & dcs::INV != 0 && command & dcm::VIE != 0)
+                || (status & (dcs::TT | dcs::CT) != 0 && command & dcm::TIE != 0)
+            {
                 pending |= 1 << index;
             }
         }
@@ -336,20 +371,7 @@ impl Dmac {
     /// Whether the controller should assert its interrupt line.
     pub fn irq_level(&mut self) -> bool {
         self.sync();
-        for (index, channel) in self.channels.iter().enumerate() {
-            if self.dirqp & (1 << index) == 0 {
-                continue;
-            }
-            let status = channel.dcs;
-            let command = channel.dcm;
-            if status & (dcs::AR | dcs::HLT) != 0
-                || (status & dcs::INV != 0 && command & dcm::VIE != 0)
-                || (status & (dcs::TT | dcs::CT) != 0 && command & dcm::TIE != 0)
-            {
-                return true;
-            }
-        }
-        false
+        self.dirqp != 0
     }
 }
 
@@ -439,6 +461,40 @@ mod tests {
         dmac.write(reg::DRT, 4, REQUEST_AUTO);
         dmac.write(reg::DCS, 4, dcs::CTE);
         assert!(dmac.poll(0, &mut msc).is_none(), "DMAE is clear");
+    }
+
+    #[test]
+    fn audio_target_is_detected_before_the_card_path() {
+        let mut dmac = Dmac::new();
+        let mut msc = Msc::new();
+        enable(&mut dmac);
+        let base = 3 * reg::CHANNEL_STRIDE;
+        dmac.write(base + reg::DSA, 4, 0x92_3aa0);
+        dmac.write(base + reg::DTA, 4, AIC_DR);
+        dmac.write(base + reg::DTC, 4, 0x240);
+        dmac.write(base + reg::DRT, 4, 0x18);
+        dmac.write(base + reg::DCM, 4, 0x0080_2200);
+        dmac.write(base + reg::DCS, 4, dcs::NDES | dcs::CTE);
+
+        let job = dmac.poll(3, &mut msc).expect("audio transfer");
+        assert_eq!(job.kind, DmaKind::AudioTx);
+        assert_eq!(job.bytes, 0x480);
+    }
+
+    #[test]
+    fn polling_channels_do_not_raise_the_dma_irq() {
+        let mut dmac = Dmac::new();
+        let mut msc = Msc::new();
+        enable(&mut dmac);
+        dmac.write(reg::DSA, 4, 0x1000);
+        dmac.write(reg::DTA, 4, 0x2000);
+        dmac.write(reg::DTC, 4, 4);
+        dmac.write(reg::DRT, 4, REQUEST_AUTO);
+        dmac.write(reg::DCS, 4, dcs::CTE);
+        let _ = dmac.poll(0, &mut msc).expect("job queued");
+        dmac.finish(0);
+        assert!(!dmac.irq_level(), "TIE is clear");
+        assert_eq!(dmac.read(reg::DIRQP, 4) & 1, 0);
     }
 
     #[test]

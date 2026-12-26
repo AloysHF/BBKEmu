@@ -164,6 +164,54 @@
         "en": "Export the system data using bbk-emu --model 9688 --export-retrodroid DIR.",
         "zh": "用 bbk-emu --model 9688 --export-retrodroid DIR 导出系统数据。"
       }
+    },
+    {
+      "file": "bbkemu/T800/sec0_kernel.bin",
+      "required": false,
+      "hint": {
+        "en": "T800 linked kernel (sec0_kernel.bin, original dump name); needed when the T800 model is selected.",
+        "zh": "T800 链接内核（sec0_kernel.bin，保持原始转储名）；选择 T800 机型时需要。"
+      }
+    },
+    {
+      "file": "bbkemu/T800/sec1_mplayer.bin",
+      "required": false,
+      "hint": {
+        "en": "T800 media-player overlay (sec1_mplayer.bin); needed when the T800 model is selected.",
+        "zh": "T800 媒体播放叠加程序（sec1_mplayer.bin）；选择 T800 机型时需要。"
+      }
+    },
+    {
+      "file": "bbkemu/T800/sec2_engine.bin",
+      "required": false,
+      "hint": {
+        "en": "T800 reading-engine overlay (sec2_engine.bin); needed when the T800 model is selected.",
+        "zh": "T800 阅读引擎叠加程序（sec2_engine.bin）；选择 T800 机型时需要。"
+      }
+    },
+    {
+      "file": "bbkemu/T900/sec0_kernel.bin",
+      "required": false,
+      "hint": {
+        "en": "T900 linked kernel (sec0_kernel.bin, original dump name); needed when the T900 model is selected.",
+        "zh": "T900 链接内核（sec0_kernel.bin，保持原始转储名）；选择 T900 机型时需要。"
+      }
+    },
+    {
+      "file": "bbkemu/T900/sec1_mplayer.bin",
+      "required": false,
+      "hint": {
+        "en": "T900 media-player overlay (sec1_mplayer.bin); needed when the T900 model is selected.",
+        "zh": "T900 媒体播放叠加程序（sec1_mplayer.bin）；选择 T900 机型时需要。"
+      }
+    },
+    {
+      "file": "bbkemu/T900/sec2_engine.bin",
+      "required": false,
+      "hint": {
+        "en": "T900 reading-engine overlay (sec2_engine.bin); needed when the T900 model is selected.",
+        "zh": "T900 阅读引擎叠加程序（sec2_engine.bin）；选择 T900 机型时需要。"
+      }
     }
   ],
   "input": {
@@ -198,7 +246,9 @@
         "9288",
         "9288S",
         "9288T",
-        "9688"
+        "9688",
+        "T800",
+        "T900"
       ],
       "game_values": [
         "4980",
