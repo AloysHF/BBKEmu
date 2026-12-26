@@ -164,6 +164,17 @@ impl Presentation {
         }
     }
 
+    /// Resolve a pointer position (0..65535 on both axes) to a cell on the
+    /// electromagnetic point board, when the full shell is shown.
+    pub(super) fn point_board(&self, x: usize, y: usize) -> Option<(u32, u32)> {
+        if self.shell_mode != ShellMode::Full {
+            return None;
+        }
+        let (w, h) = self.size_for(self.shell_mode);
+        let point = (x * w / 65536, y * h / 65536);
+        self.skin.point_board(point.0, point.1)
+    }
+
     pub(super) fn geometry(&self) -> RetroGameGeometry {
         self.geometry_for(self.shell_mode)
     }

@@ -16,6 +16,8 @@ use std::os::raw::{c_char, c_void};
 use std::panic;
 use std::path::{Path, PathBuf};
 
+mod audio;
+
 use bbkemu_core::input::BbkKey;
 use bbkemu_core::lcd::{Frame, LcdOrientation};
 use bbkemu_core::{bbk7980, firmware, model, BbkModel, Emulator, Machine};
@@ -1546,6 +1548,11 @@ pub extern "C" fn retro_unload_game() {
             FLASH_IMAGE_PATH = None;
             // A subsequent load may switch between dictionary and game flash layouts.
             EMULATOR = None;
+            JOYPAD_PRESSED = -1;
+            JOYPAD_REPEAT = 0;
+            POINTER_HELD = false;
+            POINTREAD_PCM = Vec::new();
+            RESAMPLER = None;
         }
     });
 }
@@ -1596,6 +1603,28 @@ unsafe fn apply_joypad_remapping_for_model(model: &BbkModel) {
         JOYK[9] = BbkKey::Space; // X -> SPACE
         JOYK[12] = BbkKey::Input; // L2 -> 输入法
         JOYK[13] = BbkKey::Zy; // R2 -> 中英
+    } else if model.id == model::MODEL_T800.id {
+        // T800: B opens the menu, directions are volume and page turns, A
+        // confirms; the remaining buttons carry the study keys.
+        JOYK[1] = BbkKey::Key2; // Y -> 跟读
+        JOYK[2] = BbkKey::Key3; // SELECT -> 辅导
+        JOYK[3] = BbkKey::B; // START -> 换书
+        JOYK[9] = BbkKey::Key1; // X -> 学习
+        JOYK[12] = BbkKey::Key4; // L2 -> 听力
+        JOYK[13] = BbkKey::Key5; // R2 -> 听写
+        JOYK[15] = BbkKey::P; // R3 -> 宠物
+    } else if model.id == model::MODEL_T900.id {
+        // T900: B opens the panel menu, Up/Down are volume, A repeats; the
+        // face buttons carry the study keys.
+        JOYK[1] = BbkKey::Key1; // Y -> 学习
+        JOYK[2] = BbkKey::Key2; // SELECT -> 听课文
+        JOYK[3] = BbkKey::Key3; // START -> 听写
+        JOYK[9] = BbkKey::Key4; // X -> 背单词
+        JOYK[10] = BbkKey::Key5; // L -> 测验
+        JOYK[11] = BbkKey::Key6; // R -> 发音练习
+        JOYK[12] = BbkKey::Key7; // L2 -> 早晚听
+        JOYK[13] = BbkKey::Key8; // R2 -> 家长助手
+        JOYK[15] = BbkKey::B; // R3 -> 选书
     }
 }
 
@@ -1604,12 +1633,19 @@ static mut JOYPAD_PRESSED: i32 = -1;
 static mut JOYPAD_REPEAT: i32 = 0;
 #[cfg(not(target_os = "emscripten"))]
 static mut POINTER_KEY: Option<u8> = None;
+/// Whether the libretro pointer was down on the previous frame, so a board
+/// click is reported once per press instead of every frame it is held.
+static mut POINTER_HELD: bool = false;
+/// Scratch buffer for PCM captured from a point-reading board.
+static mut POINTREAD_PCM: Vec<i16> = Vec::new();
+/// Resampler from the board's codec rate to the 44.1 kHz the core reports.
+static mut RESAMPLER: Option<audio::PcmResampler> = None;
 
 /// Sample each panel contact. The firmware handles held directions.
-fn update_panel_pad(machine: &mut Machine, down: impl Fn(u32) -> bool) -> i32 {
+unsafe fn update_panel_pad(machine: &mut Machine, down: impl Fn(u32) -> bool) -> i32 {
     let mut pressed = -1;
     for i in [0, 4, 5, 6, 7, 8] {
-        let key = DEFAULT_JOYK[i];
+        let key = JOYK[i];
         if down(i as u32) {
             pressed = i as i32;
             machine.key_down(key);
@@ -1678,9 +1714,10 @@ pub extern "C" fn retro_run() {
                 if let Some(input_cb) = INPUT_STATE_CB {
                     if machine.model().has_touch() {
                         const POINTER: u32 = 6;
-                        let point = if input_cb(0, POINTER, 0, 2) != 0 {
-                            let x = input_cb(0, POINTER, 0, 0);
-                            let y = input_cb(0, POINTER, 0, 1);
+                        let pressed = input_cb(0, POINTER, 0, 2) != 0;
+                        let (point, board) = if pressed {
+                            let axis = |id| (input_cb(0, POINTER, 0, id) as i32 + 32768) as usize;
+                            let (x, y) = (axis(0), axis(1));
                             #[cfg(not(target_os = "emscripten"))]
                             let point = PRESENTATION.as_ref().and_then(|p| p.panel_point(x, y));
                             #[cfg(target_os = "emscripten")]
@@ -1688,11 +1725,28 @@ pub extern "C" fn retro_run() {
                                 x * machine.model().lcd_width as usize / 65536,
                                 y * machine.model().lcd_height as usize / 65536,
                             ));
-                            point
+                            // Outside the screen on a point-reading board, the
+                            // pointer is the pen on the two book pages.
+                            #[cfg(not(target_os = "emscripten"))]
+                            let board = if point.is_none()
+                                && machine.model().is_pointread()
+                                && !POINTER_HELD
+                            {
+                                PRESENTATION.as_ref().and_then(|p| p.point_board(x, y))
+                            } else {
+                                None
+                            };
+                            #[cfg(target_os = "emscripten")]
+                            let board = None;
+                            (point, board)
                         } else {
-                            None
+                            (None, None)
                         };
                         machine.set_touch(point);
+                        if let Some((bx, by)) = board {
+                            machine.point_board(bx, by);
+                        }
+                        POINTER_HELD = pressed;
                     }
                     if pointer_active {
                         // The shell pointer currently owns the key press.
@@ -1820,19 +1874,45 @@ pub extern "C" fn retro_run() {
                     }
                 }
 
-                // 6. Send one frame of signed 16-bit stereo audio. Only the
+                // 6. Send one frame of signed 16-bit stereo audio. The
                 // A-series has a sound chip wired up; the 7980's PSG is not
                 // emulated yet, so it stays silent rather than emitting noise.
-                if let (Some(batch_cb), Some(emu)) = (AUDIO_BATCH_CB, machine.emulator_mut()) {
-                    let mut mono = [0.0f32; AUDIO_FRAMES_PER_VIDEO_FRAME];
-                    emu.audio.mix_samples(&mut mono);
-                    let mut stereo = [0i16; AUDIO_FRAMES_PER_VIDEO_FRAME * 2];
-                    for (frame, sample) in mono.iter().enumerate() {
-                        let value = (sample.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
-                        stereo[frame * 2] = value;
-                        stereo[frame * 2 + 1] = value;
+                // The point-reading boards capture the PCM they stream to
+                // their codec, resampled here to the rate the core reports.
+                #[allow(static_mut_refs)]
+                let mut pointread_pcm = std::mem::take(&mut POINTREAD_PCM);
+                let pointread_format = machine.take_audio(&mut pointread_pcm);
+                if let Some(batch_cb) = AUDIO_BATCH_CB {
+                    if let Some((rate, channels)) = pointread_format {
+                        #[allow(static_mut_refs)]
+                        let resampler = RESAMPLER.get_or_insert_with(audio::PcmResampler::new);
+                        resampler.push(&pointread_pcm, rate, channels);
+                        let mut frames = [[0.0f32; 2]; AUDIO_FRAMES_PER_VIDEO_FRAME];
+                        resampler.pull(AUDIO_SAMPLE_RATE as u32, &mut frames);
+                        let mut stereo = [0i16; AUDIO_FRAMES_PER_VIDEO_FRAME * 2];
+                        for (index, frame) in frames.iter().enumerate() {
+                            stereo[index * 2] =
+                                (frame[0].clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+                            stereo[index * 2 + 1] =
+                                (frame[1].clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+                        }
+                        batch_cb(stereo.as_ptr(), AUDIO_FRAMES_PER_VIDEO_FRAME);
+                    } else if let Some(emu) = machine.emulator_mut() {
+                        let mut mono = [0.0f32; AUDIO_FRAMES_PER_VIDEO_FRAME];
+                        emu.audio.mix_samples(&mut mono);
+                        let mut stereo = [0i16; AUDIO_FRAMES_PER_VIDEO_FRAME * 2];
+                        for (frame, sample) in mono.iter().enumerate() {
+                            let value = (sample.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+                            stereo[frame * 2] = value;
+                            stereo[frame * 2 + 1] = value;
+                        }
+                        batch_cb(stereo.as_ptr(), AUDIO_FRAMES_PER_VIDEO_FRAME);
                     }
-                    batch_cb(stereo.as_ptr(), AUDIO_FRAMES_PER_VIDEO_FRAME);
+                }
+                #[allow(static_mut_refs)]
+                {
+                    pointread_pcm.clear();
+                    POINTREAD_PCM = pointread_pcm;
                 }
             }
         }

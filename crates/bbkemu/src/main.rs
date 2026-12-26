@@ -1,5 +1,7 @@
 //! BBKEmu standalone frontend
 
+mod audio;
+
 use std::fs;
 use std::io::ErrorKind;
 use std::num::NonZeroU32;
@@ -492,6 +494,10 @@ struct App {
     save_path: PathBuf,
     /// Flash image to write back on exit; only set in dictionary mode.
     flash_path: Option<PathBuf>,
+    /// Host audio output, started for the point-reading boards.
+    audio: Option<audio::AudioOutput>,
+    /// Scratch buffer the board appends captured PCM to.
+    audio_buffer: Vec<i16>,
 }
 
 impl App {
@@ -519,6 +525,8 @@ impl App {
             next_frame: Instant::now(),
             save_path,
             flash_path,
+            audio: None,
+            audio_buffer: Vec::new(),
         }
     }
 
@@ -633,6 +641,15 @@ impl App {
             }
             self.pressed_code = Some(code);
             self.mouse_code = Some(code);
+            return;
+        }
+        // Not the screen and not a key: the two book pages are the
+        // electromagnetic point board.
+        if let Some((bx, by)) = skin.point_board(x as usize, y as usize) {
+            log::debug!("point board click: cell ({bx}, {by})");
+            if let Some(machine) = &mut self.machine {
+                machine.point_board(bx, by);
+            }
         }
     }
 
@@ -769,6 +786,15 @@ impl ApplicationHandler for App {
             }
         };
         window.request_redraw();
+        if self.machine.is_some() && self.model.is_pointread() && self.audio.is_none() {
+            match audio::AudioOutput::start() {
+                Ok(output) => {
+                    log::info!("Audio output started");
+                    self.audio = Some(output);
+                }
+                Err(error) => log::warn!("Audio output unavailable: {error}"),
+            }
+        }
         self.window = Some(window);
         self.context = Some(context);
         self.surface = Some(surface);
@@ -894,6 +920,12 @@ impl ApplicationHandler for App {
         let now = Instant::now();
         if now >= self.next_frame {
             machine.run_frame();
+            if let Some(output) = &self.audio {
+                self.audio_buffer.clear();
+                if let Some((rate, channels)) = machine.take_audio(&mut self.audio_buffer) {
+                    output.push(&self.audio_buffer, rate, channels);
+                }
+            }
             if let Some(window) = &self.window {
                 window.request_redraw();
             }

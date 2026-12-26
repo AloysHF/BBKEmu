@@ -140,8 +140,13 @@ available. Use the pointer on the 9288S LCD for calibration. See [firmware setup
 Select T800 or T900 and start without content after copying the linked
 firmware files to `system/bbkemu/T800/` or `system/bbkemu/T900/`
 (see [firmware setup](9x88.md#t800--t900)). Changed book volumes and
-settings go to the frontend save directory when available. The pointer taps
-the touch panel, RetroPad directions and A/B drive the keys.
+settings go to the frontend save directory when available. With the full
+device shell shown, the pointer taps the touch panel on the LCD and the
+point-reading pen on the two book pages. RetroPad directions, A and B drive
+the main keys and the remaining buttons the study keys; the keyboard's
+letters, digits and navigation keys map to the same keys. Captured codec
+audio is resampled to 44.1 kHz stereo and sent through the libretro audio
+callback.
 
 The 9588 and 9388 select `system/bbkemu/9588/nand.bin` or
 `system/bbkemu/9388/nand.bin` and boot that image on their shared JZ4740 board;

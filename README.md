@@ -36,7 +36,7 @@ BBK (步步高) electronic dictionary game emulator written in Rust. Plays `.gam
 - **9188** — big-endian MIPS and MIPS16, four-shade LCD and FAT16 recovery data. Press 8 on the V1.12 desktop to open Entertainment. See [firmware setup](docs/9x88.md#9188).
 - **9288 / 9288S / 9288T** — S1C33L05, landscape and portrait grayscale LCDs, keyboard and touch input, NAND boot. See [firmware setup](docs/9x88.md).
 - **9588 / 9388 dictionary** — JZ4740 (MIPS32) core, 528 MiB NAND image, 240×320 RGB565 colour panel, seven-key shell, booting the stock firmware through BootROM and U-Boot; each model has its own measured device skin
-- **T800 / T900 point-reading pens** — XBurst (MIPS32) board at 336 MHz, portrait 240×320 and landscape 320×240 colour touch panels, keypad expander and key matrix, copy-on-write book volumes; see [firmware setup](docs/9x88.md#t800--t900).
+- **T800 / T900 point-reading pens** — XBurst (MIPS32) board at 336 MHz, portrait 240×320 and landscape 320×240 colour touch panels, keypad expander and key matrix, copy-on-write book volumes, photo-backed shells with clickable keys and book pages, codec audio output, IPU frame conversion; see [firmware setup](docs/9x88.md#t800--t900).
 - **RetroArch integration** — libretro core for use with RetroArch frontend
 - **Browser support** — WebAssembly core for EmulatorJS, no install required
 - **Developer tools** — debugger with breakpoints, watchpoints, and syscall logging

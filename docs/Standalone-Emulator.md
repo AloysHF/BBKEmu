@@ -235,9 +235,14 @@ bbk-emu --system-dir /path/to/system --model T900 --nand-save saves
 The book volumes `disk_a.img`, `disk_res.img`, `disk_hide.img`, `disk_3.img`
 and `sysinfo.bin` are optional. Changed sectors and settings are written to
 `<save>/bbkemu/<model>/` when `--nand-save` is given, leaving the original
-files untouched. Click or tap the panel for touch, use the five-way pad with
-确定 and 退出, and see [firmware setup](9x88.md#t800--t900) for timing and
-limitations.
+files untouched. The window shows the device shell drawn over the product
+photo, with the control-strip keys clickable: click the LCD for touch, the
+two book pages for the point-reading pen, and the 开关 key for power. The
+keyboard's F1 is power, Enter/Space confirm, arrows and Page Up/Down turn
+pages and change volume, Esc/Backspace/M return to the menu, P is the T800
+pet, B changes the book and digits 1–8 are the study keys. Captured codec
+audio plays through the default output device. See
+[firmware setup](9x88.md#t800--t900) for timing and limitations.
 
 ### Dictionary mode
 
