@@ -1,9 +1,11 @@
 //! Code-drawn BBK device shells with a live LCD overlay.
 //!
-//! The skin is rendered entirely from raster primitives and embedded glyph
-//! data — no image assets are loaded at runtime. A frontend copies its static
-//! shell pixels, overlays the current panel framebuffer into the screen
-//! rectangle, and optionally dims the key that is currently pressed.
+//! Most shells are rendered from raster primitives and embedded glyph data;
+//! the T800 and T900 shells embed their original product photograph (decoded
+//! once at skin construction) with clickable regions measured on it. A
+//! frontend copies its static shell pixels, overlays the current panel
+//! framebuffer into the screen rectangle, and optionally dims the key that is
+//! currently pressed.
 //!
 //! Every supported model gets its own shell, drawn in the pixel space of its
 //! own reference photo: the monochrome A4980 and A4988, the four-shade 7980
@@ -22,7 +24,7 @@ pub const DEFAULT_DEVICE_SCALE: u32 = 4;
 
 /// Largest device shell at the default scale. Frontends that allocate one
 /// buffer for any model use this upper bound.
-pub const MAX_DEVICE_SIZE: (usize, usize) = (619, 600);
+pub const MAX_DEVICE_SIZE: (usize, usize) = (982, 600);
 
 #[derive(Clone, Copy, Debug)]
 struct Rect {
@@ -266,6 +268,9 @@ pub struct DeviceSkin {
     spec: SkinSpec,
     panel: Geometry,
     keys: Vec<KeyRegion>,
+    /// Source-space rectangle of the two-page touch board, on models that
+    /// have one (T800/T900).
+    board: Option<Rect>,
 }
 
 impl DeviceSkin {
@@ -304,6 +309,7 @@ impl DeviceSkin {
             spec,
             panel: panel_geometry(model),
             keys,
+            board: None,
         })
     }
 
@@ -359,6 +365,7 @@ impl DeviceSkin {
             spec,
             panel: panel_geometry(model),
             keys,
+            board: shell.board,
         })
     }
 
@@ -409,6 +416,7 @@ impl DeviceSkin {
             spec,
             panel: panel_geometry_9588(),
             keys,
+            board: None,
         })
     }
 
@@ -451,6 +459,7 @@ impl DeviceSkin {
             spec,
             panel: panel_geometry_9388(),
             keys,
+            board: None,
         })
     }
 
@@ -525,6 +534,25 @@ impl DeviceSkin {
     /// Map a click to a physical key code.
     pub fn hit_test_code(&self, x: usize, y: usize) -> Option<u8> {
         self.region_at(x, y).map(|region| region.code)
+    }
+
+    /// Map a click on the two-page book panel to a cell of the 54x72
+    /// electromagnetic board. Returns `None` outside the book panel.
+    pub fn point_board(&self, x: usize, y: usize) -> Option<(u32, u32)> {
+        let board = self.board?;
+        if x >= self.width || y >= self.height {
+            return None;
+        }
+        let source_x =
+            (x * self.spec.device.width + self.width / 2) / self.width + self.spec.device.x;
+        let source_y =
+            (y * self.spec.device.height + self.height / 2) / self.height + self.spec.device.y;
+        if !board.contains(source_x, source_y) {
+            return None;
+        }
+        let px = (source_x - board.x) as f64 * 748.0 / board.width as f64;
+        let py = (source_y - board.y) as f64 * 500.0 / board.height as f64;
+        Some(code_skin::board_cell(px, py))
     }
 
     fn region_at(&self, x: usize, y: usize) -> Option<&KeyRegion> {
@@ -1138,6 +1166,53 @@ mod tests {
                 "{} screen is clickable",
                 model.id
             );
+        }
+    }
+
+    /// The book pages of the point-reading shells map to the 54x72 board: the
+    /// first and last cells sit at the page corners, and clicks on the screen
+    /// or outside the pages are not board clicks.
+    #[test]
+    fn point_board_clicks_land_on_the_book_pages() {
+        use bbkemu_core::model::{MODEL_T800, MODEL_T900};
+        for model in [&MODEL_T800, &MODEL_T900] {
+            for scale in [1, 4] {
+                let skin = DeviceSkin::code(model, scale).expect("skin must render");
+                let device = skin.spec.device;
+                let board = skin.board.expect("point-reading shell has a board");
+                let at = |sx: usize, sy: usize| {
+                    let x = (sx - device.x) * skin.width() / device.width;
+                    let y = (sy - device.y) * skin.height() / device.height;
+                    skin.point_board(x, y)
+                };
+                assert_eq!(
+                    at(board.x + board.width / 20, board.y + board.height / 20),
+                    Some((0, 0)),
+                    "{} scale {scale} first cell",
+                    model.id
+                );
+                assert_eq!(
+                    at(board.x + board.width - 4, board.y + board.height - 4),
+                    Some((53, 71)),
+                    "{} scale {scale} last cell",
+                    model.id
+                );
+                assert_eq!(
+                    skin.point_board(skin.width() - 1, 0),
+                    None,
+                    "{} scale {scale} outside the pages",
+                    model.id
+                );
+                let screen = skin.spec.screen;
+                let x = skin.scale_x(screen.x + screen.width / 2);
+                let y = skin.scale_y(screen.y + screen.height / 2);
+                assert_eq!(
+                    skin.point_board(x, y),
+                    None,
+                    "{} scale {scale} screen is not a board cell",
+                    model.id
+                );
+            }
         }
     }
 }

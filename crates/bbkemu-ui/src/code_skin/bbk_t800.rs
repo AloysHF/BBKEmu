@@ -1,156 +1,113 @@
-//! Code-drawn BBK T800 point-reading pen shell.
+//! BBK T800 point-reading machine shell.
 //!
-//! There is no reference photograph for this model in the repository, so the
-//! shell is a clean studio rendering in its own source space: a white slab
-//! with a 240x320 portrait colour panel, a five-way pad and the power key.
-//! Key codes are `bbkemu_core::bbk9588::soc::Key` discriminants, matching the
-//! way the point-reading board consumes panel keys.
+//! The shell is the original product photograph (`res/T800.png`, 1572x1001)
+//! embedded as the backdrop, so the open book panel, the control strip, its
+//! speaker grille, printed keys and the LCD bezel are pixel-accurate. This
+//! module only overlays the small power key (the switch sits on the top edge
+//! of the real device and is not visible in the photo) and registers the
+//! clickable regions on the strip.
+//!
+//! The clickable codes are the T800 firmware key codes (`0x00..=0x9D`) that
+//! the point-reading board's keypad expander and GUI message queue expect,
+//! plus [`POINTREAD_POWER_KEY`] for the power switch. The two-page touch board
+//! is reported through [`BOARD`] so a click on a printed page becomes a board
+//! cell.
 
-use bbkemu_core::bbk9588::soc::Key;
+use bbkemu_core::bbk9588::soc::POINTREAD_POWER_KEY;
 use bbkemu_core::input::BbkKey;
 
-use super::kit;
 use super::{add_key_code, Canvas, KeyRegion, Rect};
 
-pub(super) const SOURCE: (usize, usize) = (1200, 1700);
+pub(super) const SOURCE: (usize, usize) = (1572, 1001);
+
+/// Alpha-trimmed silhouette of the photograph (x 28..1564, y 8..969).
 pub(super) const DEVICE: Rect = Rect {
-    x: 10,
-    y: 10,
-    width: 1180,
-    height: 1680,
+    x: 28,
+    y: 8,
+    width: 1537,
+    height: 962,
 };
+
+/// Active 240x320 panel inside the black LCD glass; the printed
+/// 音标/词典/游戏 strip under it stays visible.
 pub(super) const GLASS: Rect = Rect {
-    x: 165,
-    y: 155,
-    width: 870,
-    height: 1160,
+    x: 1407,
+    y: 394,
+    width: 122,
+    height: 163,
 };
+
 pub(super) const COLOUR: bool = true;
 
-const BODY_TOP: u32 = 0x00F5_F6F9;
-const BODY_BOTTOM: u32 = 0x00DD_DFE6;
-const BODY_EDGE: u32 = 0x00A4_A9B3;
-const BEZEL: u32 = 0x0020_2328;
-const BEZEL_EDGE: u32 = 0x0008_0A0D;
-const GLASS_TOP: u32 = 0x0097_A9A0;
-const GLASS_BOTTOM: u32 = 0x0087_9B92;
-const INK: u32 = 0x0032_3640;
-const CAP_TOP: u32 = 0x00F8_F9FB;
-const CAP_BOTTOM: u32 = 0x00D3_D6DE;
-const CAP_EDGE: u32 = 0x0075_7B87;
-const ARROW: u32 = 0x0046_4B56;
-const ORANGE: u32 = 0x00F4_6A14;
+/// Original product photograph used as the shell backdrop.
+pub(super) const PHOTO: Option<&'static [u8]> = Some(include_bytes!("../../../../res/T800.png"));
+
+/// Two-page electromagnetic touch board (left page + right page).
+pub(super) const BOARD: Option<Rect> = Some(Rect {
+    x: 87,
+    y: 59,
+    width: 1258,
+    height: 856,
+});
+
+// T800 firmware key codes (from the board's keypad tables).
+const KEY_REPEAT: u8 = 0x00; // 复读 / 对比播放
+const KEY_SPEED: u8 = 0x02; // 语速 / 切换
+const KEY_VOL_UP: u8 = 0x03; // 音量+
+const KEY_VOL_DOWN: u8 = 0x04; // 音量-
+const KEY_PREV: u8 = 0x05; // 上一页
+const KEY_NEXT: u8 = 0x06; // 下一页
+const KEY_TUTOR: u8 = 0x0A; // 辅导讲解 (帮助)
+const KEY_FOLLOW: u8 = 0x0D; // 跟读
+const KEY_MENU: u8 = 0x9D; // 主菜单 / 返回
+
+const POWER_TOP: u32 = 0x00F6_F7FA;
+const POWER_BOTTOM: u32 = 0x00E2_E4EA;
+const POWER_EDGE: u32 = 0x00A6_ABB4;
+const POWER_INK: u32 = 0x0038_3C45;
 
 pub(super) fn draw(canvas: &mut Canvas) -> Vec<KeyRegion> {
     let mut keys = Vec::new();
-    kit::body(canvas, DEVICE, 120, BODY_TOP, BODY_BOTTOM, BODY_EDGE);
-    kit::text(canvas, "步步高", 600, 86, 54, INK);
 
-    let bezel = Rect {
-        x: 130,
-        y: 120,
-        width: 940,
-        height: 1230,
-    };
-    kit::screen(
-        canvas,
-        bezel,
-        64,
-        BEZEL,
-        BEZEL_EDGE,
-        GLASS,
-        40,
-        GLASS_TOP,
-        GLASS_BOTTOM,
+    // Power switch: the real one sits on the top edge, so draw a small cap
+    // in the free white corner above the speaker grille.
+    let power = Rect::centered(1524, 24, 46, 24);
+    canvas.rounded_vgrad(power, 12, POWER_TOP, POWER_BOTTOM);
+    canvas.rounded_ring(power, 12, 2, POWER_EDGE);
+    canvas.text_centered("开关", 1524, 24, 16, POWER_INK);
+    add_key_code(
+        &mut keys,
+        BbkKey::OnOff,
+        POINTREAD_POWER_KEY,
+        1524,
+        24,
+        46,
+        24,
     );
 
-    // Five-way pad below the screen.
-    let (pad_x, pad_y) = (390, 1480);
-    canvas.ellipse_vgrad(pad_x, pad_y, 128, 128, CAP_TOP, CAP_BOTTOM);
-    canvas.ellipse_ring(pad_x, pad_y, 128, 128, 6, CAP_EDGE);
-    canvas.ellipse_vgrad(pad_x, pad_y, 52, 52, 0x00EA_ECF1, 0x00C9_CDD7);
-    canvas.ellipse_ring(pad_x, pad_y, 52, 52, 4, CAP_EDGE);
-    for (dx, dy) in [(0, -1), (0, 1), (-1, 0), (1, 0)] {
-        canvas.triangle(pad_x + dx * 90, pad_y + dy * 90, 18, (dx, dy), ARROW);
-    }
-    add_key_code(
-        &mut keys,
-        BbkKey::Up,
-        Key::Up as u8,
-        pad_x,
-        pad_y - 90,
-        88,
-        84,
-    );
-    add_key_code(
-        &mut keys,
-        BbkKey::Down,
-        Key::Down as u8,
-        pad_x,
-        pad_y + 90,
-        88,
-        84,
-    );
-    add_key_code(
-        &mut keys,
-        BbkKey::Left,
-        Key::Left as u8,
-        pad_x - 90,
-        pad_y,
-        84,
-        88,
-    );
-    add_key_code(
-        &mut keys,
-        BbkKey::Right,
-        Key::Right as u8,
-        pad_x + 90,
-        pad_y,
-        84,
-        88,
-    );
-    add_key_code(
-        &mut keys,
-        BbkKey::Enter,
-        Key::Ok as u8,
-        pad_x,
-        pad_y,
-        86,
-        86,
-    );
+    // Speaker grille volume keys: "−" lower left, "+" upper right.
+    add_key_code(&mut keys, BbkKey::Down, KEY_VOL_DOWN, 1417, 266, 36, 36);
+    add_key_code(&mut keys, BbkKey::Up, KEY_VOL_UP, 1533, 204, 36, 36);
 
-    // Exit key to the right of the pad.
-    let cancel = Rect {
-        x: 700,
-        y: 1430,
-        width: 260,
-        height: 120,
-    };
-    canvas.rounded_vgrad(cancel, 60, 0x00FF_8A3A, ORANGE);
-    canvas.rounded_ring(cancel, 60, 5, 0x00A8_4608);
-    kit::text(canvas, "退出", 830, 1490, 52, 0x00FF_FFFF);
-    add_key_code(
-        &mut keys,
-        BbkKey::Exit,
-        Key::Cancel as u8,
-        830,
-        1490,
-        260,
-        120,
-    );
+    // Top recitation cluster.
+    add_key_code(&mut keys, BbkKey::Enter, KEY_REPEAT, 1501, 288, 46, 28);
+    add_key_code(&mut keys, BbkKey::Key2, KEY_FOLLOW, 1457, 318, 46, 28);
+    add_key_code(&mut keys, BbkKey::Key6, KEY_REPEAT, 1515, 333, 44, 28);
 
-    // Power key on the top edge.
-    let power = Rect {
-        x: 880,
-        y: 42,
-        width: 190,
-        height: 78,
-    };
-    canvas.rounded_vgrad(power, 39, CAP_TOP, CAP_BOTTOM);
-    canvas.rounded_ring(power, 39, 4, CAP_EDGE);
-    kit::text(canvas, "开关", 975, 81, 34, INK);
-    add_key_code(&mut keys, BbkKey::OnOff, Key::Power as u8, 975, 81, 190, 78);
+    // Below the LCD.
+    add_key_code(&mut keys, BbkKey::Enter, KEY_REPEAT, 1455, 639, 48, 30);
+    add_key_code(&mut keys, BbkKey::Help, KEY_TUTOR, 1503, 668, 46, 28);
 
-    kit::text(canvas, "T800", 600, 1648, 44, 0x0072_7885);
+    // Round mode key and the diamond cluster.
+    add_key_code(&mut keys, BbkKey::EcSw, KEY_SPEED, 1420, 708, 42, 42);
+    add_key_code(&mut keys, BbkKey::HomeMenu, KEY_SPEED, 1443, 757, 40, 26);
+    add_key_code(&mut keys, BbkKey::Left, KEY_PREV, 1424, 797, 32, 46);
+    add_key_code(&mut keys, BbkKey::Right, KEY_NEXT, 1471, 797, 32, 46);
+    add_key_code(&mut keys, BbkKey::Exit, KEY_MENU, 1443, 833, 40, 26);
+
+    // Volume rocker: "− 音量 +".
+    add_key_code(&mut keys, BbkKey::Down, KEY_VOL_DOWN, 1430, 875, 56, 42);
+    add_key_code(&mut keys, BbkKey::Up, KEY_VOL_UP, 1495, 875, 56, 42);
+
     keys
 }

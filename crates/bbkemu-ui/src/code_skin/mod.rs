@@ -1214,9 +1214,28 @@ pub(super) struct NewShell {
     pub(super) device: Rect,
     pub(super) glass: Rect,
     pub(super) colour: bool,
-    /// Original model photograph (PNG) used as the shell backdrop, if any.
+    /// Original model photograph (PNG) used as the shell backdrop.
     pub(super) photo: Option<&'static [u8]>,
+    /// Source-space rectangle of the two-page touch board, if the model has one.
+    pub(super) board: Option<Rect>,
     pub(super) draw: fn(&mut Canvas) -> Vec<KeyRegion>,
+}
+
+/// Cell of the point-reading electromagnetic board for a point in the
+/// 748x500 two-page board space (left page 0..374, right page 374..748).
+/// Calibrated against the 54x72 grid the firmware scans.
+pub(super) fn board_cell(px: f64, py: f64) -> (u32, u32) {
+    let (bx, by) = if px < 374.0 {
+        let bx = ((px - 55.81) / 11.685).floor() as i64;
+        let by = ((py - 32.56) / 5.777).floor() as i64;
+        (bx.clamp(0, 26), by)
+    } else {
+        let rx = px - 374.0;
+        let bx = 27 + ((rx + 7.39) / 12.494).floor() as i64;
+        let by = ((py + 0.18) / 6.476).floor() as i64;
+        (bx.clamp(27, 53), by)
+    };
+    (bx as u32, by.clamp(0, 71) as u32)
 }
 
 macro_rules! new_shells {
@@ -1230,6 +1249,7 @@ macro_rules! new_shells {
                     glass: $module::GLASS,
                     colour: $module::COLOUR,
                     photo: None,
+                    board: None,
                     draw: $module::draw,
                 }),)*
                 "A100" => Some(NewShell {
@@ -1238,7 +1258,26 @@ macro_rules! new_shells {
                     glass: bbk_a100::GLASS,
                     colour: bbk_a100::COLOUR,
                     photo: bbk_a100::PHOTO,
+                    board: None,
                     draw: bbk_a100::draw,
+                }),
+                "T800" => Some(NewShell {
+                    source: bbk_t800::SOURCE,
+                    device: bbk_t800::DEVICE,
+                    glass: bbk_t800::GLASS,
+                    colour: bbk_t800::COLOUR,
+                    photo: bbk_t800::PHOTO,
+                    board: bbk_t800::BOARD,
+                    draw: bbk_t800::draw,
+                }),
+                "T900" => Some(NewShell {
+                    source: bbk_t900::SOURCE,
+                    device: bbk_t900::DEVICE,
+                    glass: bbk_t900::GLASS,
+                    colour: bbk_t900::COLOUR,
+                    photo: bbk_t900::PHOTO,
+                    board: bbk_t900::BOARD,
+                    draw: bbk_t900::draw,
                 }),
                 _ => None,
             }
@@ -1263,8 +1302,6 @@ new_shells! {
     bbk3680 => "3680",
     bbk3289 => "3289",
     bbk3288 => "3288",
-    bbk_t800 => "T800",
-    bbk_t900 => "T900",
 }
 
 /// Draw the 9388 shell. Like the 9588 it runs its own JZ47x0 machine and has

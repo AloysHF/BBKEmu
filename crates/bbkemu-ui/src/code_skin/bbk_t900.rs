@@ -1,166 +1,98 @@
-//! Code-drawn BBK T900 point-reading pen shell.
+//! BBK T900 point-reading machine shell.
 //!
-//! A landscape studio rendering in its own source space: a white slab with a
-//! 320x240 colour panel, a five-way pad, an exit key and the power key. Key
-//! codes are `bbkemu_core::bbk9588::soc::Key` discriminants.
+//! The shell is the original product photograph (`res/T900.png`, 1552x948)
+//! embedded as the backdrop: the open book panel, the mint control strip, its
+//! speaker grille, printed keys and the LCD bezel are pixel-accurate. This
+//! module registers the clickable regions on the strip; their codes are the
+//! T900 firmware key codes (`0x00..=0x0D`) that the 74HC595/GPIO key matrix
+//! scans, plus [`POINTREAD_POWER_KEY`] for the power key. The two-page touch
+//! board is reported through [`BOARD`] so a click on a printed page becomes a
+//! board cell.
 
-use bbkemu_core::bbk9588::soc::Key;
+use bbkemu_core::bbk9588::soc::POINTREAD_POWER_KEY;
 use bbkemu_core::input::BbkKey;
 
-use super::kit;
 use super::{add_key_code, Canvas, KeyRegion, Rect};
 
-pub(super) const SOURCE: (usize, usize) = (1800, 1300);
+pub(super) const SOURCE: (usize, usize) = (1552, 948);
+
+/// Alpha-trimmed silhouette of the photograph (x 1..1551, y 1..945).
 pub(super) const DEVICE: Rect = Rect {
-    x: 10,
-    y: 10,
-    width: 1780,
-    height: 1280,
+    x: 1,
+    y: 1,
+    width: 1551,
+    height: 945,
 };
+
+/// Active 320x240 panel inside the black LCD glass.
 pub(super) const GLASS: Rect = Rect {
-    x: 180,
-    y: 140,
-    width: 1000,
-    height: 750,
+    x: 1324,
+    y: 405,
+    width: 187,
+    height: 140,
 };
+
 pub(super) const COLOUR: bool = true;
 
-const BODY_TOP: u32 = 0x00F5_F6F9;
-const BODY_BOTTOM: u32 = 0x00DD_DFE6;
-const BODY_EDGE: u32 = 0x00A4_A9B3;
-const BEZEL: u32 = 0x0020_2328;
-const BEZEL_EDGE: u32 = 0x0008_0A0D;
-const GLASS_TOP: u32 = 0x0097_A9A0;
-const GLASS_BOTTOM: u32 = 0x0087_9B92;
-const INK: u32 = 0x0032_3640;
-const CAP_TOP: u32 = 0x00F8_F9FB;
-const CAP_BOTTOM: u32 = 0x00D3_D6DE;
-const CAP_EDGE: u32 = 0x0075_7B87;
-const ARROW: u32 = 0x0046_4B56;
-const ORANGE: u32 = 0x00F4_6A14;
+/// Original product photograph used as the shell backdrop.
+pub(super) const PHOTO: Option<&'static [u8]> = Some(include_bytes!("../../../../res/T900.png"));
+
+/// Two-page electromagnetic touch board (left page + right page).
+pub(super) const BOARD: Option<Rect> = Some(Rect {
+    x: 37,
+    y: 42,
+    width: 1229,
+    height: 851,
+});
+
+// T900 firmware key codes (from the board's 2x7 key matrix tables).
+const KEY_VOL_UP: u8 = 0x00; // 音量+
+const KEY_TEST: u8 = 0x01; // 测验
+const KEY_MORNING: u8 = 0x02; // 早晚听
+const KEY_WORDS: u8 = 0x03; // 背单词
+const KEY_VOL_DOWN: u8 = 0x04; // 音量-
+const KEY_STUDY: u8 = 0x05; // 学习
+const KEY_REPEAT: u8 = 0x06; // 复读
+const KEY_PARENT: u8 = 0x07; // 家长助手
+const KEY_BOOK: u8 = 0x09; // 选书
+const KEY_TEXT: u8 = 0x0A; // 听课文
+const KEY_DICTATION: u8 = 0x0B; // 听写
+const KEY_PHONICS: u8 = 0x0C; // 发音练习
+const KEY_PANEL: u8 = 0x0D; // 面板
 
 pub(super) fn draw(canvas: &mut Canvas) -> Vec<KeyRegion> {
+    let _ = canvas;
     let mut keys = Vec::new();
-    kit::body(canvas, DEVICE, 120, BODY_TOP, BODY_BOTTOM, BODY_EDGE);
 
-    let bezel = Rect {
-        x: 145,
-        y: 105,
-        width: 1070,
-        height: 820,
-    };
-    kit::screen(
-        canvas,
-        bezel,
-        64,
-        BEZEL,
-        BEZEL_EDGE,
-        GLASS,
-        40,
-        GLASS_TOP,
-        GLASS_BOTTOM,
-    );
-
-    kit::text(canvas, "步步高", 1500, 220, 58, INK);
-    kit::text(canvas, "T900", 1500, 320, 46, 0x0072_7885);
-    canvas.ellipse(1500, 520, 120, 120, 0x00C9_CDD7);
-    canvas.ellipse_ring(1500, 520, 120, 120, 6, CAP_EDGE);
-    for (offset, radius) in [(0, 86), (40, 66), (80, 46)] {
-        canvas.ellipse(1500, 520, radius, radius, 0x0034_3841 + offset);
-    }
-
-    // Five-way pad under the panel.
-    let (pad_x, pad_y) = (360, 1100);
-    canvas.ellipse_vgrad(pad_x, pad_y, 132, 132, CAP_TOP, CAP_BOTTOM);
-    canvas.ellipse_ring(pad_x, pad_y, 132, 132, 6, CAP_EDGE);
-    canvas.ellipse_vgrad(pad_x, pad_y, 52, 52, 0x00EA_ECF1, 0x00C9_CDD7);
-    canvas.ellipse_ring(pad_x, pad_y, 52, 52, 4, CAP_EDGE);
-    for (dx, dy) in [(0, -1), (0, 1), (-1, 0), (1, 0)] {
-        canvas.triangle(pad_x + dx * 92, pad_y + dy * 92, 18, (dx, dy), ARROW);
-    }
-    add_key_code(
-        &mut keys,
-        BbkKey::Up,
-        Key::Up as u8,
-        pad_x,
-        pad_y - 92,
-        90,
-        84,
-    );
-    add_key_code(
-        &mut keys,
-        BbkKey::Down,
-        Key::Down as u8,
-        pad_x,
-        pad_y + 92,
-        90,
-        84,
-    );
-    add_key_code(
-        &mut keys,
-        BbkKey::Left,
-        Key::Left as u8,
-        pad_x - 92,
-        pad_y,
-        84,
-        90,
-    );
-    add_key_code(
-        &mut keys,
-        BbkKey::Right,
-        Key::Right as u8,
-        pad_x + 92,
-        pad_y,
-        84,
-        90,
-    );
-    add_key_code(
-        &mut keys,
-        BbkKey::Enter,
-        Key::Ok as u8,
-        pad_x,
-        pad_y,
-        86,
-        86,
-    );
-
-    let cancel = Rect {
-        x: 650,
-        y: 1040,
-        width: 260,
-        height: 120,
-    };
-    canvas.rounded_vgrad(cancel, 60, 0x00FF_8A3A, ORANGE);
-    canvas.rounded_ring(cancel, 60, 5, 0x00A8_4608);
-    kit::text(canvas, "退出", 780, 1100, 52, 0x00FF_FFFF);
-    add_key_code(
-        &mut keys,
-        BbkKey::Exit,
-        Key::Cancel as u8,
-        780,
-        1100,
-        260,
-        120,
-    );
-
-    let power = Rect {
-        x: 1480,
-        y: 40,
-        width: 190,
-        height: 78,
-    };
-    canvas.rounded_vgrad(power, 39, CAP_TOP, CAP_BOTTOM);
-    canvas.rounded_ring(power, 39, 4, CAP_EDGE);
-    kit::text(canvas, "开关", 1575, 79, 34, INK);
+    // Top row: power pill and the "− +" volume rocker.
     add_key_code(
         &mut keys,
         BbkKey::OnOff,
-        Key::Power as u8,
-        1575,
-        79,
-        190,
-        78,
+        POINTREAD_POWER_KEY,
+        1337,
+        171,
+        50,
+        30,
     );
+    add_key_code(&mut keys, BbkKey::Down, KEY_VOL_DOWN, 1427, 172, 48, 34);
+    add_key_code(&mut keys, BbkKey::Up, KEY_VOL_UP, 1479, 172, 48, 34);
+
+    // Keys above the LCD.
+    add_key_code(&mut keys, BbkKey::Key3, KEY_DICTATION, 1366, 367, 42, 36);
+    add_key_code(&mut keys, BbkKey::Key8, KEY_PARENT, 1414, 341, 52, 36);
+    add_key_code(&mut keys, BbkKey::Key7, KEY_MORNING, 1481, 365, 56, 32);
+
+    // Keys below the LCD.
+    add_key_code(&mut keys, BbkKey::B, KEY_BOOK, 1371, 584, 52, 32);
+    add_key_code(&mut keys, BbkKey::Exit, KEY_PANEL, 1422, 611, 50, 28);
+    add_key_code(&mut keys, BbkKey::Enter, KEY_REPEAT, 1478, 585, 56, 40);
+
+    // Bottom deck: four diamond keys around the round 学习 key.
+    add_key_code(&mut keys, BbkKey::Key1, KEY_STUDY, 1473, 781, 52, 52);
+    add_key_code(&mut keys, BbkKey::Key4, KEY_WORDS, 1364, 792, 64, 44);
+    add_key_code(&mut keys, BbkKey::Key5, KEY_TEST, 1422, 801, 46, 50);
+    add_key_code(&mut keys, BbkKey::Key2, KEY_TEXT, 1338, 842, 44, 50);
+    add_key_code(&mut keys, BbkKey::Key6, KEY_PHONICS, 1401, 852, 48, 52);
 
     keys
 }
