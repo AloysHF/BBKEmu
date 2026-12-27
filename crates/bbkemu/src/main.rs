@@ -52,8 +52,8 @@ struct Cli {
     #[arg(short, long)]
     fullscreen: bool,
 
-    /// Firmware models: 4980, 4988, 5980, 6988, 7980, 9188, 9288, 9288S, 9288T, 9388, 9588, 9688.
-    /// Shell previews: A100, 3288, 3289, 3680, 3980, 3988, 4668, 4680, 5988, 6980.
+    /// Firmware models: 4980, 4988, 5980, 6988, 7980, 9188, 9288, 9288S, 9288T, 9388, 9588, 9688, A100.
+    /// Shell previews: 3288, 3289, 3680, 3980, 3988, 4668, 4680, 5988, 6980.
     #[arg(short, long, default_value = "4980")]
     model: String,
 
@@ -175,10 +175,31 @@ fn main() -> Result<()> {
         return App::new(&cli, bbk_model, None, Some(skin), PathBuf::new(), None).run();
     }
     let is_7980 = bbk_model.id == model::MODEL_7980.id;
+    let is_a100 = bbk_model.id == model::MODEL_A100.id;
     let is_jz47x0 = bbk_model.id == model::MODEL_9588.id || bbk_model.id == model::MODEL_9388.id;
 
     log::info!("Creating emulator...");
-    let (mut machine, save_path, flash_path) = if bbk_model.id == "9688" {
+    let (mut machine, save_path, flash_path) = if is_a100 {
+        if cli.game.is_some() {
+            anyhow::bail!(
+                "the A100 runs its own firmware and has no game-card slot; \
+                 run it without a GAME argument"
+            );
+        }
+        let loaded = firmware::load_a100(&cli.system_dir)
+            .map_err(|error| anyhow::anyhow!("{}: {error}", bbk_model.name))?;
+        log::info!(
+            "Firmware: {} bytes ROM, {} bytes flash, {} bytes RAM",
+            loaded.rom.len(),
+            loaded.flash.len(),
+            loaded.ram.len()
+        );
+        (
+            Machine::new_a100(loaded.rom, loaded.flash, loaded.ram),
+            PathBuf::new(),
+            None,
+        )
+    } else if bbk_model.id == "9688" {
         if cli.game.is_some() {
             anyhow::bail!("9688 takes no GAME argument")
         }

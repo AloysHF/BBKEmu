@@ -302,9 +302,8 @@ pub const MODEL_9288S: BbkModel = BbkModel {
 };
 
 /// BBK 下载王 A100. A monochrome flip-top dictionary with a 160x96 panel
-/// and a QWERTY/calculator keyboard. Its board is not wired up yet, so only
-/// the id, name and panel size are meaningful; the measured shell provides
-/// the photo backdrop and clickable key regions.
+/// and a QWERTY/calculator keyboard. Its board runs its own firmware from a
+/// program ROM, a flash chip and an initial RAM image.
 pub const MODEL_A100: BbkModel = BbkModel {
     id: "A100",
     name: "A100",
@@ -321,7 +320,7 @@ impl BbkModel {
     pub fn is_shell_only(&self) -> bool {
         matches!(
             self.id,
-            "A100" | "3288" | "3289" | "3680" | "3980" | "3988" | "4668" | "4680" | "5988" | "6980"
+            "3288" | "3289" | "3680" | "3980" | "3988" | "4668" | "4680" | "5988" | "6980"
         )
     }
 
@@ -384,11 +383,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a100_is_registered_as_a_shell_only_model() {
+    fn a100_is_registered_as_an_emulated_model() {
         let a100 = from_id("A100").expect("A100 is registered");
         assert_eq!((a100.id, a100.name), ("A100", "A100"));
         assert_eq!((a100.lcd_width, a100.lcd_height), (160, 96));
-        assert!(a100.is_shell_only());
+        assert!(!a100.is_shell_only());
         assert!(std::ptr::eq(from_id("a100").unwrap(), &MODEL_A100));
     }
 }

@@ -242,7 +242,7 @@ struct RetroVariable {
 unsafe impl Sync for RetroVariable {}
 
 const MODEL_OPTION: &CStr =
-    c"BBK Model; 4980|4988|5980|6988|7980|9588|9388|9188|9288|9288S|9288T|9688";
+    c"BBK Model; 4980|4988|5980|6988|7980|9588|9388|9188|9288|9288S|9288T|9688|A100";
 
 /// Core options in the libretro `Label; choice1|choice2` format.
 ///
@@ -1020,6 +1020,7 @@ pub unsafe extern "C" fn retro_load_game(info: *const RetroGameInfo) -> bool {
         let bbk_model = selected_model();
         let is_7980 = bbk_model.id == model::MODEL_7980.id;
         let is_jz47x0 = matches!(bbk_model.id, "9588" | "9388" | "9688");
+        let is_a100 = bbk_model.id == model::MODEL_A100.id;
 
         let content_path = if info.is_null() || (*info).path.is_null() {
             None
@@ -1044,8 +1045,26 @@ pub unsafe extern "C" fn retro_load_game(info: *const RetroGameInfo) -> bool {
         let needs_model = EMULATOR
             .as_ref()
             .is_none_or(|machine| machine.model().id != bbk_model.id);
-        if needs_model || is_7980 || is_jz47x0 || bbk_model.is_s1c33() || bbk_model.id == "9188" {
-            let machine = if bbk_model.id == "9688" {
+        if needs_model
+            || is_7980
+            || is_jz47x0
+            || is_a100
+            || bbk_model.is_s1c33()
+            || bbk_model.id == "9188"
+        {
+            let machine = if is_a100 {
+                let loaded = firmware_root()
+                    .ok_or_else(|| {
+                        "the frontend did not report a system directory\n\
+                         Copy A100.ROM, FLASH.ROM and RAM.ROM into <system>/bbkemu/A100."
+                            .to_owned()
+                    })
+                    .and_then(|dir| firmware::load_a100(&dir));
+                match loaded {
+                    Ok(firmware) => Machine::new_a100(firmware.rom, firmware.flash, firmware.ram),
+                    Err(message) => return fail(&format!("BBKEmu: {message}")),
+                }
+            } else if bbk_model.id == "9688" {
                 match firmware_root()
                     .ok_or_else(|| "Missing system directory".to_string())
                     .and_then(|dir| Machine::boot_9688(&dir, content.take()))

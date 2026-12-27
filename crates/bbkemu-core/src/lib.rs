@@ -4,6 +4,7 @@
 //! A-series machines (4980, 4988, 5980) live at the crate root; the 7980 is a
 //! different design and keeps its own module tree under [`bbk7980`].
 
+pub mod a100;
 pub mod audio;
 pub mod bbk7980;
 mod bbk9188;

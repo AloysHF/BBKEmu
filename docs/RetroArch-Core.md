@@ -86,7 +86,7 @@ applies on content load.
 
 | Option | Values | Default | Effect |
 |---|---|---|---|
-| BBK Model | 4980, 4988, 5980, 6988, 7980, 9188, 9288, 9288S, 9288T, 9688, 9588, 9388 | 4980 | Machine to emulate; selects the `bbkemu/<model>/` firmware folder |
+| BBK Model | 4980, 4988, 5980, 6988, 7980, 9188, 9288, 9288S, 9288T, 9688, 9588, 9388, A100 | 4980 | Machine to emulate; selects the `bbkemu/<model>/` firmware folder |
 | Device Shell (Full Keyboard) | enabled, disabled | enabled | Show the full device shell with its on-screen keys or only the bare LCD (L3 toggles live) |
 | Swap LCD Width/Height | portrait, landscape | portrait | Swap display dimensions for landscape orientation |
 | CPU Clock Rate | 0.25, 0.50, 0.75, 1.00, 1.50, 2.00, 3.00, 4.00, 8.00 | 1.00 | CPU speed multiplier |
@@ -99,7 +99,8 @@ Selects the machine and, with it, the firmware folder. The A-series models load
 `8.BIN` and `E.BIN` and run a `.gam` card. The 7980 loads `syscode.bin` from
 `system/bbkemu/7980/`, boots its own firmware, and takes the content file as a
 NAND image when one is supplied — start it without content, or with a NAND
-dump, rather than with a `.gam`.
+dump, rather than with a `.gam`. The A100 loads `A100.ROM`, `FLASH.ROM` and
+`RAM.ROM` from `system/bbkemu/A100/` and also starts without content.
 
 Only video and input are wired up for the 7980 so far: save states, cheats,
 audio and the CPU/timer rate options apply to the A-series only.

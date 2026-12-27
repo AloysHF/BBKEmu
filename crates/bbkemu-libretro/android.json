@@ -9,7 +9,9 @@
   },
   "short_name": "BBK",
   "manufacturer": "BBK Electronics",
-  "supported_extensions": ["gam"],
+  "supported_extensions": [
+    "gam"
+  ],
   "save_state_format": 1,
   "firmware": [
     {
@@ -164,6 +166,30 @@
         "en": "Export the system data using bbk-emu --model 9688 --export-retrodroid DIR.",
         "zh": "用 bbk-emu --model 9688 --export-retrodroid DIR 导出系统数据。"
       }
+    },
+    {
+      "file": "bbkemu/A100/A100.ROM",
+      "required": false,
+      "hint": {
+        "en": "A100 program ROM (8 MiB); needed when the A100 model is selected.",
+        "zh": "A100 系统程序 ROM（8 MiB），选择 A100 机型时需要。"
+      }
+    },
+    {
+      "file": "bbkemu/A100/FLASH.ROM",
+      "required": false,
+      "hint": {
+        "en": "A100 flash image (2 MiB); needed when the A100 model is selected.",
+        "zh": "A100 闪存镜像（2 MiB），选择 A100 机型时需要。"
+      }
+    },
+    {
+      "file": "bbkemu/A100/RAM.ROM",
+      "required": false,
+      "hint": {
+        "en": "A100 initial RAM image (32 KiB); needed when the A100 model is selected.",
+        "zh": "A100 初始内存镜像（32 KiB），选择 A100 机型时需要。"
+      }
     }
   ],
   "input": {
@@ -198,7 +224,8 @@
         "9288",
         "9288S",
         "9288T",
-        "9688"
+        "9688",
+        "A100"
       ],
       "game_values": [
         "4980",

@@ -5,7 +5,7 @@
 //! bezel, the function clusters and the full QWERTY/calculator keyboard are
 //! pixel-accurate. This module registers the clickable key regions on top of
 //! the photograph; each region carries a `BbkKey` code so key highlights and
-//! future board input can share the same layout.
+//! the A100 board's input mapping share the same layout.
 //!
 //! The codes are physical-key identifiers in `BbkKey`'s code space, assigned
 //! so every printed key on the device has a distinct hit region.
