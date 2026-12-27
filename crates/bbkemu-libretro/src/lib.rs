@@ -71,6 +71,14 @@ const RETROK_LEFT: u32 = 276;
 const RETROK_A: u32 = 97;
 const RETROK_Z: u32 = 122;
 const RETROK_0: u32 = 48;
+const RETROK_1: u32 = 49;
+const RETROK_2: u32 = 50;
+const RETROK_3: u32 = 51;
+const RETROK_4: u32 = 52;
+const RETROK_5: u32 = 53;
+const RETROK_6: u32 = 54;
+const RETROK_7: u32 = 55;
+const RETROK_8: u32 = 56;
 const RETROK_9: u32 = 57;
 const RETROK_BACKSPACE: u32 = 8;
 const RETROK_DELETE: u32 = 127;
@@ -78,6 +86,21 @@ const RETROK_PAGEUP: u32 = 280;
 const RETROK_PAGEDOWN: u32 = 281;
 /// SDL 1.2 `SDLK_F1`, i.e. the RetroArch `RETROK_F1` value.
 const RETROK_F1: u32 = 282;
+const RETROK_F2: u32 = 283;
+const RETROK_F3: u32 = 284;
+const RETROK_F4: u32 = 285;
+const RETROK_F6: u32 = 287;
+const RETROK_F7: u32 = 288;
+const RETROK_F8: u32 = 289;
+const RETROK_F9: u32 = 290;
+const RETROK_F10: u32 = 291;
+const RETROK_F11: u32 = 292;
+const RETROK_F12: u32 = 293;
+const RETROK_CAPSLOCK: u32 = 301;
+const RETROK_RSHIFT: u32 = 303;
+const RETROK_LSHIFT: u32 = 304;
+const RETROK_RCTRL: u32 = 305;
+const RETROK_LCTRL: u32 = 306;
 
 // libretro input constants
 const RETRO_DEVICE_JOYPAD: u32 = 1;
@@ -242,7 +265,7 @@ struct RetroVariable {
 unsafe impl Sync for RetroVariable {}
 
 const MODEL_OPTION: &CStr =
-    c"BBK Model; 4980|4988|5980|6988|7980|9588|9388|9188|9288|9288S|9288T|9688";
+    c"BBK Model; 4980|4988|5980|6988|7980|9588|9388|9188|9288|9288S|9288T|9688|A100";
 
 /// Core options in the libretro `Label; choice1|choice2` format.
 ///
@@ -449,6 +472,22 @@ fn persist_flash_image() {
     let Some(path) = (unsafe { FLASH_IMAGE_PATH.clone() }) else {
         return;
     };
+    if let Some(flash) = (unsafe { EMULATOR.as_ref() }).and_then(Machine::a100_flash) {
+        if let Some(parent) = path.parent() {
+            if let Err(error) = std::fs::create_dir_all(parent) {
+                log::warn!(
+                    "Failed to create save directory {}: {error}",
+                    parent.display()
+                );
+                return;
+            }
+        }
+        match std::fs::write(&path, flash) {
+            Ok(()) => log::info!("Flash image written to {}", path.display()),
+            Err(error) => log::warn!("Failed to write flash image {}: {error}", path.display()),
+        }
+        return;
+    }
     let Some(emu) = (unsafe { EMULATOR.as_ref() }).and_then(Machine::emulator) else {
         return;
     };
@@ -868,6 +907,81 @@ fn map_keyboard_to_bbk_key(keycode: u32) -> Option<BbkKey> {
     }
 }
 
+/// RetroArch keyboard layout for the A100, following the legends printed on
+/// the device (the digit keys share the letter keys printed with digits).
+fn map_keyboard_to_a100_key(keycode: u32) -> Option<BbkKey> {
+    use BbkKey::*;
+    const LETTERS: [BbkKey; 26] = [
+        A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q, R, S, T, U, V, W, X, Y, Z,
+    ];
+    match keycode {
+        RETROK_A..=RETROK_Z => Some(LETTERS[(keycode - RETROK_A) as usize]),
+        RETROK_0 => Some(Key9), // 符号 0
+        RETROK_1 => Some(B),    // B1
+        RETROK_2 => Some(N),    // N2
+        RETROK_3 => Some(M),    // M3
+        RETROK_4 => Some(G),    // G4
+        RETROK_5 => Some(H),    // H5
+        RETROK_6 => Some(J),    // J6
+        RETROK_7 => Some(T),    // T7
+        RETROK_8 => Some(Y),    // Y8
+        RETROK_9 => Some(U),    // U9
+        RETROK_F1 => Some(Help),
+        RETROK_F2 => Some(Ce),
+        RETROK_F3 => Some(OnOff),
+        RETROK_F4 => Some(EcSw),
+        RETROK_F6 => Some(EcSj),
+        RETROK_F7 => Some(HomeMenu),
+        RETROK_F8 => Some(Key1),
+        RETROK_F9 => Some(Insert),
+        RETROK_F10 => Some(Del),
+        RETROK_F11 => Some(Modify),
+        RETROK_F12 => Some(Search),
+        RETROK_ESCAPE | RETROK_BACKSPACE => Some(Exit),
+        RETROK_RETURN => Some(Enter),
+        RETROK_SPACE => Some(Space),
+        RETROK_DELETE => Some(Del),
+        RETROK_LEFT => Some(Left),
+        RETROK_RIGHT => Some(Right),
+        RETROK_UP => Some(Up),
+        RETROK_DOWN => Some(Down),
+        RETROK_PAGEUP => Some(PgUp),
+        RETROK_PAGEDOWN => Some(PgDn),
+        RETROK_LCTRL | RETROK_RCTRL => Some(Input),
+        RETROK_CAPSLOCK => Some(Key5),
+        RETROK_LSHIFT | RETROK_RSHIFT => Some(Zy),
+        _ => None,
+    }
+}
+
+#[test]
+fn a100_keyboard_lookup_follows_printed_legends() {
+    for (code, expected) in [
+        (282, BbkKey::Help),
+        (283, BbkKey::Ce),
+        (284, BbkKey::OnOff),
+        (285, BbkKey::EcSw),
+        (287, BbkKey::EcSj),
+        (288, BbkKey::HomeMenu),
+        (289, BbkKey::Key1),
+        (290, BbkKey::Insert),
+        (291, BbkKey::Del),
+        (292, BbkKey::Modify),
+        (293, BbkKey::Search),
+        (48, BbkKey::Key9),
+        (49, BbkKey::B),
+        (55, BbkKey::T),
+        (27, BbkKey::Exit),
+        (8, BbkKey::Exit),
+        (306, BbkKey::Input),
+        (301, BbkKey::Key5),
+        (304, BbkKey::Zy),
+    ] {
+        assert_eq!(map_keyboard_to_a100_key(code), Some(expected));
+    }
+    assert_eq!(map_keyboard_to_a100_key(286), None, "F5 is unassigned");
+}
+
 #[test]
 fn keyboard_lookup_and_navigation() {
     for (code, expected) in [
@@ -918,7 +1032,12 @@ unsafe extern "C" fn keyboard_callback(
     HELD_KEYCODE = keycode;
 
     if let Some(ref mut machine) = EMULATOR {
-        if let Some(bbk_key) = map_keyboard_to_bbk_key(keycode) {
+        let key = if machine.model().id == model::MODEL_A100.id {
+            map_keyboard_to_a100_key(keycode)
+        } else {
+            map_keyboard_to_bbk_key(keycode)
+        };
+        if let Some(bbk_key) = key {
             machine.key_down(bbk_key);
         }
     }
@@ -1009,7 +1128,8 @@ pub unsafe extern "C" fn retro_load_game(info: *const RetroGameInfo) -> bool {
 
         // The model decides what the content file means, so it has to be known
         // before the file is interpreted: a `.gam` card for the A-series, a
-        // NAND image (or nothing at all) for the 7980.
+        // NAND image (or nothing at all) for the 7980, and nothing at all for
+        // the A100, which boots from its own firmware images.
         #[cfg(target_os = "emscripten")]
         let bbk_model = match model_in_root(Path::new("/")) {
             Ok(Some(model)) => model,
@@ -1020,6 +1140,7 @@ pub unsafe extern "C" fn retro_load_game(info: *const RetroGameInfo) -> bool {
         let bbk_model = selected_model();
         let is_7980 = bbk_model.id == model::MODEL_7980.id;
         let is_jz47x0 = matches!(bbk_model.id, "9588" | "9388" | "9688");
+        let is_a100 = bbk_model.id == model::MODEL_A100.id;
 
         let content_path = if info.is_null() || (*info).path.is_null() {
             None
@@ -1029,6 +1150,13 @@ pub unsafe extern "C" fn retro_load_game(info: *const RetroGameInfo) -> bool {
                 Err(_) => return fail("BBKEmu: the content path is not valid UTF-8."),
             }
         };
+
+        if is_a100 && content_path.is_some() {
+            return fail(
+                "BBKEmu: the A100 runs its own firmware and has no game-card slot.\n\
+                 Start the core without content.",
+            );
+        }
 
         let mut content = match content_path.as_deref() {
             Some(path) => match read_content(Some(path)) {
@@ -1044,8 +1172,62 @@ pub unsafe extern "C" fn retro_load_game(info: *const RetroGameInfo) -> bool {
         let needs_model = EMULATOR
             .as_ref()
             .is_none_or(|machine| machine.model().id != bbk_model.id);
-        if needs_model || is_7980 || is_jz47x0 || bbk_model.is_s1c33() || bbk_model.id == "9188" {
-            let machine = if bbk_model.id == "9688" {
+        if needs_model
+            || is_7980
+            || is_jz47x0
+            || is_a100
+            || bbk_model.is_s1c33()
+            || bbk_model.id == "9188"
+        {
+            let machine = if is_a100 {
+                let loaded = firmware_root()
+                    .ok_or_else(|| {
+                        "the frontend did not report a system directory\n\
+                         Copy A100.ROM, FLASH.ROM and RAM.ROM into <system>/bbkemu/A100."
+                            .to_owned()
+                    })
+                    .and_then(|dir| firmware::load_a100(&dir));
+                match loaded {
+                    Ok(mut firmware) => {
+                        // The firmware's own flash changes live in the save
+                        // directory, leaving the system copy untouched.
+                        let flash_path = dictionary_flash_path(bbk_model);
+                        if let Some(path) = flash_path.as_deref() {
+                            match std::fs::read(path) {
+                                Ok(image) if image.len() == firmware.flash.len() => {
+                                    firmware.flash = image;
+                                    log_message(
+                                        RETRO_LOG_INFO,
+                                        &format!(
+                                            "BBKEmu: A100 flash restored from {}",
+                                            path.display()
+                                        ),
+                                    );
+                                }
+                                Ok(image) => log_message(
+                                    RETRO_LOG_WARN,
+                                    &format!(
+                                        "BBKEmu: ignoring {}: expected {} bytes, got {}",
+                                        path.display(),
+                                        firmware.flash.len(),
+                                        image.len()
+                                    ),
+                                ),
+                                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                                Err(error) => log_message(
+                                    RETRO_LOG_WARN,
+                                    &format!("BBKEmu: cannot read {}: {error}", path.display()),
+                                ),
+                            }
+                        }
+                        unsafe {
+                            FLASH_IMAGE_PATH = flash_path;
+                        }
+                        Machine::new_a100(firmware.rom, firmware.flash, firmware.ram)
+                    }
+                    Err(message) => return fail(&format!("BBKEmu: {message}")),
+                }
+            } else if bbk_model.id == "9688" {
                 match firmware_root()
                     .ok_or_else(|| "Missing system directory".to_string())
                     .and_then(|dir| Machine::boot_9688(&dir, content.take()))
@@ -1259,6 +1441,13 @@ pub unsafe extern "C" fn retro_load_game(info: *const RetroGameInfo) -> bool {
         if is_7980 {
             apply_joypad_remapping_for_model(bbk_model);
             log_message(RETRO_LOG_INFO, "BBKEmu: 7980 firmware booted");
+            return true;
+        }
+
+        if is_a100 {
+            // Every default joypad button names a key the A100 shell carries.
+            apply_joypad_remapping_for_model(bbk_model);
+            log_message(RETRO_LOG_INFO, "BBKEmu: A100 firmware booted");
             return true;
         }
 
@@ -1878,6 +2067,97 @@ mod save_state_tests {
         assert_eq!(restored.cpu.cycles, state.cpu.cycles);
         assert_eq!(restored.bank_switch.banks, state.bank_switch.banks);
         assert_eq!(restored.bank_sys_d, state.bank_sys_d);
+    }
+}
+
+#[cfg(test)]
+mod a100_load_tests {
+    use super::*;
+    use std::ffi::CString;
+    use std::sync::OnceLock;
+
+    static SYSTEM_DIR: OnceLock<CString> = OnceLock::new();
+    static SAVE_DIR: OnceLock<CString> = OnceLock::new();
+
+    unsafe extern "C" fn env_cb(cmd: u32, data: *mut c_void) -> bool {
+        match cmd {
+            RETRO_ENVIRONMENT_SET_PIXEL_FORMAT | RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS => true,
+            RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY => {
+                let Some(dir) = SYSTEM_DIR.get() else {
+                    return false;
+                };
+                *(data as *mut *const c_char) = dir.as_ptr();
+                true
+            }
+            RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY => {
+                let Some(dir) = SAVE_DIR.get() else {
+                    return false;
+                };
+                *(data as *mut *const c_char) = dir.as_ptr();
+                true
+            }
+            RETRO_ENVIRONMENT_GET_VARIABLE => {
+                let var = &mut *(data as *mut RetroVariable);
+                if CStr::from_ptr(var.key).to_str() == Ok("bbkemu_model") {
+                    var.value = c"A100".as_ptr();
+                    true
+                } else {
+                    false
+                }
+            }
+            RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE => {
+                *(data as *mut bool) = false;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    #[test]
+    #[ignore = "requires BBKEMU_SYSTEM_DIR and the A100 firmware images"]
+    #[allow(static_mut_refs)]
+    fn loads_the_a100_board_without_content() {
+        let root = PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());
+        let save = std::env::temp_dir().join(format!("bbkemu-a100-save-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&save);
+        std::fs::create_dir_all(&save).unwrap();
+        SYSTEM_DIR.get_or_init(|| CString::new(root.to_string_lossy().as_bytes()).unwrap());
+        SAVE_DIR.get_or_init(|| CString::new(save.to_string_lossy().as_bytes()).unwrap());
+        unsafe {
+            retro_set_environment(Some(env_cb));
+            assert!(
+                retro_load_game(std::ptr::null()),
+                "the A100 must load without content"
+            );
+            let machine = EMULATOR.as_ref().expect("machine built");
+            assert_eq!(machine.model().id, "A100");
+            retro_unload_game();
+        }
+        let saved = save.join("bbkemu_A100.flash");
+        assert_eq!(
+            std::fs::metadata(&saved).unwrap().len(),
+            bbkemu_core::a100::bus::FLASH_SIZE as u64,
+            "unloading must persist the A100 flash chip"
+        );
+        let _ = std::fs::remove_dir_all(&save);
+    }
+}
+
+#[cfg(test)]
+mod joypad_tests {
+    use super::*;
+
+    #[test]
+    fn the_a100_joypad_maps_only_to_keys_the_board_accepts() {
+        unsafe {
+            apply_joypad_remapping_for_model(&model::MODEL_A100);
+            for key in JOYK {
+                assert!(
+                    bbkemu_core::a100::input::key_code(key).is_some(),
+                    "{key:?} has no A100 key code"
+                );
+            }
+        }
     }
 }
 

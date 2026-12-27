@@ -6,6 +6,7 @@
 //! main-loop code stays model-neutral; anything A-series-only (cheats, flash
 //! saves, audio) matches on [`Machine::emulator_mut`].
 
+use crate::a100::A100;
 use crate::bbk7980::{self, Bbk7980};
 use crate::bbk9588::machine::Machine as Bbk9588;
 use crate::bbk9588::soc::Key as Key9588;
@@ -21,6 +22,7 @@ use crate::model::{BbkModel, MODEL_7980, MODEL_9388, MODEL_9588};
 /// arm) far more often than it is dereferenced.
 enum Board {
     A(Box<Emulator>),
+    A100(Box<A100>),
     B7980(Box<Bbk7980>),
     B9188(Box<crate::bbk9188::Machine>),
     Epson(Box<crate::s1c33::Machine>),
@@ -89,6 +91,15 @@ impl Machine {
     pub fn from_emulator(emulator: Emulator) -> Self {
         Self {
             board: Board::A(Box::new(emulator)),
+            pressed_7980: None,
+            panel: PanelKeys::default(),
+        }
+    }
+
+    /// An A100 board booting its program ROM, flash and initial RAM.
+    pub fn new_a100(rom: Vec<u8>, flash: Vec<u8>, ram: Vec<u8>) -> Self {
+        Self {
+            board: Board::A100(Box::new(A100::new(rom, flash, ram))),
             pressed_7980: None,
             panel: PanelKeys::default(),
         }
@@ -189,6 +200,7 @@ impl Machine {
     pub fn model(&self) -> &'static BbkModel {
         match &self.board {
             Board::A(emu) => emu.model(),
+            Board::A100(_) => &crate::model::MODEL_A100,
             Board::B7980(_) => &MODEL_7980,
             Board::B9188(_) => &crate::model::MODEL_9188,
             Board::Epson(b) => b.model,
@@ -265,10 +277,19 @@ impl Machine {
         }
     }
 
+    /// The A100's flash chip, for writing changes back to disk.
+    pub fn a100_flash(&self) -> Option<&[u8]> {
+        match &self.board {
+            Board::A100(board) => Some(board.flash()),
+            _ => None,
+        }
+    }
+
     /// Run one 60 Hz frame.
     pub fn run_frame(&mut self) {
         match &mut self.board {
             Board::A(emu) => emu.run_frame(),
+            Board::A100(board) => board.run_frame(),
             Board::B7980(board) => board.run_frame(),
             Board::B9188(b) => b.run_frame(),
             Board::Epson(b) => b.run_frame(),
@@ -280,6 +301,7 @@ impl Machine {
     pub fn cycles(&self) -> u64 {
         match &self.board {
             Board::A(emu) => emu.cpu.cycles(),
+            Board::A100(board) => board.cycles(),
             Board::B7980(board) => board.cycles(),
             Board::B9188(b) => b.cpu.instructions,
             Board::Epson(b) => b.cycles,
@@ -291,6 +313,7 @@ impl Machine {
     pub fn frame_count(&self) -> u64 {
         match &self.board {
             Board::A(emu) => emu.frame_count(),
+            Board::A100(board) => board.frame_count(),
             Board::B7980(board) => board.frame_count(),
             Board::B9188(b) => b.frames,
             Board::Epson(b) => b.cycles / 800_000,
@@ -302,6 +325,7 @@ impl Machine {
     pub fn pc(&self) -> u16 {
         match &self.board {
             Board::A(emu) => emu.cpu.pc(),
+            Board::A100(board) => board.pc(),
             Board::B7980(board) => board.pc(),
             // The JZ4740 addresses 32 bits; the low half is enough for a label.
             Board::B9188(b) => b.cpu.pc as u16,
@@ -317,6 +341,7 @@ impl Machine {
                 let pixels = emu.render_lcd_buffer();
                 Frame::from_mono(&pixels, crate::lcd::LCD_WIDTH, crate::lcd::LCD_HEIGHT)
             }
+            Board::A100(board) => board.frame(),
             Board::B7980(board) => board.capture(),
             Board::B9188(b) => b.frame(),
             Board::Epson(b) => b.frame(),
@@ -327,7 +352,7 @@ impl Machine {
     /// Device key code for a semantic key, used for skin press feedback.
     pub fn key_code(&self, key: BbkKey) -> Option<u8> {
         match &self.board {
-            Board::B9188(_) | Board::A(_) | Board::Epson(_) => Some(key as u8),
+            Board::B9188(_) | Board::A(_) | Board::A100(_) | Board::Epson(_) => Some(key as u8),
             Board::B7980(_) => bbk7980::position(key),
             Board::Jz9588(_) if self.model().id == "9688" => Some(key as u8),
             Board::Jz9588(_) => key_9588(key).map(Key9588::code),
@@ -354,6 +379,7 @@ impl Machine {
     pub fn key_down(&mut self, key: BbkKey) {
         match &mut self.board {
             Board::A(emu) => emu.key_down(key),
+            Board::A100(board) => board.key_down(key),
             Board::B9188(b) => b.set_key(Some(key)),
             Board::Epson(b) => b.set_key(Some(key)),
             Board::B7980(board) => {
@@ -374,6 +400,7 @@ impl Machine {
     pub fn key_up(&mut self) {
         match &mut self.board {
             Board::A(emu) => emu.key_up(),
+            Board::A100(board) => board.key_up(),
             Board::B9188(b) => b.set_key(None),
             Board::Epson(b) => b.set_key(None),
             Board::B7980(board) => {
@@ -408,6 +435,11 @@ impl Machine {
                     emu.key_down(key);
                 }
             }
+            Board::A100(board) => {
+                if let Some(key) = BbkKey::from_code(code) {
+                    board.key_down(key);
+                }
+            }
             Board::B7980(board) => {
                 let (row, column) = bbk7980::matrix(code);
                 board.key_down(row, column);
@@ -429,6 +461,10 @@ impl Machine {
             Board::A(emu) => {
                 let _ = code;
                 emu.key_up();
+            }
+            Board::A100(board) => {
+                let _ = code;
+                board.key_up();
             }
             Board::B7980(board) => {
                 let (row, column) = bbk7980::matrix(code);
@@ -492,6 +528,70 @@ mod tests {
         machine.key_up();
         run_to(&mut machine, 1280);
         assert_eq!(label(&mut machine), 848017);
+    }
+
+    #[test]
+    #[ignore = "requires BBKEMU_SYSTEM_DIR and the A100 firmware images"]
+    fn a100_boots_through_the_clear_memory_prompt_to_the_main_menu() {
+        let root = std::path::PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());
+        let loaded = crate::firmware::load_a100(&root).unwrap();
+        let mut machine = Machine::new_a100(loaded.rom, loaded.flash, loaded.ram);
+        assert_eq!(machine.model().id, "A100");
+        assert_eq!(machine.pc(), 0x0350);
+        for _ in 0..100 {
+            machine.run_frame();
+        }
+        let prompt = machine.frame();
+        assert_eq!((prompt.width(), prompt.height()), (160, 96));
+        let ink: usize = prompt.pixels.iter().map(|&p| p as usize).sum();
+        assert!(ink > 200, "the prompt must be drawn, got {ink} dark pixels");
+
+        // The first Y asks for confirmation, the second starts the chip erase.
+        machine.key_down(BbkKey::Y);
+        for _ in 0..100 {
+            machine.run_frame();
+        }
+        machine.key_up();
+        let confirm = machine.frame();
+        assert_ne!(
+            confirm.pixels, prompt.pixels,
+            "Y must ask for confirmation before clearing"
+        );
+
+        machine.key_down(BbkKey::Y);
+        for _ in 0..100 {
+            machine.run_frame();
+        }
+        machine.key_up();
+        let after = machine.frame();
+        assert_ne!(
+            after.pixels, confirm.pixels,
+            "the second Y must clear the memory"
+        );
+
+        // After the erase and self-check the firmware draws its landscape
+        // splash; a key press leaves it for the main menu.
+        for _ in 0..400 {
+            machine.run_frame();
+        }
+        let splash = machine.frame();
+        let splash_ink: usize = splash.pixels.iter().map(|&p| p as usize).sum();
+        assert!(
+            splash_ink > 1000,
+            "the boot splash must be drawn, got {splash_ink} dark pixels"
+        );
+
+        machine.key_down(BbkKey::Enter);
+        for _ in 0..100 {
+            machine.run_frame();
+        }
+        machine.key_up();
+        let menu = machine.frame();
+        let menu_ink: usize = menu.pixels.iter().map(|&p| p as usize).sum();
+        assert!(
+            menu_ink > 500 && menu.pixels != splash.pixels,
+            "a key press must open the main menu, got {menu_ink} dark pixels"
+        );
     }
 
     #[test]

@@ -43,7 +43,7 @@ fn supported_models_still_require_firmware() {
     let missing = std::env::temp_dir().join(format!("bbkemu-missing-{}", std::process::id()));
     for id in [
         "4980", "4988", "5980", "6988", "7980", "9188", "9288", "9288S", "9288T", "9388", "9588",
-        "9688",
+        "9688", "A100",
     ] {
         let result = Command::new(env!("CARGO_BIN_EXE_bbk-emu"))
             .arg("--system-dir")

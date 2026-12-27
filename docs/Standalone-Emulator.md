@@ -81,8 +81,8 @@ definition. Page Down scrolls the result.
 
 ### Shell previews
 
-The standalone app can display the 3288, 3289, 3680, 3980, 3988, 4668,
-4680, 5988 and 6980 without firmware. For example, run the following
+The standalone app can display the 3288, 3289, 3680, 3980, 3988,
+4668, 4680, 5988 and 6980 without firmware. For example, run the following
 from the repository root.
 
 ```sh
@@ -124,6 +124,54 @@ the serial download path that would fill the gap is not emulated.
 The 7980 has no save state, no cheat engine and no audio output yet, so `F5`,
 `F8` and `--cheat` do not apply to it; the `--swap-lcd`, `--cpu-rate` and
 `--timer-rate` options are A-series only as well.
+
+### The A100 下载王
+
+The A100 has no game-card slot: it boots its own firmware from three images
+placed in `bbkemu/A100/`: `A100.ROM` (8 MiB program ROM), `FLASH.ROM` (2 MiB
+flash) and `RAM.ROM` (32 KiB initial RAM). Start it without a `GAME` argument:
+
+```bash
+bbk-emu --system-dir /path/to/system --model A100
+```
+
+On a fresh boot the firmware asks 要清内存吗?; press Y twice to confirm and
+clear the memory (the firmware's own flash erase and self-check then run), or
+N to keep it and pass through the Windows XP boot splash. After the landscape
+splash, press a key (for example Enter) to open the main menu. The whole
+device shell is the measured photo of the A100, with every printed key
+clickable; RESET restarts the board, and changes the firmware makes to its
+flash chip are written back to `FLASH.ROM` when the emulator exits.
+
+The A100's host keyboard follows the legends printed on the device:
+
+| Key | Action |
+| --- | --- |
+| F1 | 帮助 |
+| F2 | 复位 (RESET) |
+| F3 | 开关 |
+| F4 / F6 | 英汉 / 汉英 |
+| F7 | 目录 |
+| F8 | 名片 |
+| F9 | 插入 |
+| F10 | 删除 |
+| F11 | 修改 |
+| F12 | 查找 |
+| Escape / Backspace | 跳出 |
+| Ctrl | 中英数 |
+| Caps Lock | 输入法 |
+| Shift | Shift |
+| Enter | 输入 |
+| Page Up / Page Down | 上翻页 / 下翻页 |
+| Digits 1-9 | the digit printed on the matching letter key (B1, N2, M3, G4, H5, J6, T7, Y8, U9) |
+| 0 | 符号 |
+| Arrow keys | cursor keys |
+
+While the A100 is selected, F8, F12 and Escape go to the device instead of
+the frontend's load-state, screenshot and exit shortcuts. The A100 has no
+save state, cheat engine or audio output yet, so F5 and `--cheat` do not
+apply to it; `--swap-lcd`, `--cpu-rate` and `--timer-rate` are A-series only
+as well.
 
 ### The 6988 and 9188 dictionaries
 
@@ -201,7 +249,7 @@ bbk-emu [OPTIONS] [GAME_PATH]
 | `--system-dir <DIR>` | path | `system` | Root directory of the firmware tree (`<DIR>/bbkemu/<model>/`). |
 | `-s, --scale <N>` | `1`–`16` | `4` | Integer scaling factor for the window. |
 | `-f, --fullscreen` | flag | off | Run in borderless fullscreen at the desktop resolution. |
-| `-m, --model <MODEL>` | `4980`, `4988`, `5980`, `6988`, `7980`, `9188`, `9288`, `9288S`, `9288T`, `9688`, `9588`, `9388` | `4980` | Select a firmware folder. The [shell preview models](#shell-previews) are also accepted. |
+| `-m, --model <MODEL>` | `4980`, `4988`, `5980`, `6988`, `7980`, `9188`, `9288`, `9288S`, `9288T`, `9688`, `9588`, `9388`, `A100` | `4980` | Select a firmware folder. The [shell preview models](#shell-previews) (`3288`, …) are also accepted. |
 | `-d, --debug` | flag | off | Enable debug logging output. |
 | `-o, --output <PATH>` | path | `output.png` | Output file path for headless mode screenshots. |
 | `--frames <N>` | integer | — | Run headless for N frames, save screenshot, then exit. |

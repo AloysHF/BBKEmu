@@ -29,8 +29,12 @@
 //!     ├── 9288T/nand.bin
 //!     ├── 9588/
 //!     │   └── nand.bin     (the whole system)
-//!     └── 9388/
-//!         └── nand.bin     (the whole system)
+//!     ├── 9388/
+//!     │   └── nand.bin     (the whole system)
+//!     └── A100/
+//!         ├── A100.ROM     (8 MiB program ROM)
+//!         ├── FLASH.ROM    (2 MiB flash)
+//!         └── RAM.ROM      (32 KiB initial RAM)
 //! ```
 //!
 //! RetroDroid can also supply the flat files produced by `export_retrodroid`
@@ -60,6 +64,12 @@ pub const NAND_7980: &str = "nand.bin";
 pub const NAND_9588: &str = "nand.bin";
 /// 9388 NAND image file name.
 pub const NAND_9388: &str = "nand.bin";
+/// A100 program ROM file name.
+pub const ROM_A100: &str = "A100.ROM";
+/// A100 flash file name.
+pub const FLASH_A100: &str = "FLASH.ROM";
+/// A100 initial RAM file name.
+pub const RAM_A100: &str = "RAM.ROM";
 
 /// Firmware bytes for one model.
 #[derive(Debug)]
@@ -366,6 +376,55 @@ pub fn load_9388(system_dir: &Path) -> Result<Vec<u8>, String> {
     std::fs::read(&path).map_err(|error| format!("cannot read {}: {error}", path.display()))
 }
 
+/// A100 firmware: the program ROM, the flash chip and the initial RAM image.
+#[derive(Debug)]
+pub struct FirmwareA100 {
+    pub rom: Vec<u8>,
+    pub flash: Vec<u8>,
+    pub ram: Vec<u8>,
+}
+
+/// Load the A100 firmware from `<system>/bbkemu/A100/`. All three images are
+/// required and must have their exact device sizes.
+pub fn load_a100(system_dir: &Path) -> Result<FirmwareA100, String> {
+    let model = &crate::model::MODEL_A100;
+    let dir = firmware_dir(system_dir, model).ok_or_else(|| {
+        format!(
+            "firmware directory not found: {}/bbkemu/{}\n\
+             Copy {ROM_A100}, {FLASH_A100} and {RAM_A100} into that directory.",
+            system_dir.display(),
+            model.id
+        )
+    })?;
+    let mut missing = Vec::new();
+    let rom = read_rom(&dir, ROM_A100, &mut missing)?;
+    let flash = read_rom(&dir, FLASH_A100, &mut missing)?;
+    let ram = read_rom(&dir, RAM_A100, &mut missing)?;
+    if !missing.is_empty() {
+        return Err(format!(
+            "missing firmware: {} in {}",
+            missing.join(", "),
+            dir.display()
+        ));
+    }
+    let rom = rom.expect("ROM is present when nothing is missing");
+    let flash = flash.expect("flash image is present when nothing is missing");
+    let ram = ram.expect("RAM image is present when nothing is missing");
+    for (name, image, expected) in [
+        (ROM_A100, &rom, crate::a100::bus::ROM_SIZE),
+        (FLASH_A100, &flash, crate::a100::bus::FLASH_SIZE),
+        (RAM_A100, &ram, crate::a100::bus::RAM_SIZE),
+    ] {
+        if image.len() != expected {
+            return Err(format!(
+                "A100/{name}: expected {expected} bytes, got {}",
+                image.len()
+            ));
+        }
+    }
+    Ok(FirmwareA100 { rom, flash, ram })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -534,6 +593,35 @@ mod tests {
 
         std::fs::write(dir.join("nand.bin"), b"short").unwrap();
         assert_eq!(load_9388(&root).unwrap(), b"short");
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn loads_the_three_a100_images_with_size_checks() {
+        let root = temp_dir("a100");
+        let dir = root.join("bbkemu").join("A100");
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let error = load_a100(&root).unwrap_err();
+        for name in [ROM_A100, FLASH_A100, RAM_A100] {
+            assert!(error.contains(name), "{error}");
+        }
+
+        let rom = vec![0x11u8; crate::a100::bus::ROM_SIZE];
+        let flash = vec![0x22u8; crate::a100::bus::FLASH_SIZE];
+        let ram = vec![0x33u8; crate::a100::bus::RAM_SIZE];
+        std::fs::write(dir.join(ROM_A100), &rom).unwrap();
+        std::fs::write(dir.join(FLASH_A100), b"short").unwrap();
+        std::fs::write(dir.join(RAM_A100), &ram).unwrap();
+        let error = load_a100(&root).unwrap_err();
+        assert!(error.contains("expected 2097152"), "{error}");
+
+        std::fs::write(dir.join(FLASH_A100), &flash).unwrap();
+        let loaded = load_a100(&root).unwrap();
+        assert_eq!(loaded.rom, rom);
+        assert_eq!(loaded.flash, flash);
+        assert_eq!(loaded.ram, ram);
 
         std::fs::remove_dir_all(root).unwrap();
     }

@@ -324,7 +324,16 @@ impl DeviceSkin {
             .checked_mul(height)
             .context("device skin width overflow")?
             / spec.device.height;
-        let mut canvas = code_skin::Canvas::new(spec.source.width, spec.source.height, 0x00EF_F1F4);
+        let mut canvas = match shell.photo {
+            Some(bytes) => code_skin::Canvas::from_photo(
+                bytes,
+                spec.source.width,
+                spec.source.height,
+                0x00EF_F1F4,
+            )
+            .with_context(|| format!("cannot decode the {} reference photo", model.id))?,
+            None => code_skin::Canvas::new(spec.source.width, spec.source.height, 0x00EF_F1F4),
+        };
         let keys = (shell.draw)(&mut canvas);
         if model.is_shell_only() {
             canvas.preview_notice(model, spec.screen);
@@ -993,10 +1002,10 @@ mod tests {
     }
 
     /// Models whose shells are measured from the newer reference art and
-    /// registered in `BbkModel` ahead of full machine support.
-    const NEW_MODEL_IDS: [&str; 16] = [
-        "3288", "3289", "3680", "3980", "3988", "4668", "4680", "5980", "5988", "6980", "6988",
-        "9188", "9288", "9288S", "9288T", "9688",
+    /// registered in `BbkModel`.
+    const NEW_MODEL_IDS: [&str; 17] = [
+        "A100", "3288", "3289", "3680", "3980", "3988", "4668", "4680", "5980", "5988", "6980",
+        "6988", "9188", "9288", "9288S", "9288T", "9688",
     ];
 
     fn new_models() -> Vec<&'static BbkModel> {
