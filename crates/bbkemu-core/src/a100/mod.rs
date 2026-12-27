@@ -63,6 +63,11 @@ impl A100 {
         &mut self.cpu.memory
     }
 
+    /// The flash chip's current contents.
+    pub fn flash(&self) -> &[u8] {
+        &self.cpu.memory.flash
+    }
+
     /// Program counter.
     pub fn pc(&self) -> u16 {
         self.cpu.registers.program_counter

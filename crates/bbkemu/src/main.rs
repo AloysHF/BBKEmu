@@ -188,6 +188,8 @@ fn main() -> Result<()> {
         }
         let loaded = firmware::load_a100(&cli.system_dir)
             .map_err(|error| anyhow::anyhow!("{}: {error}", bbk_model.name))?;
+        let model_dir = firmware::firmware_dir(&cli.system_dir, bbk_model)
+            .ok_or_else(|| anyhow::anyhow!("{}: firmware directory not found", bbk_model.name))?;
         log::info!(
             "Firmware: {} bytes ROM, {} bytes flash, {} bytes RAM",
             loaded.rom.len(),
@@ -197,7 +199,8 @@ fn main() -> Result<()> {
         (
             Machine::new_a100(loaded.rom, loaded.flash, loaded.ram),
             PathBuf::new(),
-            None,
+            // The chip keeps the firmware's own changes between sessions.
+            Some(model_dir.join(firmware::FLASH_A100)),
         )
     } else if bbk_model.id == "9688" {
         if cli.game.is_some() {
@@ -429,6 +432,13 @@ fn write_flash_image(machine: &Machine, path: Option<&Path>) {
     if let Some(board) = machine.s1c33() {
         if let Err(e) = board.save_blocks(path) {
             log::error!("Failed to save NAND changes: {e}")
+        }
+        return;
+    }
+    if let Some(flash) = machine.a100_flash() {
+        match fs::write(path, flash) {
+            Ok(()) => log::info!("Flash image saved to {}", path.display()),
+            Err(error) => log::error!("Failed to save flash image: {error}"),
         }
         return;
     }
@@ -794,23 +804,32 @@ impl ApplicationHandler for App {
                 let PhysicalKey::Code(code) = event.physical_key else {
                     return;
                 };
-                if code == KeyCode::F5 && event.state == ElementState::Pressed {
-                    self.save_state();
-                    return;
+                let a100 = self.model.id == model::MODEL_A100.id;
+                // The A100's own legends claim F8, F12 and Escape, so the
+                // frontend shortcuts step aside while it is selected.
+                if !a100 {
+                    if code == KeyCode::F5 && event.state == ElementState::Pressed {
+                        self.save_state();
+                        return;
+                    }
+                    if code == KeyCode::F8 && event.state == ElementState::Pressed {
+                        self.load_state();
+                        return;
+                    }
+                    if code == KeyCode::F12 && event.state == ElementState::Pressed {
+                        self.screenshot();
+                        return;
+                    }
+                    if code == KeyCode::Escape && event.state == ElementState::Pressed {
+                        event_loop.exit();
+                        return;
+                    }
                 }
-                if code == KeyCode::F8 && event.state == ElementState::Pressed {
-                    self.load_state();
-                    return;
-                }
-                if code == KeyCode::F12 && event.state == ElementState::Pressed {
-                    self.screenshot();
-                    return;
-                }
-                if code == KeyCode::Escape && event.state == ElementState::Pressed {
-                    event_loop.exit();
-                    return;
-                }
-                if let Some(key) = map_key(code) {
+                if let Some(key) = if a100 {
+                    map_key_a100(code)
+                } else {
+                    map_key(code)
+                } {
                     // Auto-repeat must not flip the power switch back and forth
                     // while the key is held down.
                     if event.repeat && key == BbkKey::OnOff {
@@ -899,6 +918,76 @@ fn map_key(code: KeyCode) -> Option<BbkKey> {
         KeyCode::Digit7 => BbkKey::Key7,
         KeyCode::Digit8 => BbkKey::Key8,
         KeyCode::Digit9 => BbkKey::Key9,
+        KeyCode::KeyQ => BbkKey::Q,
+        KeyCode::KeyW => BbkKey::W,
+        KeyCode::KeyE => BbkKey::E,
+        KeyCode::KeyR => BbkKey::R,
+        KeyCode::KeyT => BbkKey::T,
+        KeyCode::KeyY => BbkKey::Y,
+        KeyCode::KeyU => BbkKey::U,
+        KeyCode::KeyI => BbkKey::I,
+        KeyCode::KeyO => BbkKey::O,
+        KeyCode::KeyP => BbkKey::P,
+        KeyCode::KeyA => BbkKey::A,
+        KeyCode::KeyS => BbkKey::S,
+        KeyCode::KeyD => BbkKey::D,
+        KeyCode::KeyF => BbkKey::F,
+        KeyCode::KeyG => BbkKey::G,
+        KeyCode::KeyH => BbkKey::H,
+        KeyCode::KeyJ => BbkKey::J,
+        KeyCode::KeyK => BbkKey::K,
+        KeyCode::KeyL => BbkKey::L,
+        KeyCode::KeyZ => BbkKey::Z,
+        KeyCode::KeyX => BbkKey::X,
+        KeyCode::KeyC => BbkKey::C,
+        KeyCode::KeyV => BbkKey::V,
+        KeyCode::KeyB => BbkKey::B,
+        KeyCode::KeyN => BbkKey::N,
+        KeyCode::KeyM => BbkKey::M,
+        _ => return None,
+    })
+}
+
+/// Host keyboard layout for the A100, following the labels printed on the
+/// device: F1..F12 pick the dictionary commands, Ctrl is 中英数, Caps is 输入法,
+/// Shift is the A100's Shift key, Escape is 跳出, and the digit keys share the
+/// physical keys printed with their digits (`B1`, `N2`, `M3`, ...).
+fn map_key_a100(code: KeyCode) -> Option<BbkKey> {
+    Some(match code {
+        KeyCode::F1 => BbkKey::Help,
+        KeyCode::F2 => BbkKey::Ce,
+        KeyCode::F3 => BbkKey::OnOff,
+        KeyCode::F4 => BbkKey::EcSw,
+        KeyCode::F6 => BbkKey::EcSj,
+        KeyCode::F7 => BbkKey::HomeMenu,
+        KeyCode::F8 => BbkKey::Key1,
+        KeyCode::F9 => BbkKey::Insert,
+        KeyCode::F10 => BbkKey::Del,
+        KeyCode::F11 => BbkKey::Modify,
+        KeyCode::F12 => BbkKey::Search,
+        KeyCode::Escape | KeyCode::Backspace => BbkKey::Exit,
+        KeyCode::ControlLeft | KeyCode::ControlRight => BbkKey::Input,
+        KeyCode::CapsLock => BbkKey::Key5,
+        KeyCode::ShiftLeft | KeyCode::ShiftRight => BbkKey::Zy,
+        KeyCode::Enter => BbkKey::Enter,
+        KeyCode::Delete => BbkKey::Del,
+        KeyCode::Space => BbkKey::Space,
+        KeyCode::PageUp => BbkKey::PgUp,
+        KeyCode::PageDown => BbkKey::PgDn,
+        KeyCode::ArrowUp => BbkKey::Up,
+        KeyCode::ArrowDown => BbkKey::Down,
+        KeyCode::ArrowLeft => BbkKey::Left,
+        KeyCode::ArrowRight => BbkKey::Right,
+        KeyCode::Digit0 => BbkKey::Key9,
+        KeyCode::Digit1 => BbkKey::B,
+        KeyCode::Digit2 => BbkKey::N,
+        KeyCode::Digit3 => BbkKey::M,
+        KeyCode::Digit4 => BbkKey::G,
+        KeyCode::Digit5 => BbkKey::H,
+        KeyCode::Digit6 => BbkKey::J,
+        KeyCode::Digit7 => BbkKey::T,
+        KeyCode::Digit8 => BbkKey::Y,
+        KeyCode::Digit9 => BbkKey::U,
         KeyCode::KeyQ => BbkKey::Q,
         KeyCode::KeyW => BbkKey::W,
         KeyCode::KeyE => BbkKey::E,
@@ -1046,6 +1135,46 @@ mod tests {
     #[test]
     fn f1_is_the_power_switch() {
         assert_eq!(map_key(KeyCode::F1), Some(BbkKey::OnOff));
+    }
+
+    #[test]
+    fn the_a100_host_layout_follows_its_printed_legends() {
+        assert_eq!(map_key_a100(KeyCode::F1), Some(BbkKey::Help));
+        assert_eq!(map_key_a100(KeyCode::F2), Some(BbkKey::Ce));
+        assert_eq!(map_key_a100(KeyCode::F3), Some(BbkKey::OnOff));
+        assert_eq!(map_key_a100(KeyCode::F4), Some(BbkKey::EcSw));
+        assert_eq!(map_key_a100(KeyCode::F6), Some(BbkKey::EcSj));
+        assert_eq!(map_key_a100(KeyCode::F7), Some(BbkKey::HomeMenu));
+        assert_eq!(map_key_a100(KeyCode::F8), Some(BbkKey::Key1));
+        assert_eq!(map_key_a100(KeyCode::F9), Some(BbkKey::Insert));
+        assert_eq!(map_key_a100(KeyCode::F10), Some(BbkKey::Del));
+        assert_eq!(map_key_a100(KeyCode::F11), Some(BbkKey::Modify));
+        assert_eq!(map_key_a100(KeyCode::F12), Some(BbkKey::Search));
+        assert_eq!(map_key_a100(KeyCode::Escape), Some(BbkKey::Exit));
+        assert_eq!(map_key_a100(KeyCode::ControlLeft), Some(BbkKey::Input));
+        assert_eq!(map_key_a100(KeyCode::CapsLock), Some(BbkKey::Key5));
+        assert_eq!(map_key_a100(KeyCode::ShiftLeft), Some(BbkKey::Zy));
+        assert_eq!(map_key_a100(KeyCode::Enter), Some(BbkKey::Enter));
+        assert_eq!(map_key_a100(KeyCode::Digit0), Some(BbkKey::Key9));
+        assert_eq!(map_key_a100(KeyCode::KeyQ), Some(BbkKey::Q));
+        assert_eq!(map_key_a100(KeyCode::Tab), None);
+    }
+
+    #[test]
+    fn a100_digit_keys_share_the_printed_letter_keys() {
+        for (digit, letter) in [
+            (KeyCode::Digit1, KeyCode::KeyB),
+            (KeyCode::Digit2, KeyCode::KeyN),
+            (KeyCode::Digit3, KeyCode::KeyM),
+            (KeyCode::Digit4, KeyCode::KeyG),
+            (KeyCode::Digit5, KeyCode::KeyH),
+            (KeyCode::Digit6, KeyCode::KeyJ),
+            (KeyCode::Digit7, KeyCode::KeyT),
+            (KeyCode::Digit8, KeyCode::KeyY),
+            (KeyCode::Digit9, KeyCode::KeyU),
+        ] {
+            assert_eq!(map_key_a100(digit), map_key_a100(letter));
+        }
     }
 
     #[test]

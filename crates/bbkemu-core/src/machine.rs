@@ -277,6 +277,14 @@ impl Machine {
         }
     }
 
+    /// The A100's flash chip, for writing changes back to disk.
+    pub fn a100_flash(&self) -> Option<&[u8]> {
+        match &self.board {
+            Board::A100(board) => Some(board.flash()),
+            _ => None,
+        }
+    }
+
     /// Run one 60 Hz frame.
     pub fn run_frame(&mut self) {
         match &mut self.board {
@@ -524,7 +532,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires BBKEMU_SYSTEM_DIR and the A100 firmware images"]
-    fn a100_boots_to_the_clear_memory_prompt_and_accepts_a_key() {
+    fn a100_boots_through_the_clear_memory_prompt_to_the_main_menu() {
         let root = std::path::PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());
         let loaded = crate::firmware::load_a100(&root).unwrap();
         let mut machine = Machine::new_a100(loaded.rom, loaded.flash, loaded.ram);
@@ -538,18 +546,52 @@ mod tests {
         let ink: usize = prompt.pixels.iter().map(|&p| p as usize).sum();
         assert!(ink > 200, "the prompt must be drawn, got {ink} dark pixels");
 
+        // The first Y asks for confirmation, the second starts the chip erase.
         machine.key_down(BbkKey::Y);
         for _ in 0..100 {
             machine.run_frame();
         }
         machine.key_up();
+        let confirm = machine.frame();
+        assert_ne!(
+            confirm.pixels, prompt.pixels,
+            "Y must ask for confirmation before clearing"
+        );
+
         machine.key_down(BbkKey::Y);
         for _ in 0..100 {
             machine.run_frame();
         }
         machine.key_up();
         let after = machine.frame();
-        assert_ne!(after.pixels, prompt.pixels, "Y must clear the memory");
+        assert_ne!(
+            after.pixels, confirm.pixels,
+            "the second Y must clear the memory"
+        );
+
+        // After the erase and self-check the firmware draws its landscape
+        // splash; a key press leaves it for the main menu.
+        for _ in 0..400 {
+            machine.run_frame();
+        }
+        let splash = machine.frame();
+        let splash_ink: usize = splash.pixels.iter().map(|&p| p as usize).sum();
+        assert!(
+            splash_ink > 1000,
+            "the boot splash must be drawn, got {splash_ink} dark pixels"
+        );
+
+        machine.key_down(BbkKey::Enter);
+        for _ in 0..100 {
+            machine.run_frame();
+        }
+        machine.key_up();
+        let menu = machine.frame();
+        let menu_ink: usize = menu.pixels.iter().map(|&p| p as usize).sum();
+        assert!(
+            menu_ink > 500 && menu.pixels != splash.pixels,
+            "a key press must open the main menu, got {menu_ink} dark pixels"
+        );
     }
 
     #[test]

@@ -100,10 +100,14 @@ Selects the machine and, with it, the firmware folder. The A-series models load
 `system/bbkemu/7980/`, boots its own firmware, and takes the content file as a
 NAND image when one is supplied — start it without content, or with a NAND
 dump, rather than with a `.gam`. The A100 loads `A100.ROM`, `FLASH.ROM` and
-`RAM.ROM` from `system/bbkemu/A100/` and also starts without content.
+`RAM.ROM` from `system/bbkemu/A100/` and starts without content (a content
+file is refused, since it has no card slot). Its flash changes are saved to
+`bbkemu_A100.flash` in the frontend save directory and restored on the next
+load.
 
-Only video and input are wired up for the 7980 so far: save states, cheats,
-audio and the CPU/timer rate options apply to the A-series only.
+Only video and input are wired up for the 7980 and the A100 so far: save
+states, cheats, audio and the CPU/timer rate options apply to the A-series
+only.
 
 For the 6988, copy the entire [CD system directory](9x88.md#6988) to
 `system/bbkemu/6988/系统/`, select 6988 and start without content.

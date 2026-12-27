@@ -15,12 +15,12 @@ use crate::input::BbkKey;
 pub fn key_code(key: BbkKey) -> Option<u8> {
     Some(match key {
         // Upper-left function cluster.
-        BbkKey::OnOff => 0x03,           // 开关
-        BbkKey::EcSw => 0x01,            // 英汉
-        BbkKey::EcSj => 0x02,            // 汉英
-        BbkKey::HomeMenu => 0x00,        // 目录
-        BbkKey::Download => return None, // 下载
-        BbkKey::Key1 => 0x05,            // 名片
+        BbkKey::OnOff => 0x03,    // 开关
+        BbkKey::EcSw => 0x01,     // 英汉
+        BbkKey::EcSj => 0x02,     // 汉英
+        BbkKey::HomeMenu => 0x00, // 目录
+        BbkKey::Download => 0x04, // 下载
+        BbkKey::Key1 => 0x05,     // 名片
 
         // Upper-right function cluster.
         BbkKey::Insert => 0x08, // 插入
@@ -100,6 +100,7 @@ mod tests {
             BbkKey::EcSw,
             BbkKey::EcSj,
             BbkKey::HomeMenu,
+            BbkKey::Download,
             BbkKey::Key1,
             BbkKey::Insert,
             BbkKey::Del,

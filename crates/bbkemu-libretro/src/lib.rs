@@ -449,6 +449,22 @@ fn persist_flash_image() {
     let Some(path) = (unsafe { FLASH_IMAGE_PATH.clone() }) else {
         return;
     };
+    if let Some(flash) = (unsafe { EMULATOR.as_ref() }).and_then(Machine::a100_flash) {
+        if let Some(parent) = path.parent() {
+            if let Err(error) = std::fs::create_dir_all(parent) {
+                log::warn!(
+                    "Failed to create save directory {}: {error}",
+                    parent.display()
+                );
+                return;
+            }
+        }
+        match std::fs::write(&path, flash) {
+            Ok(()) => log::info!("Flash image written to {}", path.display()),
+            Err(error) => log::warn!("Failed to write flash image {}: {error}", path.display()),
+        }
+        return;
+    }
     let Some(emu) = (unsafe { EMULATOR.as_ref() }).and_then(Machine::emulator) else {
         return;
     };
@@ -1009,7 +1025,8 @@ pub unsafe extern "C" fn retro_load_game(info: *const RetroGameInfo) -> bool {
 
         // The model decides what the content file means, so it has to be known
         // before the file is interpreted: a `.gam` card for the A-series, a
-        // NAND image (or nothing at all) for the 7980.
+        // NAND image (or nothing at all) for the 7980, and nothing at all for
+        // the A100, which boots from its own firmware images.
         #[cfg(target_os = "emscripten")]
         let bbk_model = match model_in_root(Path::new("/")) {
             Ok(Some(model)) => model,
@@ -1039,6 +1056,13 @@ pub unsafe extern "C" fn retro_load_game(info: *const RetroGameInfo) -> bool {
             None => None,
         };
 
+        if is_a100 && content.is_some() {
+            return fail(
+                "BBKEmu: the A100 runs its own firmware and has no game-card slot.\n\
+                 Start the core without content.",
+            );
+        }
+
         // Rebuild the board when the frontend selected another model than the
         // one already running. A 7980 or JZ47x0 board is rebuilt on every load
         // because its content *is* its storage image.
@@ -1061,7 +1085,43 @@ pub unsafe extern "C" fn retro_load_game(info: *const RetroGameInfo) -> bool {
                     })
                     .and_then(|dir| firmware::load_a100(&dir));
                 match loaded {
-                    Ok(firmware) => Machine::new_a100(firmware.rom, firmware.flash, firmware.ram),
+                    Ok(mut firmware) => {
+                        // The firmware's own flash changes live in the save
+                        // directory, leaving the system copy untouched.
+                        let flash_path = dictionary_flash_path(bbk_model);
+                        if let Some(path) = flash_path.as_deref() {
+                            match std::fs::read(path) {
+                                Ok(image) if image.len() == firmware.flash.len() => {
+                                    firmware.flash = image;
+                                    log_message(
+                                        RETRO_LOG_INFO,
+                                        &format!(
+                                            "BBKEmu: A100 flash restored from {}",
+                                            path.display()
+                                        ),
+                                    );
+                                }
+                                Ok(image) => log_message(
+                                    RETRO_LOG_WARN,
+                                    &format!(
+                                        "BBKEmu: ignoring {}: expected {} bytes, got {}",
+                                        path.display(),
+                                        firmware.flash.len(),
+                                        image.len()
+                                    ),
+                                ),
+                                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                                Err(error) => log_message(
+                                    RETRO_LOG_WARN,
+                                    &format!("BBKEmu: cannot read {}: {error}", path.display()),
+                                ),
+                            }
+                        }
+                        unsafe {
+                            FLASH_IMAGE_PATH = flash_path;
+                        }
+                        Machine::new_a100(firmware.rom, firmware.flash, firmware.ram)
+                    }
                     Err(message) => return fail(&format!("BBKEmu: {message}")),
                 }
             } else if bbk_model.id == "9688" {
@@ -1278,6 +1338,13 @@ pub unsafe extern "C" fn retro_load_game(info: *const RetroGameInfo) -> bool {
         if is_7980 {
             apply_joypad_remapping_for_model(bbk_model);
             log_message(RETRO_LOG_INFO, "BBKEmu: 7980 firmware booted");
+            return true;
+        }
+
+        if is_a100 {
+            // Every default joypad button names a key the A100 shell carries.
+            apply_joypad_remapping_for_model(bbk_model);
+            log_message(RETRO_LOG_INFO, "BBKEmu: A100 firmware booted");
             return true;
         }
 
@@ -1897,6 +1964,97 @@ mod save_state_tests {
         assert_eq!(restored.cpu.cycles, state.cpu.cycles);
         assert_eq!(restored.bank_switch.banks, state.bank_switch.banks);
         assert_eq!(restored.bank_sys_d, state.bank_sys_d);
+    }
+}
+
+#[cfg(test)]
+mod a100_load_tests {
+    use super::*;
+    use std::ffi::CString;
+    use std::sync::OnceLock;
+
+    static SYSTEM_DIR: OnceLock<CString> = OnceLock::new();
+    static SAVE_DIR: OnceLock<CString> = OnceLock::new();
+
+    unsafe extern "C" fn env_cb(cmd: u32, data: *mut c_void) -> bool {
+        match cmd {
+            RETRO_ENVIRONMENT_SET_PIXEL_FORMAT | RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS => true,
+            RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY => {
+                let Some(dir) = SYSTEM_DIR.get() else {
+                    return false;
+                };
+                *(data as *mut *const c_char) = dir.as_ptr();
+                true
+            }
+            RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY => {
+                let Some(dir) = SAVE_DIR.get() else {
+                    return false;
+                };
+                *(data as *mut *const c_char) = dir.as_ptr();
+                true
+            }
+            RETRO_ENVIRONMENT_GET_VARIABLE => {
+                let var = &mut *(data as *mut RetroVariable);
+                if CStr::from_ptr(var.key).to_str() == Ok("bbkemu_model") {
+                    var.value = c"A100".as_ptr();
+                    true
+                } else {
+                    false
+                }
+            }
+            RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE => {
+                *(data as *mut bool) = false;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    #[test]
+    #[ignore = "requires BBKEMU_SYSTEM_DIR and the A100 firmware images"]
+    #[allow(static_mut_refs)]
+    fn loads_the_a100_board_without_content() {
+        let root = PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());
+        let save = std::env::temp_dir().join(format!("bbkemu-a100-save-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&save);
+        std::fs::create_dir_all(&save).unwrap();
+        SYSTEM_DIR.get_or_init(|| CString::new(root.to_string_lossy().as_bytes()).unwrap());
+        SAVE_DIR.get_or_init(|| CString::new(save.to_string_lossy().as_bytes()).unwrap());
+        unsafe {
+            retro_set_environment(Some(env_cb));
+            assert!(
+                retro_load_game(std::ptr::null()),
+                "the A100 must load without content"
+            );
+            let machine = EMULATOR.as_ref().expect("machine built");
+            assert_eq!(machine.model().id, "A100");
+            retro_unload_game();
+        }
+        let saved = save.join("bbkemu_A100.flash");
+        assert_eq!(
+            std::fs::metadata(&saved).unwrap().len(),
+            bbkemu_core::a100::bus::FLASH_SIZE as u64,
+            "unloading must persist the A100 flash chip"
+        );
+        let _ = std::fs::remove_dir_all(&save);
+    }
+}
+
+#[cfg(test)]
+mod joypad_tests {
+    use super::*;
+
+    #[test]
+    fn the_a100_joypad_maps_only_to_keys_the_board_accepts() {
+        unsafe {
+            apply_joypad_remapping_for_model(&model::MODEL_A100);
+            for key in JOYK {
+                assert!(
+                    bbkemu_core::a100::input::key_code(key).is_some(),
+                    "{key:?} has no A100 key code"
+                );
+            }
+        }
     }
 }
 

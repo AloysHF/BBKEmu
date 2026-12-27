@@ -169,6 +169,8 @@ bbk-emu --system-dir /path/to/system --model 9388
 
 **Keyboard shortcuts:** `F1` Power off/on | `F5` Save state | `F8` Load state | `F12` Screenshot | `Escape` Exit
 
+On the A100 the function keys follow the legends printed on the device instead (see [the A100 section](docs/Standalone-Emulator.md#the-a100-下载王)).
+
 ### RetroArch Mode (Desktop: Windows / Linux / macOS)
 
 BBKEmu can be used as a libretro core with RetroArch, allowing you to play BBK games with RetroArch's features like shaders and save states.

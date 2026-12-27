@@ -135,10 +135,43 @@ flash) and `RAM.ROM` (32 KiB initial RAM). Start it without a `GAME` argument:
 bbk-emu --system-dir /path/to/system --model A100
 ```
 
-On a fresh boot the firmware asks 要清内存吗?; press Y (or use the shell's
-matching key) to clear and initialise the memory. The whole device shell is
-the measured photo of the A100, with every printed key clickable; RESET
-restarts the board.
+On a fresh boot the firmware asks 要清内存吗?; press Y twice to confirm and
+clear the memory (the firmware's own flash erase and self-check then run), or
+N to keep it and pass through the Windows XP boot splash. After the landscape
+splash, press a key (for example Enter) to open the main menu. The whole
+device shell is the measured photo of the A100, with every printed key
+clickable; RESET restarts the board, and changes the firmware makes to its
+flash chip are written back to `FLASH.ROM` when the emulator exits.
+
+The A100's host keyboard follows the legends printed on the device:
+
+| Key | Action |
+| --- | --- |
+| F1 | 帮助 |
+| F2 | 复位 (RESET) |
+| F3 | 开关 |
+| F4 / F6 | 英汉 / 汉英 |
+| F7 | 目录 |
+| F8 | 名片 |
+| F9 | 插入 |
+| F10 | 删除 |
+| F11 | 修改 |
+| F12 | 查找 |
+| Escape / Backspace | 跳出 |
+| Ctrl | 中英数 |
+| Caps Lock | 输入法 |
+| Shift | Shift |
+| Enter | 输入 |
+| Page Up / Page Down | 上翻页 / 下翻页 |
+| Digits 1-9 | the digit printed on the matching letter key (B1, N2, M3, G4, H5, J6, T7, Y8, U9) |
+| 0 | 符号 |
+| Arrow keys | cursor keys |
+
+While the A100 is selected, F8, F12 and Escape go to the device instead of
+the frontend's load-state, screenshot and exit shortcuts. The A100 has no
+save state, cheat engine or audio output yet, so F5 and `--cheat` do not
+apply to it; `--swap-lcd`, `--cpu-rate` and `--timer-rate` are A-series only
+as well.
 
 ### The 6988 and 9188 dictionaries
 
