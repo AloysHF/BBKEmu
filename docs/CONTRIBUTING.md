@@ -212,10 +212,3 @@ When reporting bugs, please include:
 Check the [open issues](https://github.com/AloysHF/BBKEmu/issues) for tasks labeled `good first issue` or `help wanted`. If you have questions, feel free to open a discussion issue.
 
 To understand the BBK game file format (`.gam`), see [Game File Formats](Game-File-Formats.md).
-
-## Acknowledgments
-
-Some code is based on [gam4980](https://codeberg.org/iyzsong/gam4980) and
-[BBK-simulator](https://gitee.com/BA4988/BBK-simulator), and the project relies
-heavily on [mos6502](https://crates.io/crates/mos6502) for accurate 6502 CPU
-emulation. Thanks to all related developers for their contributions.

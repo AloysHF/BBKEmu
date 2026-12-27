@@ -50,7 +50,15 @@ target/release/bbk-emu game.gam --system-dir /path/to/system --model 4980
 - [Dictionary Firmware](docs/9x88.md) — 6988, 9188, 9288 family, 9688, 9388/9588 setup and timing
 - [Game File Formats](docs/Game-File-Formats.md) — `.gam` structure and execution flow
 - [Game Compatibility](docs/GAME-COMPATIBILITY.md) — tested cards, firmware games and game resources
-- [Contributing](docs/CONTRIBUTING.md) — project structure, acknowledgments and PR process
+- [Contributing](docs/CONTRIBUTING.md) — project structure and PR process
+
+## Acknowledgments
+
+Some code is based on gam4980 and BBK-simulator, and this project relies heavily on mos6502 for accurate 6502 CPU emulation. Thanks to all related developers for their contributions.
+
+- [gam4980](https://codeberg.org/iyzsong/gam4980)
+- [BBK-simulator](https://gitee.com/BA4988/BBK-simulator)
+- [mos6502](https://crates.io/crates/mos6502)
 
 ## License
 
