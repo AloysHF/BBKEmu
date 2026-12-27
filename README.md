@@ -122,8 +122,9 @@ bbk-emu game.gam
 bbk-emu --model 5980 --system-dir /path/to/system
 bbk-emu --model 5980 --system-dir /path/to/system game.gam
 
-# Preview a 5988 shell without firmware
+# Preview a shell without firmware
 bbk-emu --model 5988
+bbk-emu --model A100
 
 # Another firmware root or model
 bbk-emu game.gam --system-dir /path/to/system --model 4988

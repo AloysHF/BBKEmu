@@ -301,12 +301,27 @@ pub const MODEL_9288S: BbkModel = BbkModel {
     panel_shades: [0; 4],
 };
 
+/// BBK 下载王 A100. A monochrome flip-top dictionary with a 160x96 panel
+/// and a QWERTY/calculator keyboard. Its board is not wired up yet, so only
+/// the id, name and panel size are meaningful; the measured shell provides
+/// the photo backdrop and clickable key regions.
+pub const MODEL_A100: BbkModel = BbkModel {
+    id: "A100",
+    name: "A100",
+    lcd_width: 160,
+    lcd_height: 96,
+    bank_sys_d: 0,
+    entry_point: 0,
+    // Sampled from the unpowered glass in res/A100.png.
+    panel_shades: [0x0079_887E, 0x0010_1410, 0, 0],
+};
+
 impl BbkModel {
     /// Models with a measured shell but no emulated board.
     pub fn is_shell_only(&self) -> bool {
         matches!(
             self.id,
-            "3288" | "3289" | "3680" | "3980" | "3988" | "4668" | "4680" | "5988" | "6980"
+            "A100" | "3288" | "3289" | "3680" | "3980" | "3988" | "4668" | "4680" | "5988" | "6980"
         )
     }
 
@@ -323,6 +338,7 @@ impl BbkModel {
 /// same lowercase ids name the model folders below the system directory.
 pub fn from_id(id: &str) -> Option<&'static BbkModel> {
     match id {
+        "A100" | "a100" => Some(&MODEL_A100),
         "4980" => Some(&MODEL_4980),
         "4988" => Some(&MODEL_4988),
         "7980" => Some(&MODEL_7980),
@@ -360,5 +376,19 @@ pub fn detect_model(bank_sys_d: u16) -> &'static BbkModel {
             );
             &MODEL_4980
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a100_is_registered_as_a_shell_only_model() {
+        let a100 = from_id("A100").expect("A100 is registered");
+        assert_eq!((a100.id, a100.name), ("A100", "A100"));
+        assert_eq!((a100.lcd_width, a100.lcd_height), (160, 96));
+        assert!(a100.is_shell_only());
+        assert!(std::ptr::eq(from_id("a100").unwrap(), &MODEL_A100));
     }
 }

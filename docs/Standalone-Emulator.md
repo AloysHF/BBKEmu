@@ -81,8 +81,8 @@ definition. Page Down scrolls the result.
 
 ### Shell previews
 
-The standalone app can display the 3288, 3289, 3680, 3980, 3988, 4668,
-4680, 5988 and 6980 without firmware. For example, run the following
+The standalone app can display the A100, 3288, 3289, 3680, 3980, 3988,
+4668, 4680, 5988 and 6980 without firmware. For example, run the following
 from the repository root.
 
 ```sh
@@ -201,7 +201,7 @@ bbk-emu [OPTIONS] [GAME_PATH]
 | `--system-dir <DIR>` | path | `system` | Root directory of the firmware tree (`<DIR>/bbkemu/<model>/`). |
 | `-s, --scale <N>` | `1`–`16` | `4` | Integer scaling factor for the window. |
 | `-f, --fullscreen` | flag | off | Run in borderless fullscreen at the desktop resolution. |
-| `-m, --model <MODEL>` | `4980`, `4988`, `5980`, `6988`, `7980`, `9188`, `9288`, `9288S`, `9288T`, `9688`, `9588`, `9388` | `4980` | Select a firmware folder. The [shell preview models](#shell-previews) are also accepted. |
+| `-m, --model <MODEL>` | `4980`, `4988`, `5980`, `6988`, `7980`, `9188`, `9288`, `9288S`, `9288T`, `9688`, `9588`, `9388` | `4980` | Select a firmware folder. The [shell preview models](#shell-previews) (`A100`, `3288`, …) are also accepted. |
 | `-d, --debug` | flag | off | Enable debug logging output. |
 | `-o, --output <PATH>` | path | `output.png` | Output file path for headless mode screenshots. |
 | `--frames <N>` | integer | — | Run headless for N frames, save screenshot, then exit. |
