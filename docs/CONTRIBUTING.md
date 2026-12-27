@@ -44,10 +44,35 @@ the core at info) wholesale; `--debug` sets what that default would be.
 ```
 BBKEmu/
 ├── crates/
-│   ├── bbkemu/           # Standalone frontend (window, input, audio)
-│   ├── bbkemu-core/      # Platform-independent emulation core
-│   ├── bbkemu-libretro/  # Libretro core wrapper
-│   └── bbkemu-rom-analyzer/  # ROM analysis tool
+│   ├── bbkemu-core/               # Platform-independent emulator engine (library)
+│   │   └── src/
+│   │       ├── lib.rs             # Crate root (module declarations)
+│   │       ├── emulator.rs        # A-series orchestrator
+│   │       ├── machine.rs         # Model-neutral handle over either board
+│   │       ├── cpu.rs             # 6502 CPU wrapper (mos6502 crate)
+│   │       ├── memory.rs          # Memory bus with bank switching
+│   │       ├── lcd.rs             # Model-neutral panel frame (size + shades)
+│   │       ├── input.rs           # Keyboard input handling
+│   │       ├── audio.rs           # Audio tone generation
+│   │       ├── font.rs            # Font rendering
+│   │       ├── font_data.rs       # Built-in font bitmap data
+│   │       ├── gam.rs             # GAM file loader and parser
+│   │       ├── model.rs           # BBK model definitions (A4980, A4988, 5980, 6988, 7980, 9188, 9288, 9288S, 9288T, 9688, 9588, 9388, A100)
+│   │       ├── bbk7980/           # 65C02 board: bus, LCD, NAND, key matrix
+│   │       ├── a100/              # A100 board: paged bus, flash, LCD, key ring
+│   │       ├── s1c33/             # S1C33 CPU and peripherals
+│   │       ├── bbk9588/           # JZ4740 board: MIPS core, SoC, NAND boot (9588/9388)
+│   │       ├── debug.rs           # Debugger with breakpoints and watchpoints
+│   │       └── save.rs            # Save state serialization
+│   ├── bbkemu/                    # Standalone binary (-> bbk-emu)
+│   │   └── src/
+│   │       └── main.rs            # Window loop and CLI frontend
+│   ├── bbkemu-libretro/           # libretro cdylib (-> bbkemu_libretro.{dll,so,dylib})
+│   │   └── src/
+│   │       └── lib.rs             # libretro API implementation
+│   └── bbkemu-rom-analyzer/       # ROM analysis tool
+│       └── src/
+│           └── main.rs            # OS ROM analyzer
 ├── docs/                 # Documentation
 ├── system/               # System ROM files (not in repo)
 └── tmp/                  # Test ROMs and games (not in repo)

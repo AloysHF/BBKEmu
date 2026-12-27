@@ -1,4 +1,4 @@
-# BBKEmu —— BBK Electronic Dictionary Game Emulator
+# BBKEmu — BBK Electronic Dictionary Game Emulator
 
 <p align="center">
   <img src="res/logo-banner.png" alt="BBKEmu" width="600">
@@ -16,370 +16,41 @@
   <a href="https://qm.qq.com/q/LAO7DKAWUC"><img src="https://img.shields.io/badge/QQ%E7%BE%A4-Join%20Us-12B7F5?logo=tencent-qq&logoColor=white" alt="QQ Group"></a>
 </p>
 
-BBK (步步高) electronic dictionary game emulator written in Rust. Plays `.gam` game files from BBK A4980, A4988 and 5980 dictionaries, and boots the firmware of the BBK 7980 study machine, the A100 下载王 and the BBK 6988, 9188, 9288, 9288S, 9288T, 9688, 9588 and 9388 dictionaries.
+BBKEmu is a Rust emulator for BBK (步步高) electronic dictionary games and firmware. It plays `.gam` cards on the A4980, A4988 and 5980 and boots the firmware of the 7980 study machine, the A100 下载王, and the 6988, 9188, 9288/9288S/9288T, 9688, 9588 and 9388 dictionaries. It runs on the desktop, in RetroArch, and in the browser via EmulatorJS.
 
 ## Features
 
-- **Complete 6502 CPU emulation** — using the mos6502 crate for accurate instruction execution
-- **Bank-switched memory** — full memory map with flash, RAM, and ROM support
-- **LCD display** — 159×96 monochrome framebuffer with ghosting effects
+- **Multi-core CPU emulation** — 6502/65C02 (mos6502), S1C33 and JZ4740 MIPS32 across the supported dictionary boards
+- **Model-specific hardware** — bank-switched memory, model-specific LCD panels (monochrome, grayscale and 240×320 RGB565) and keyboard matrices
+- **GAM cards and firmware boot** — A-series `.gam` cards plus NAND/NOR firmware boot on the other models
 - **Device display** — code-drawn A4980 shell with live LCD and clickable keys (`--lcd-only` shows the LCD alone)
-- **Keyboard input** — model-specific keyboard matrices and front-panel buttons
-- **Audio system** — tone generation with configurable frequency and duration
-- **GAM file support** — loads BBK game files with automatic header parsing
-- **Multiple models** — supports the BBK A4980, A4988 and 5980 dictionaries, plus the 7980 study machine, the A100 下载王 and the 6988, 9188, 9288, 9288S, 9288T, 9688, 9588 and 9388 dictionaries
-- **5980** — [Longman dictionary lookup](docs/Standalone-Emulator.md#the-5980-dictionary), clickable device keys and GAM cards
-- **7980 study machine** — 65C02 core, 512 KiB NOR firmware, 128 KiB SRAM, 64 MiB NAND, a 240×120 four-shade panel and its 64-contact key matrix, drawn from the same measured shell pipeline
-- **A100 下载王** — 6502-compatible core with a paged bank controller, 8 MiB program ROM, 2 MiB flash, 32 KiB RAM, a 160×96 monochrome panel and the full QWERTY/calculator keyboard
-- **9688** — JZ4740 recovery boot and a 240×320 colour touch panel. The V2.32 recovery package boots directly to the desktop and supports four-way steering in firmware games. See [firmware setup](docs/9x88.md#9688).
-- **6988** — S1C33 firmware, 240×160 grayscale LCD, keyboard and Longman dictionary lookup. See [CD setup](docs/9x88.md#6988).
-- **9188** — big-endian MIPS and MIPS16, four-shade LCD and FAT16 recovery data. Press 8 on the V1.12 desktop to open Entertainment. See [firmware setup](docs/9x88.md#9188).
-- **9288 / 9288S / 9288T** — S1C33L05, landscape and portrait grayscale LCDs, keyboard and touch input, NAND boot. See [firmware setup](docs/9x88.md).
-- **9588 / 9388 dictionary** — JZ4740 (MIPS32) core, 528 MiB NAND image, 240×320 RGB565 colour panel, seven-key shell, booting the stock firmware through BootROM and U-Boot; each model has its own measured device skin
-- **RetroArch integration** — libretro core for use with RetroArch frontend
-- **Browser support** — WebAssembly core for EmulatorJS, no install required
-- **Developer tools** — debugger with breakpoints, watchpoints, and syscall logging
-- **Save states** — serialization support for save/load functionality
+- **Audio and save states** — tone generation plus serialization-based save/load
+- **Developer tools** — debugger with breakpoints, watchpoints and syscall logging, plus a ROM analyzer
+- **Three frontends** — standalone window, libretro core for RetroArch, and WebAssembly core for browser play
+- **Headless diagnostics** — frame-limited runs and PNG screenshots without a window
 
-## Requirements
+## Quick Start
 
-Emulated models require their own firmware. Missing firmware is a startup
-error. The standalone app also offers [shell previews](docs/Standalone-Emulator.md#shell-previews)
-for models without an emulated board.
-
-- **4.BIN** — Four 4 MiB dictionary banks in a single 16 MiB file, 5980 only
-- **8.BIN** — Font ROM (2 MiB), A-series
-- **E.BIN** — OS ROM (2 MiB), A-series
-- **系统/** — complete 6988 system directory from the installation CD
-- **syscode.bin** — NOR firmware (512 KiB), 7980
-- **nand.bin** — NAND image (optional), 7980
-- **nand.bin** — NAND image (528 MiB, whole system), 9588 / 9388
-- **A100.ROM** — Program ROM (8 MiB), A100
-- **FLASH.ROM** — Flash image (2 MiB), A100
-- **RAM.ROM** — Initial RAM image (32 KiB), A100
-
-These files are not distributed with the emulator and must be obtained
-separately. Every frontend reads them from the same fixed location below its
-system directory, with strictly case-sensitive names:
-
-```
-system/
-└── bbkemu/
-    ├── 4980/
-    │   ├── 8.BIN
-    │   └── E.BIN
-    ├── 4988/
-    │   ├── 8.BIN
-    │   └── E.BIN
-    ├── 5980/
-    │   ├── 4.BIN
-    │   ├── 8.BIN
-    │   └── E.BIN
-    ├── 7980/
-    │   ├── syscode.bin
-    │   └── nand.bin     (optional; a blank chip is formatted on boot)
-    ├── 6988/系统/数据/kernel.bin
-    ├── 6988/系统/程序/
-    ├── 9188/9188_OS2.abs
-    ├── 9188/系统恢复目录/
-    ├── 9288/nand.bin
-    ├── 9288S/nand.bin
-    ├── 9288T/nand.bin
-    ├── 9688/底层升级4740/C100.bin
-    ├── 9688/系统数据/
-    ├── 9588/
-    │   └── nand.bin
-    ├── 9388/
-    │   └── nand.bin
-    └── A100/
-        ├── A100.ROM
-        ├── FLASH.ROM
-        └── RAM.ROM
-```
-
-The model is selected with `--model` (standalone), the `bbkemu_model` core
-option (RetroArch, RetroDroid) or the firmware archive layout (EmulatorJS).
-For RetroDroid, use `--export-retrodroid DIR` to prepare the 6988, 9188
-or 9688 recovery files. See [Android firmware setup](docs/Android-Libretro-Core.md#firmware-setup).
-
-The A-series runs `.gam` game cards. The A100, 6988, 7980, 9188, 9288, 9288S, 9288T, 9688, 9588 and 9388 have no card slot:
-they boot their own firmware and load their applications from NAND, so they are
-started without a game argument.
-
-The NAND image is what decides which 7980 titles exist. A stock chip carries the
-built-in programs (自建词库, 背诵浏览, 英语世界, 科学计算, the games) but not the
-dictionaries themselves: those are sold as downloads, so menu entries such as
-郎文当代 answer `open file error` and the 背诵 category answers 您需要下载字典数据
-until their data is installed. That is the firmware's own behaviour, not a
-missing feature of the emulator — the download path it would use is a serial
-transfer the core does not implement yet.
-
-## Usage
-
-### Standalone Mode
-
-Download the latest binary from the [Releases](https://github.com/AloysHF/BBKEmu/releases) page.
-
-The basic usage is listed below, but there are many more options for controlling the behavior of the emulator. See the [Standalone Emulator](docs/Standalone-Emulator.md) documentation for the full list of options.
-
-```bash
-# Basic usage (firmware in ./system/bbkemu/4980/)
-bbk-emu game.gam
-
-# Start the 5980 dictionary or run a GAM card
-bbk-emu --model 5980 --system-dir /path/to/system
-bbk-emu --model 5980 --system-dir /path/to/system game.gam
-
-# Preview a shell without firmware
-bbk-emu --model 5988
-
-# Another firmware root or model
-bbk-emu game.gam --system-dir /path/to/system --model 4988
-
-# With common options
-bbk-emu game.gam --scale 4 --fullscreen --model 4980
-
-# Headless mode for testing
-bbk-emu game.gam --frames 100 --output screenshot.png
-
-# No game: boot the stock firmware as the dictionary it is
-bbk-emu --system-dir /path/to/system --model 4988
-
-# A100 下载王 firmware (A100.ROM, FLASH.ROM and RAM.ROM in bbkemu/A100/)
-bbk-emu --system-dir /path/to/system --model A100
-
-# The 7980 study machine boots its own firmware (no game card)
-bbk-emu --system-dir /path/to/system --model 7980
-
-# Boot the 6988 with the installation CD files
-bbk-emu --system-dir /path/to/system --model 6988 --nand-save saves
-
-# Start the 9688 with its extracted recovery package
-bbk-emu --system-dir /path/to/system --model 9688
-
-# Boot the 9288 and keep modified NAND blocks in a separate directory
-bbk-emu --system-dir /path/to/system --model 9288 --nand-save saves
-
-# The 9588 dictionary boots its NAND image (no game card)
-bbk-emu --system-dir /path/to/system --model 9588
-
-# The 9388 dictionary boots its NAND image (no game card)
-bbk-emu --system-dir /path/to/system --model 9388
-```
-
-**Keyboard shortcuts:** `F1` Power off/on | `F5` Save state | `F8` Load state | `F12` Screenshot | `Escape` Exit
-
-On the A100 the function keys follow the legends printed on the device instead (see [the A100 section](docs/Standalone-Emulator.md#the-a100-下载王)).
-
-### RetroArch Mode (Desktop: Windows / Linux / macOS)
-
-BBKEmu can be used as a libretro core with RetroArch, allowing you to play BBK games with RetroArch's features like shaders and save states.
-
-**Install the core** — choose one of the following methods:
-
-- **Online Updater**: Open RetroArch → **Main Menu → Online Updater → Core Downloader** → select **BBKEmu**
-- **Manual**: Download the core from the [Releases](https://github.com/AloysHF/BBKEmu/releases) page, copy `bbkemu_libretro.dll` (or `.so`/`.dylib`) to RetroArch's `cores/` directory, and `bbkemu_libretro.info` to the `info/` directory
-
-**Load the core in RetroArch:**
-
-1. Open RetroArch
-2. Select "Load Core" → "BBKEmu"
-3. Select "Load Content" and choose a `.gam` game file
-4. ROM files should be placed in `system/bbkemu/<model>/` (e.g., `system/bbkemu/4980/`), and the matching model selected in *Quick Menu → Core Options*
-
-#### RetroArch on Android
-
-The libretro core also runs on Android and can be reused by most Android
-RetroArch-based frontends. See [Android Libretro Core](docs/Android-Libretro-Core.md)
-for install and build instructions.
-
-#### RetroArch on iOS
-
-The libretro core also runs on iOS (iPhone / iPad). iOS currently requires manual core injection — see
-[iOS Libretro Core](docs/iOS-Libretro-Core.md) for install and build instructions.
-
-#### Browser (EmulatorJS)
-
-The core also runs in the browser through [EmulatorJS](https://emulatorjs.org).
-Open the [online player](https://AloysHF.github.io/BBKEmu/play.html), choose a
-`.gam` game and a firmware ZIP containing `8.BIN` and `E.BIN`, and it starts
-in the page. Files are read locally by the browser and are not uploaded.
-
-Every nightly publishes `bbkemu-emulatorjs.zip` for self-hosting. See
-[EmulatorJS Core](docs/EmulatorJS-Core.md) for the bundle layout, firmware
-setup and build instructions.
-
-#### Supported Features
-
-- ✅ Video output (RGB565 pixel format)
-- ✅ Audio output (tone generation)
-- ✅ Input handling (keyboard mapping)
-- ✅ Game loading (.gam files)
-- ✅ Save states
-- ✅ LCD orientation option (portrait/landscape)
-- ✅ Device shell (full keyboard) option and L3 toggle
-- ✅ CPU/Timer clock rate adjustment
-- ✅ SRAM support (flash memory)
-- ✅ Cheat codes support
-
-Selecting the A100, 6988, 7980, 9188, 9288, 9288S, 9288T, 9688, 9588 or 9388 in the model option gives video and input
-support. Save states, cheats, PSG audio and CPU/timer rate options are
-available on the A-series only.
-
-#### Core Options
-
-Configurable from RetroArch's *Quick Menu → Core Options* (device shell,
-LCD orientation, CPU/Timer clock rate, key repeat interval). Press **L3** to
-toggle between the full device shell and the LCD-only view. See [RetroArch Core](docs/RetroArch-Core.md) for the full list.
-
-#### RetroPad Button Mapping
-
-| RetroPad Button | BBK Key | Action |
-|----------------|---------|--------|
-| D-Pad Left | Left | Navigate left |
-| D-Pad Right | Right | Navigate right |
-| D-Pad Up | Up | Navigate up |
-| D-Pad Down | Down | Navigate down |
-| A | Enter | Confirm |
-| B | Exit | Back / Cancel |
-
-## Building
-
-Requires [Rust](https://www.rust-lang.org/tools/install) (stable).
-
-### Standalone Mode (Default)
+Requires [Rust](https://www.rust-lang.org/tools/install) (stable) and the model's own firmware (not distributed; see [Loading Games](docs/Standalone-Emulator.md#loading-games)).
 
 ```bash
 cargo build -p bbkemu --release
-cargo run -p bbkemu --release -- game.gam
+target/release/bbk-emu game.gam --system-dir /path/to/system --model 4980
 ```
 
-The binary is produced at `target/release/bbk-emu` (or `bbk-emu.exe` on Windows).
+- **Desktop**: [Standalone Emulator](docs/Standalone-Emulator.md) — full options, key mappings and supported models
+- **RetroArch**: [RetroArch Core](docs/RetroArch-Core.md) — installation, core options and RetroPad mapping
+- **Browser**: [EmulatorJS Core](docs/EmulatorJS-Core.md) — online player and self-hosting
 
-### Libretro Core (for RetroArch)
+## Documentation
 
-```bash
-cargo build -p bbkemu-libretro --release
-```
-
-Cargo names the cdylib after its lib target, so this produces `bbkemu.dll`
-on Windows (`libbbkemu.so` on Linux, `libbbkemu.dylib` on macOS) under
-`target/release/`. Rename it to `bbkemu_libretro.<ext>` before dropping it into
-RetroArch's `cores/` directory.
-
-For Android cross-compilation, see [Android Libretro Core](docs/Android-Libretro-Core.md).
-For iOS, see [iOS Libretro Core](docs/iOS-Libretro-Core.md).
-
-### EmulatorJS Core (WebAssembly)
-
-The browser build needs a nightly toolchain, emsdk and p7zip. The prebuilt std
-must be rebuilt with `panic=abort` so Binaryen's Asyncify pass does not abort on
-wasm exception handling:
-
-```bash
-cargo build -p bbkemu-libretro --target wasm32-unknown-emscripten \
-  --profile wasm-release -Zbuild-std=std,panic_abort
-scripts/build-emulatorjs-core.sh
-```
-
-The bundle is written to `out/bbkemu-emulatorjs.zip`. See
-[EmulatorJS Core](docs/EmulatorJS-Core.md) for details.
-
-## Testing
-
-Run the unit tests:
-
-```bash
-cargo test --workspace
-```
-
-There is also a smoke test that loads every available game, runs it for a number
-of frames, and checks that the emulator neither panics nor produces a blank
-frame. It needs the (non-distributed) game assets, so it is `#[ignore]`d by
-default and run on demand:
-
-```bash
-# Uses <repo>/tmp/bbk_game by default, or set BBK_GAME_DIR
-cargo test -p bbkemu-core --test smoke -- --ignored --nocapture
-```
-
-## Architecture
-
-```
-crates/
-├── bbkemu-core/               # Platform-independent emulator engine (library)
-│   └── src/
-│       ├── lib.rs             # Crate root (module declarations)
-│       ├── emulator.rs        # A-series orchestrator
-│       ├── machine.rs         # Model-neutral handle over either board
-│       ├── cpu.rs             # 6502 CPU wrapper (mos6502 crate)
-│       ├── memory.rs          # Memory bus with bank switching
-│       ├── lcd.rs             # Model-neutral panel frame (size + shades)
-│       ├── input.rs           # Keyboard input handling
-│       ├── audio.rs           # Audio tone generation
-│       ├── font.rs            # Font rendering
-│       ├── font_data.rs       # Built-in font bitmap data
-│       ├── gam.rs             # GAM file loader and parser
-│       ├── model.rs           # BBK model definitions (A4980, A4988, 5980, 6988, 7980, 9188, 9288, 9288S, 9288T, 9688, 9588, 9388, A100)
-│       ├── bbk7980/           # 65C02 board: bus, LCD, NAND, key matrix
-│       ├── a100/              # A100 board: paged bus, flash, LCD, key ring
-│       ├── s1c33/            # S1C33 CPU and peripherals
-│       ├── bbk9588/           # JZ4740 board: MIPS core, SoC, NAND boot (9588/9388)
-│       ├── debug.rs           # Debugger with breakpoints and watchpoints
-│       └── save.rs            # Save state serialization
-├── bbkemu/                    # Standalone binary (-> bbk-emu)
-│   └── src/
-│       └── main.rs            # Window loop and CLI frontend
-├── bbkemu-libretro/           # libretro cdylib (-> bbkemu_libretro.{dll,so,dylib})
-│   └── src/
-│       └── lib.rs             # libretro API implementation
-└── bbkemu-rom-analyzer/       # ROM analysis tool
-    └── src/
-        └── main.rs            # OS ROM analyzer
-```
-
-## How It Works
-
-BBK games are compiled 6502 machine code running on the BBK dictionary hardware.
-The emulator executes the actual OS ROM code (E.BIN) and font ROM (8.BIN) to
-provide the runtime environment for games:
-
-```
-Game → JSR to OS address → Execute OS ROM code → Hardware emulation
-```
-
-The 6502 CPU executes instructions from the memory-mapped ROM, while the
-emulator provides hardware register emulation for LCD, keyboard, audio, and
-timers.
-
-The 7980 is a different machine and does not run `.gam` cards: a 65C02 executes
-the NOR firmware with its program and data windows relocated by the PRR and DRR
-registers, its SRAM, I/O and 64-contact key matrix are mapped alongside a NAND
-window, and the panel is decoded as two-bit grey rather than as one bit per
-pixel. Frontends address both families through the same handle, so display,
-input and the main loop stay model-neutral.
-
-The 9388, 9588 and 9688 use a MIPS32 interpreter and a 240×320 colour panel.
-The 9388 and 9588 boot from NAND. The 9688 starts the recovery kernel.
-The core advances peripherals at hardware events and register accesses,
-keeping the 60 Hz panel clock running while the CPU waits for an interrupt.
-Keyboard and RetroPad directions can overlap with other panel buttons.
-On recognized kernels it batches SDRAM drawing loops to improve in-game
-motion. See [JZ4740 timing and limitations](docs/9x88.md#9388-9588-and-9688-game-timing).
-
-## Game Compatibility
-
-Start without a card to play firmware games. See the
-[model-specific launch steps and gameplay checks](docs/GAME-COMPATIBILITY.md#firmware-games),
-including Eros方块 on the 4980, 4988 and 5980.
-
-Game resources can be downloaded from [Baidu Netdisk](https://pan.baidu.com/s/1xazePiM1d9Nxhxz23UL4zA?pwd=aloy).
-
-For detailed game list with screenshots and compatibility status, see [Game Compatibility](docs/GAME-COMPATIBILITY.md).
-
-## Contribute
-
-Contributions are welcome! Whether you're interested in fixing bugs, adding features, improving documentation, or testing game compatibility, we'd love your help. See [CONTRIBUTING.md](docs/CONTRIBUTING.md) for details.
+- [Standalone Emulator](docs/Standalone-Emulator.md) — installation, firmware layout, CLI options and controls
+- [RetroArch Core](docs/RetroArch-Core.md) — installation, supported features and core options
+- [Mobile & Console Cores](docs/Android-Libretro-Core.md) — [Android](docs/Android-Libretro-Core.md), [iOS](docs/iOS-Libretro-Core.md), [EmulatorJS](docs/EmulatorJS-Core.md)
+- [Dictionary Firmware](docs/9x88.md) — 6988, 9188, 9288 family, 9688, 9388/9588 setup and timing
+- [Game File Formats](docs/Game-File-Formats.md) — `.gam` structure and execution flow
+- [Game Compatibility](docs/GAME-COMPATIBILITY.md) — tested cards, firmware games and game resources
+- [Contributing](docs/CONTRIBUTING.md) — project structure and PR process
 
 ## Acknowledgments
 
