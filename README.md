@@ -383,6 +383,8 @@ The 9388 and 9588 boot from NAND. The 9688 starts the recovery kernel.
 The T800 and T900 run their linked RTOS kernel on the same XBurst core with a
 keypad expander or matrix and a colour touch panel; NAND, settings and overlay
 loads are serviced by host traps and written to copy-on-write volumes.
+The T900 firmware can start AVI lessons and IWF animations with audio.
+See [media test coverage](docs/9x88.md#t900-media-playback).
 The core advances peripherals at hardware events and register accesses,
 keeping the 60 Hz panel clock running while the CPU waits for an interrupt.
 Keyboard and RetroPad directions can overlap with other panel buttons.

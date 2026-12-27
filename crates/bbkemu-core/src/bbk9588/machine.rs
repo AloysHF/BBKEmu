@@ -1434,6 +1434,58 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires BBKEMU_SYSTEM_DIR with the T900 firmware and stock AVI and IWF lists"]
+    fn t900_media_decoders_produce_audio_and_motion() {
+        let root = std::path::PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());
+        for (name, x, y) in [("AVI", 3, 55), ("IWF", 20, 54)] {
+            let mut machine = Machine::new_t900(
+                crate::firmware::load_pointread(&root, &crate::model::MODEL_T900, None).unwrap(),
+            )
+            .unwrap();
+            let mut pcm = Vec::new();
+            let mut voiced_blocks = 0;
+            let mut first = Vec::new();
+            for frame in 0..=1480 {
+                // Open the media list from the panel and confirm its first item.
+                match frame {
+                    1200 | 1209 => machine.point_key(13, frame == 1200),
+                    1300 => machine.point_board(x, y),
+                    1400 | 1409 => machine.set_touch(
+                        302 + 218 * 3250 / 220,
+                        3907 - 160 * 3200 / 300,
+                        frame == 1400,
+                    ),
+                    _ => {}
+                }
+                machine.run_frame();
+                assert!(
+                    machine.cpu.faults.is_empty(),
+                    "{name} frame {frame}: {:?}",
+                    machine.cpu.faults
+                );
+                pcm.clear();
+                machine.take_audio(&mut pcm);
+                if frame >= 1440 && pcm.iter().any(|&sample| sample != 0) {
+                    voiced_blocks += 1;
+                }
+                if frame == 1460 {
+                    first = machine.frame().pixels;
+                }
+            }
+            assert!(voiced_blocks >= 3, "{name} decoder did not sustain audio");
+            let last = machine.frame();
+            let changed = first
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .zip(last.pixels.as_chunks::<2>().0)
+                .filter(|(a, b)| a != b)
+                .count();
+            assert!(changed > 1000, "{name} playback did not advance");
+        }
+    }
+
+    #[test]
     #[ignore = "requires BBKEMU_SYSTEM_DIR with the T900 firmware"]
     fn t900_real_firmware_boots_to_a_landscape_splash() {
         let root = std::path::PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());

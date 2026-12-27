@@ -378,7 +378,7 @@ impl Cpu {
                 None
             }
             0x0b => {
-                self.w(rt, (self.r(rs) < imm_u) as u32);
+                self.w(rt, (self.r(rs) < imm as u32) as u32);
                 None
             }
             0x0c => {
@@ -910,6 +910,19 @@ mod tests {
         }
         let _ = bus;
         Cpu::new(0x8000_0000) // kseg0 -> physical 0; callers build their own bus
+    }
+
+    #[test]
+    fn sltiu_sign_extends_before_unsigned_comparison() {
+        let mut bus = Bus::new();
+        // sltiu $t1, $t0, -1
+        bus.load_phys(0, &0x2d09_ffffu32.to_le_bytes());
+        for (input, expected) in [(0x10000, 1), (0xffff_fffe, 1), (u32::MAX, 0)] {
+            let mut cpu = Cpu::new(0x8000_0000);
+            cpu.gpr[8] = input;
+            cpu.step(&mut bus);
+            assert_eq!(cpu.r(9), expected);
+        }
     }
 
     #[test]
