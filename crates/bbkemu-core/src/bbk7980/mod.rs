@@ -14,6 +14,7 @@
 //!  └── lcd::capture()     240x120 panel decoded from RAM
 //! ```
 
+mod audio;
 pub mod bus;
 pub mod lcd;
 pub mod machine;

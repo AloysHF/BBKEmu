@@ -411,6 +411,15 @@ impl Machine {
                 }
             }
             DmaKind::MscWrite => {}
+            DmaKind::AudioTx if !self.soc.borrow().board.is_pointread() => {
+                let mut scratch = vec![0u8; bytes];
+                for (index, byte) in scratch.iter_mut().enumerate() {
+                    *byte = self.read_phys_byte(job.source.wrapping_add(index as u32));
+                }
+                self.soc
+                    .borrow_mut()
+                    .aic_dma_write(&scratch, job.sample_bytes as usize);
+            }
             DmaKind::AudioTx => {
                 let (rate, channels) = self.soc.borrow().audio_format(job);
                 if rate != self.audio_rate || channels != self.audio_channels {
@@ -623,6 +632,26 @@ impl Machine {
                 settings[0x74c..0x750].copy_from_slice(&seconds.to_le_bytes());
             }
         }
+    }
+
+    /// Mix one block of the AIC output at 44.1 kHz mono.
+    pub fn mix_audio(&mut self, out: &mut [f32]) {
+        self.soc.borrow_mut().mix_audio(out);
+    }
+
+    /// Mono AIC frames produced since reset.
+    pub fn audio_frames(&self) -> u64 {
+        self.soc.borrow().aic.output_frames()
+    }
+
+    /// Samples pushed into the AIC TX FIFO by DMA since reset.
+    pub fn audio_dma_samples(&self) -> u64 {
+        self.soc.borrow().aic.tx_dma_samples()
+    }
+
+    /// Frames popped from an empty AIC TX FIFO since reset.
+    pub fn audio_underruns(&self) -> u64 {
+        self.soc.borrow().aic.underruns()
     }
 
     fn wake_pointread(&mut self, alarm: bool) {
@@ -1341,6 +1370,7 @@ mod tests {
                 bytes: 640,
                 source_inc: false,
                 unit: 2,
+                sample_bytes: 0,
             };
             assert_eq!(m.soc.borrow().audio_format(job), (16000, 2));
             m.bus.ram[0x10000..0x10280].fill(0x55);
@@ -1435,6 +1465,7 @@ mod tests {
                 bytes: 4,
                 source_inc: true,
                 unit: 2,
+                sample_bytes: 0,
             });
             assert_eq!(&machine.bus.ram[0x10000..0x10004], &[0, 64, 0, 192]);
             let mut pcm = Vec::new();
@@ -1494,6 +1525,7 @@ mod tests {
             bytes: 4,
             source_inc: true,
             unit: 2,
+            sample_bytes: 0,
         });
         assert_eq!(machine.audio_format(), (44100, 1));
         let mut pcm = Vec::new();
@@ -1517,6 +1549,7 @@ mod tests {
             bytes: 2,
             source_inc: true,
             unit: 2,
+            sample_bytes: 0,
         };
         assert_eq!(t800.soc.borrow().audio_format(job), (16000, 2));
     }
@@ -1636,6 +1669,7 @@ mod tests {
             bytes: 8,
             source_inc: false,
             unit: 2,
+            sample_bytes: 0,
         });
         let at = 0x0100_1000;
         assert_eq!(

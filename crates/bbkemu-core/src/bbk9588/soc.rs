@@ -10,6 +10,7 @@ use std::rc::Rc;
 
 use std::collections::VecDeque;
 
+use super::aic::Aic;
 use super::bus::Device;
 use super::dmac::{DmaJob, Dmac};
 use super::lcd::Lcd;
@@ -572,6 +573,8 @@ pub struct Soc {
     pen_delay: u64,
     /// Multimedia card controller.
     pub msc: Msc,
+    /// Audio interface and internal codec.
+    pub aic: Aic,
     /// DMA controller.
     pub dmac: Dmac,
     /// LCD controller.
@@ -698,6 +701,7 @@ impl Soc {
             pen_remaining: 0,
             pen_delay: 0,
             msc: Msc::new(),
+            aic: Aic::new(),
             dmac: Dmac::new(),
             lcd: Lcd::with_frame_cycles(board.frame_cycles()),
             dma_jobs: VecDeque::new(),
@@ -791,6 +795,9 @@ impl Soc {
         let rtc_second = u64::from(base_clock_hz(self.board));
         if self.rtc_control & rtc::CONTROL_RTCE != 0 {
             limit = limit.min(rtc_second - self.rtc_fraction);
+        }
+        if let Some(cycles) = self.aic.cycles_to_next_frame() {
+            limit = limit.min(cycles);
         }
         for (i, timer) in self.timers.iter().enumerate() {
             if self.tcu_ter & (1 << i) == 0 || timer.tdfr == 0 {
@@ -886,6 +893,13 @@ impl Soc {
         self.advance_rtc(cycles);
         self.lcd.advance(cycles);
         self.sync_lcd_irq();
+        if !self.board.is_pointread() {
+            let aic_request = self.aic.advance(cycles);
+            self.sync_aic_irq();
+            if aic_request {
+                self.service_dma();
+            }
+        }
     }
 
     /// Advance every clocked timer channel by `cycles` PCLK cycles.
@@ -976,8 +990,9 @@ impl Soc {
     /// Ask every channel whether it has work, queueing one transfer per
     /// channel. A channel stays busy until the machine finishes the job.
     fn service_dma(&mut self) {
+        let pointread = self.board.is_pointread();
         for channel in 0..super::dmac::CHANNELS {
-            if let Some(job) = self.dmac.poll(channel, &mut self.msc) {
+            if let Some(job) = self.dmac.poll(channel, &mut self.msc, &self.aic, pointread) {
                 self.dma_jobs.push_back(job);
             }
         }
@@ -986,14 +1001,42 @@ impl Soc {
 
     /// Retire a job the machine has carried out.
     pub fn finish_dma(&mut self, job: DmaJob) {
-        self.dmac.finish(job.channel);
-        if job.kind != super::dmac::DmaKind::Ram {
-            // The card controller expects the handshake whichever direction
-            // the block moved; a read leaves the data-ready bits asserted.
-            self.msc
-                .finish_dma(job.kind == super::dmac::DmaKind::MscRead);
+        use super::dmac::DmaKind;
+        match job.kind {
+            // The NAND boards refill the AIC FIFO a slice at a time; the
+            // point-reading boards retire whole blocks paced by the codec.
+            DmaKind::AudioTx if !self.board.is_pointread() => {
+                self.dmac.finish_partial(job.channel, job.bytes / job.unit);
+            }
+            DmaKind::AudioTx | DmaKind::AudioRx => self.dmac.finish(job.channel),
+            DmaKind::Ram | DmaKind::MscRead | DmaKind::MscWrite => {
+                self.dmac.finish(job.channel);
+                if job.kind != DmaKind::Ram {
+                    // The card controller expects the handshake whichever
+                    // direction the block moved; a read leaves the data-ready
+                    // bits asserted.
+                    self.msc.finish_dma(job.kind == DmaKind::MscRead);
+                }
+            }
         }
         self.sync_dma_irq();
+    }
+
+    /// Push a DMA block into the AIC TX FIFO.
+    pub fn aic_dma_write(&mut self, bytes: &[u8], sample_bytes: usize) -> usize {
+        let done = self.aic.dma_write_tx(bytes, sample_bytes);
+        self.sync_aic_irq();
+        done
+    }
+
+    /// Mix one block of the AIC output at 44.1 kHz mono.
+    pub fn mix_audio(&mut self, out: &mut [f32]) {
+        self.aic.mix(out);
+    }
+
+    fn sync_aic_irq(&mut self) {
+        let level = self.aic.irq_level();
+        self.set_irq(irq::AIC, level);
     }
 
     /// Start pacing an audio DMA block. The channel retires once its samples
@@ -1128,6 +1171,8 @@ impl Soc {
             UART_BASE => self.uart_read(offset),
             PANEL_BASE => self.panel_read(offset),
             SADC_BASE => self.sadc_read(offset),
+            AIC_BASE if self.board.is_pointread() => self.aic_read(offset),
+            AIC_BASE => self.aic.read(offset, size),
             MSC_BASE => self.msc.read(offset, size),
             DMAC_BASE => self.dmac.read(offset, size),
             LCD_BASE => self.lcd.read(offset, size),
@@ -1137,7 +1182,6 @@ impl Soc {
                 .get((offset / 4) as usize)
                 .copied()
                 .unwrap_or(0),
-            AIC_BASE => self.aic_read(offset),
             IPU_BASE => self
                 .ipu_regs
                 .get((offset / 4) as usize)
@@ -1165,6 +1209,14 @@ impl Soc {
             UART_BASE => self.uart_write(offset, size, value),
             PANEL_BASE => self.panel_write(offset, value),
             SADC_BASE => self.sadc_write(offset, value),
+            AIC_BASE if self.board.is_pointread() => self.aic_write(offset, value),
+            AIC_BASE => {
+                self.aic.write(offset, size, value);
+                self.sync_aic_irq();
+                if self.aic.tx_dma_requested() {
+                    self.service_dma();
+                }
+            }
             MSC_BASE => self.msc.write(offset, size, value),
             DMAC_BASE => {
                 if self.dmac.write(offset, size, value) {
@@ -1177,7 +1229,6 @@ impl Soc {
             }
             EMC_BASE => self.emc_write(offset, value),
             I2C_BASE => self.i2c_write(offset, value),
-            AIC_BASE => self.aic_write(offset, value),
             IPU_BASE => self.ipu_write(offset, value),
             _ => {}
         }
@@ -2810,6 +2861,19 @@ mod tests {
         soc.advance(10_000_000);
         assert_ne!(soc.irq & (1 << 29), 0, "T900 DMA IRQ is bit 29");
         assert_eq!(soc.irq & (1 << 20), 0);
+    }
+
+    #[test]
+    fn t900_ram_dma_preserves_pending_touch_irq() {
+        let mut soc = Soc::new_for(Board::ModelT900);
+        soc.set_irq(irq::SADC, true);
+        soc.write_at(DMAC_BASE, 0x300, 4, 1);
+        soc.write_at(DMAC_BASE, 8, 4, 1);
+        soc.write_at(DMAC_BASE, 12, 4, 8);
+        soc.write_at(DMAC_BASE, 16, 4, 0x8000_0001);
+        let job = soc.dma_jobs.pop_front().expect("copy queued");
+        soc.finish_dma(job);
+        assert_ne!(soc.irq & (1 << 18), 0);
     }
 
     #[test]

@@ -3,6 +3,9 @@
 mod pcm;
 pub use pcm::PcmResampler;
 
+/// Output rate every frontend mixes at.
+pub const AUDIO_SAMPLE_RATE: u32 = 44_100;
+
 /// Audio channel state
 pub struct AudioChannel {
     /// Frequency in Hz

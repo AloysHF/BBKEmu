@@ -25,7 +25,7 @@ BBK (步步高) electronic dictionary game emulator written in Rust. Plays `.gam
 - **LCD display** — 159×96 monochrome framebuffer with ghosting effects
 - **Device display** — code-drawn A4980 shell with live LCD and clickable keys (`--lcd-only` shows the LCD alone)
 - **Keyboard input** — model-specific keyboard matrices and front-panel buttons
-- **Audio system** — tone generation with configurable frequency and duration
+- **Audio system** — A-series tone generation, 7980 dual-channel PSG, S1C33 streamed WAV decoding and JZ4740 AIC playback, mixed into one 44.1 kHz mono stream
 - **GAM file support** — loads BBK game files with automatic header parsing
 - **Multiple models** — supports the BBK A4980, A4988 and 5980 dictionaries, the 7980 study machine, the A100 下载王 and the 6988, 9188, 9288, 9288S, 9288T, 9688, 9588 and 9388 dictionaries, and the T800 and T900 point-reading pens
 - **5980** — [Longman dictionary lookup](docs/Standalone-Emulator.md#the-5980-dictionary), clickable device keys and GAM cards
@@ -236,7 +236,7 @@ setup and build instructions.
 #### Supported Features
 
 - ✅ Video output (RGB565 pixel format)
-- ✅ Audio output (tone generation)
+- ✅ Audio output (A-series tones, 7980 PSG, S1C33 WAV, JZ4740 AIC)
 - ✅ Input handling (keyboard mapping)
 - ✅ Game loading (.gam files)
 - ✅ Save states
@@ -246,9 +246,9 @@ setup and build instructions.
 - ✅ SRAM support (flash memory)
 - ✅ Cheat codes support
 
-Selecting the A100, 6988, 7980, 9188, 9288, 9288S, 9288T, 9688, 9588, 9388, T800 or T900 in the model option gives video and input
-support. Save states, cheats, PSG audio and CPU/timer rate options are
-available on the A-series only.
+All selectable models support video and input. The A100 and 9188 have no
+audio model yet. T800 and T900 playback preserves stereo PCM. Save states,
+cheats and CPU/timer rate options are available on the A-series only.
 
 #### Core Options
 
@@ -340,7 +340,7 @@ crates/
 │       ├── memory.rs          # Memory bus with bank switching
 │       ├── lcd.rs             # Model-neutral panel frame (size + shades)
 │       ├── input.rs           # Keyboard input handling
-│       ├── audio.rs           # Audio tone generation and PCM resampling
+│       ├── audio.rs           # Audio tone generation and shared PCM resampler
 │       ├── font.rs            # Font rendering
 │       ├── font_data.rs       # Built-in font bitmap data
 │       ├── gam.rs             # GAM file loader and parser

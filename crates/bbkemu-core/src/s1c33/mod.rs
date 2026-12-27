@@ -1,4 +1,5 @@
 //! Epson S1C33L05 dictionary board.
+mod audio;
 mod cpu;
 mod fat;
 mod nand;
@@ -6,6 +7,7 @@ use crate::{
     input::BbkKey,
     lcd::{Frame, Geometry},
 };
+use audio::AudioPort;
 use cpu::Cpu;
 pub(crate) use nand::fill_page_ecc;
 use nand::Nand;
@@ -40,6 +42,7 @@ struct Bus {
     latch: usize,
     phase: [u64; 10],
     dma_busy: bool,
+    audio: AudioPort,
 }
 
 fn matrix(key: BbkKey, model: &str) -> Option<(usize, u8)> {
@@ -131,6 +134,7 @@ impl Machine {
             latch: 4,
             phase: [0; 10],
             dma_busy: false,
+            audio: AudioPort::new(),
         };
         bus.mem[IO + 0x8137] = 2;
         bus.mem[EXT + 0xf46] = 255;
@@ -245,6 +249,14 @@ impl Machine {
             self.bus.mem[IO + 0x287] |= 4
         }
         self.bus.key = key;
+    }
+    /// Mix one block of the board's audio output at 44.1 kHz mono.
+    pub fn mix_audio(&mut self, out: &mut [f32]) {
+        self.bus.audio.mix(out);
+    }
+    /// Source frames decoded since the audio decoder last reset.
+    pub fn audio_frames(&self) -> u64 {
+        self.bus.audio.decoded_frames()
     }
     pub fn frame(&self) -> Frame {
         let geometry = Geometry::rgb565(self.model.lcd_width.into(), self.model.lcd_height.into());
@@ -383,6 +395,7 @@ impl Bus {
                 self.nand.ecc(&mut self.mem[EXT..], x);
                 x
             }
+            0x3a0000..=0x3a000b => self.audio.read(a - 0x3a0000),
             0x402c1 => 0x1f & !self.mem[a - 1] & !(self.columns() & 15),
             // KEY6.3 is power and KEY6.4 is Shift, both active low.
             0x402c4 if self.model.id == "9288T" => {
@@ -398,15 +411,20 @@ impl Bus {
             0x402d1 | 0x402d5 | 0x402d9 | 0x402dd => {
                 let ctrl = self.mem[a + 1];
                 let input = if a == 0x402d1 {
-                    !(self.columns() & if self.model.id == "9288T" { 0xf0 } else { 0x70 })
-                        & if self.touch.is_some() { 0xbf } else { 255 }
+                    let mut input = !(self.columns()
+                        & if self.model.id == "9288T" { 0xf0 } else { 0x70 })
+                        & if self.touch.is_some() { 0xbf } else { 255 };
+                    // The decoder's DREQ is wired to P0.3, active high.
+                    if !self.audio.ready() {
+                        input &= !0x08;
+                    }
+                    input
                 } else {
                     255
                 };
                 (v & ctrl) | (input & !ctrl)
             }
             0x401e2 | 0x401e7 | 0x401f2 | 0x401f7 => 2,
-            0x3a000a => 0x14,
             0x1000083 if self.latch < 4 => {
                 let data = [0, 255, 85, 170][self.latch];
                 self.latch += 1;
@@ -429,35 +447,16 @@ impl Bus {
             }
         }
     }
-    fn write_port(&mut self, a: usize, v: u8) {
-        match a {
-            0x4000000..=0x4000fff => {
-                let pins = self.mem[IO + 0x2d9];
-                if pins & 48 == 0 {
-                    self.nand.ecc(&mut self.mem[EXT..], v)
-                }
-                self.nand.write(pins, v)
-            }
-            // The 9288T shifts the contrast byte MSB first on falling clock
-            // edges (bit 2), then pulses the latch (bit 1).
-            0x300f42 if self.model.id == "9288T" => {
-                let old = self.mem[a];
-                if old & 4 != 0 && v & 4 == 0 {
-                    self.serial = (self.serial << 1) | u16::from(v >> 3 & 1);
-                }
-                if old & 2 == 0 && v & 2 != 0 {
-                    self.contrast = self.serial as u8;
-                }
-                self.mem[a] = v;
-            }
-            0x300020 if self.model.id == "9288S" => {
-                let old = self.mem[a];
-                self.mem[a] = (v & !16) | (old & 16);
-                if v & 128 != 0 && old & 128 == 0 {
-                    // Wait for the ADC start bit before sampling the command.
-                    if self.bit == 0 && self.mem[IO + 0x2d5] & 8 == 0 {
-                        return;
-                    }
+    /// Board latch at `0x300020`: low bits select the audio port and, on the
+    /// 9288S, the serial touch ADC shares the same pins.
+    fn write_serial_latch(&mut self, v: u8) {
+        let a = 0x300020;
+        let old = self.mem[a];
+        if self.model.id == "9288S" {
+            self.mem[a] = (v & !16) | (old & 16);
+            if v & 128 != 0 && old & 128 == 0 {
+                // Wait for the ADC start bit before sampling the command.
+                if self.bit != 0 || self.mem[IO + 0x2d5] & 8 != 0 {
                     let mut out = 0;
                     match self.bit {
                         0..=7 => {
@@ -479,6 +478,38 @@ impl Bus {
                     self.bit = (self.bit + 1) % 24;
                 }
             }
+        } else {
+            self.mem[a] = v;
+        }
+        self.audio.select_changed(old, self.mem[a]);
+    }
+    fn write_port(&mut self, a: usize, v: u8) {
+        match a {
+            0x4000000..=0x4000fff => {
+                let pins = self.mem[IO + 0x2d9];
+                if pins & 48 == 0 {
+                    self.nand.ecc(&mut self.mem[EXT..], v)
+                }
+                self.nand.write(pins, v)
+            }
+            // The 9288T shifts the contrast byte MSB first on falling clock
+            // edges (bit 2), then pulses the latch (bit 1).
+            0x300f42 if self.model.id == "9288T" => {
+                let old = self.mem[a];
+                if old & 4 != 0 && v & 4 == 0 {
+                    self.serial = (self.serial << 1) | u16::from(v >> 3 & 1);
+                }
+                if old & 2 == 0 && v & 2 != 0 {
+                    self.contrast = self.serial as u8;
+                }
+                self.mem[a] = v;
+            }
+            0x300020 => self.write_serial_latch(v),
+            0x3a0002 => {
+                self.audio.write_data_out(self.mem[0x300020], v);
+                self.audio.write(0x02, v);
+            }
+            0x3a0000 | 0x3a0001 | 0x3a0003..=0x3a000b => self.audio.write(a - 0x3a0000, v),
             0x300101 if v & 1 != 0 => self.nand.reset_ecc(&mut self.mem[EXT..]),
             0x1000082 => {
                 if v & 1 != 0 && self.mem[a] & 1 == 0 {
@@ -1058,6 +1089,45 @@ mod tests {
         loaded.write(16, 0xd0);
         assert_eq!(loaded.image[index], 255);
     }
+    #[test]
+    #[ignore = "requires BBKEMU_SYSTEM_DIR and 9288 firmware"]
+    fn plays_the_pronunciation_of_a_word() {
+        fn run(m: &mut Machine, frames: usize, peak: &mut f32) {
+            for _ in 0..frames {
+                m.run_frame();
+                let mut block = [0.0f32; 735];
+                m.mix_audio(&mut block);
+                for sample in block {
+                    *peak = peak.max(sample.abs());
+                }
+            }
+        }
+        let root = std::path::PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());
+        let image = crate::firmware::read_image(&root, &MODEL_9288, "nand.bin").unwrap();
+        let mut m = Machine::new(&MODEL_9288, image).unwrap();
+        let mut peak = 0.0f32;
+        run(&mut m, 300, &mut peak);
+        let press = |m: &mut Machine, key: BbkKey, peak: &mut f32| {
+            m.set_key(Some(key));
+            run(m, 12, peak);
+            m.set_key(None);
+            run(m, 60, peak);
+        };
+        // Dismiss the clock notice, open the dictionary and look up "A".
+        press(&mut m, BbkKey::Enter, &mut peak);
+        press(&mut m, BbkKey::Exit, &mut peak);
+        press(&mut m, BbkKey::Enter, &mut peak);
+        press(&mut m, BbkKey::A, &mut peak);
+        press(&mut m, BbkKey::Enter, &mut peak);
+        assert_eq!(m.audio_frames(), 0);
+        // Spk streams the pronunciation through the decoder port.
+        peak = 0.0;
+        press(&mut m, BbkKey::Spk, &mut peak);
+        run(&mut m, 60, &mut peak);
+        assert!(m.audio_frames() > 0, "decoder received no frames after Spk");
+        assert!(peak > 0.001, "audio output stayed silent (peak {peak})");
+    }
+
     #[test]
     #[ignore = "requires BBKEMU_SYSTEM_DIR and 9288 firmware"]
     fn boot_9288_and_select_next_calendar_day() {

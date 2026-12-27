@@ -134,9 +134,10 @@ the dictionary entries answer `open file error`, and the 背诵 and 语法 categ
 answer 您需要下载字典数据. That is the firmware's own verdict on its content, and
 the serial download path that would fill the gap is not emulated.
 
-The 7980 has no save state, no cheat engine and no audio output yet, so `F5`,
-`F8` and `--cheat` do not apply to it; the `--swap-lcd`, `--cpu-rate` and
-`--timer-rate` options are A-series only as well.
+The 7980 has no save state and no cheat engine yet, so `F5`, `F8` and
+`--cheat` do not apply to it; the `--swap-lcd`, `--cpu-rate` and
+`--timer-rate` options are A-series only as well. Its two-channel PSG plays
+through the same audio output.
 
 ### The A100 下载王
 
@@ -223,8 +224,9 @@ bbk-emu --system-dir /path/to/system --model 9388
 machine runs its own MIPS interpreter and SoC and draws a 240×320 RGB565 colour panel
 inside a seven-key shell (Power, Ok, Cancel, four directions), with a measured
 skin for each model. The 9388 boot-straps one GPIO differently so its stock
-firmware starts. Save states, cheats, audio and the CPU/timer rate options do
-not apply to either board yet; `--lcd-only` shows the bare 240×320 panel.
+firmware starts. Save states, cheats and the CPU/timer rate options do not
+apply to either board yet; `--lcd-only` shows the bare 240×320 panel. Their
+internal codec plays through the host audio device.
 
 ### The T800 and T900 point-reading pens
 

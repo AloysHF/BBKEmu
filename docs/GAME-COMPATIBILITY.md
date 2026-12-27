@@ -7,7 +7,9 @@ All 152 BBK games in the test suite load and run without fatal errors. Each game
 Start without a game card. The following checks used fresh, in-memory
 sessions and scripted input with local firmware. Installed applications
 and startup prompts vary by release. These checks cover early gameplay
-and exclude full playthroughs, saves, audio and frontend presentation.
+and exclude full playthroughs, saves and frontend presentation. Audio playback
+is checked separately by the 7980 boot tone, 9288 pronunciation and 9588
+game-music regressions.
 
 | Model | Route from the desktop | Observed result |
 |---|---|---|

@@ -75,6 +75,17 @@ impl PcmResampler {
         }
     }
 
+    /// Number of source frames waiting to be played.
+    pub fn queued_frames(&self) -> usize {
+        self.frames.len()
+    }
+
+    /// Drop queued audio and restart the current stream from its beginning.
+    pub fn clear(&mut self) {
+        self.frames.clear();
+        self.position = 0.0;
+    }
+
     /// AIC RX packs a stereo pair per frame even with mono playback.
     pub(crate) fn capture_into(&mut self, rate: u32, narrow: bool, data: &mut [u8]) {
         let width = if narrow { 2 } else { 4 };

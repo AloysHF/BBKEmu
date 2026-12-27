@@ -4,7 +4,8 @@
 //! vocabulary and a "run one frame, take one frame" shape, but nothing else.
 //! Frontends address both through [`Machine`] so their display, input and
 //! main-loop code stays model-neutral; anything A-series-only (cheats, flash
-//! saves, audio) matches on [`Machine::emulator_mut`].
+//! saves) matches on [`Machine::emulator_mut`]. Audio is mixed through
+//! [`Machine::mix_audio`] for every board that has a sound source.
 
 use crate::a100::A100;
 use crate::bbk7980::{self, Bbk7980};
@@ -443,6 +444,19 @@ impl Machine {
         match &mut self.board {
             Board::Jz9588(board) => Some(board),
             _ => None,
+        }
+    }
+
+    /// Mix one video frame of audio at 44.1 kHz mono. Frontends must call
+    /// this once per frame even when they have no output device, because the
+    /// decoder ports pace the guest from their output queue.
+    pub fn mix_audio(&mut self, out: &mut [f32]) {
+        match &mut self.board {
+            Board::A(emu) => emu.audio.mix_samples(out),
+            Board::A100(_) | Board::B9188(_) => out.fill(0.0),
+            Board::B7980(board) => board.mix_audio(out),
+            Board::Epson(board) => board.mix_audio(out),
+            Board::Jz9588(board) => board.mix_audio(out),
         }
     }
 
@@ -1121,6 +1135,59 @@ mod tests {
         let left = plane_x(&mut machine);
         assert!(left + 90 < right, "left: {right} -> {left}");
         assert!(machine.board_9588().unwrap().cpu.faults.is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires BBKEMU_SYSTEM_DIR and the 9588 NAND with 雷霆战机"]
+    fn enabling_thunder_sound_starts_aic_playback() {
+        use BbkKey::*;
+        let root = std::path::PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());
+        let mut machine = Machine::new_9588(crate::firmware::load_9588(&root).unwrap()).unwrap();
+        let mut peak = 0.0f32;
+        let run = |machine: &mut Machine, peak: &mut f32, key: Option<BbkKey>, frames: usize| {
+            if let Some(key) = key {
+                machine.key_down(key);
+            }
+            let mut block = [0.0f32; 735];
+            for _ in 0..frames {
+                machine.run_frame();
+                machine.mix_audio(&mut block);
+                for sample in block {
+                    *peak = peak.max(sample.abs());
+                }
+            }
+            machine.key_up();
+        };
+        run(&mut machine, &mut peak, None, 850);
+        // 玩游戏 → 雷霆战机 payment prompt → Thunder menu.
+        for (key, frames) in [
+            (Left, 30),
+            (Left, 30),
+            (Left, 30),
+            (Enter, 80),
+            (Enter, 230),
+        ] {
+            run(&mut machine, &mut peak, Some(key), 10);
+            run(&mut machine, &mut peak, None, frames - 10);
+        }
+        // 游戏设置 → 音效开关 → 开 → 确定. The release NAND ships with
+        // Thunder's sound switch off, so nothing reaches the AIC until the
+        // dialog applies it; doing so starts the menu music.
+        for (key, frames) in [(Down, 30), (Enter, 60), (Down, 30), (Left, 50), (Enter, 50)] {
+            run(&mut machine, &mut peak, Some(key), 10);
+            run(&mut machine, &mut peak, None, frames - 10);
+        }
+        run(&mut machine, &mut peak, None, 300);
+
+        let board = machine.board_9588().unwrap();
+        let frames = board.audio_frames();
+        let dma = board.audio_dma_samples();
+        let underruns = board.audio_underruns();
+        eprintln!("[audio] frames={frames} dma={dma} underruns={underruns} peak={peak}");
+        assert!(frames > 0, "AIC produced no frames");
+        assert!(dma > 0, "DMA never fed the AIC TX FIFO");
+        assert_eq!(underruns, 0, "AIC ran dry while the music played");
+        assert!(peak > 0.01, "AIC output stayed silent");
     }
 
     #[test]

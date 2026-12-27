@@ -1989,14 +1989,18 @@ pub extern "C" fn retro_run() {
                     }
                 }
 
-                // 6. Send one frame of signed 16-bit stereo audio. The
-                // A-series has a sound chip wired up; the 7980's PSG is not
-                // emulated yet, so it stays silent rather than emitting noise.
-                // The point-reading boards capture the PCM they stream to
-                // their codec, resampled here to the rate the core reports.
+                // 6. Send one frame of signed 16-bit stereo audio. Every
+                // board is mixed, and the mix also drains the decoder queues,
+                // so it runs even when the frontend registered no callback.
+                // The point-reading boards instead capture the PCM they stream
+                // to their codec, resampled here to the rate the core reports.
+                let mut mono = [0.0f32; AUDIO_FRAMES_PER_VIDEO_FRAME];
                 #[allow(static_mut_refs)]
                 let mut pointread_pcm = std::mem::take(&mut POINTREAD_PCM);
                 let pointread_format = machine.take_audio(&mut pointread_pcm);
+                if pointread_format.is_none() {
+                    machine.mix_audio(&mut mono);
+                }
                 if let Some(batch_cb) = AUDIO_BATCH_CB {
                     if let Some((rate, channels)) = pointread_format {
                         #[allow(static_mut_refs)]
@@ -2013,9 +2017,7 @@ pub extern "C" fn retro_run() {
                                 (frame[1].clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
                         }
                         batch_cb(stereo.as_ptr(), AUDIO_FRAMES_PER_VIDEO_FRAME);
-                    } else if let Some(emu) = machine.emulator_mut() {
-                        let mut mono = [0.0f32; AUDIO_FRAMES_PER_VIDEO_FRAME];
-                        emu.audio.mix_samples(&mut mono);
+                    } else {
                         let mut stereo = [0i16; AUDIO_FRAMES_PER_VIDEO_FRAME * 2];
                         for (frame, sample) in mono.iter().enumerate() {
                             let value = (sample.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
