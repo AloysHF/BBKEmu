@@ -241,7 +241,8 @@ two book pages for the point-reading pen, and the 开关 key for power. The
 keyboard's F1 is power, Enter/Space confirm, arrows and Page Up/Down turn
 pages and change volume, Esc/Backspace/M return to the menu, P is the T800
 pet, B changes the book and digits 1–8 are the study keys. Captured codec
-audio plays through the default output device. See
+audio plays through the default output device with 120 ms of buffering at
+the start of each clip. Use a release build for smooth playback. See
 [firmware setup](9x88.md#t800--t900) for timing and limitations.
 
 ### Dictionary mode

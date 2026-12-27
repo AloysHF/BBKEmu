@@ -1,0 +1,368 @@
+//! Optional accelerators for the CRC-checked point-reading kernels.
+//! Validate the complete operation before writing any guest memory.
+
+use super::{Machine, RAM_SIZE};
+use crate::bbk9588::soc::Board;
+use image::{codecs::jpeg::JpegDecoder, ColorType, ImageDecoder};
+use std::ops::Range;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Accelerator {
+    Fill,
+    Copy,
+    Jpeg,
+    Png,
+    Rgba565,
+    Rgb565,
+    SolidRow,
+    BitmapRow,
+    PortraitRow,
+    LandscapeRow,
+    AudioWait,
+}
+
+fn buffer(addr: u32, len: usize) -> Option<Range<usize>> {
+    let start = Machine::guest_ram_offset(addr)?;
+    let end = start.checked_add(len)?;
+    (start >= 0x4000 && end <= RAM_SIZE).then_some(start..end)
+}
+
+fn word(ram: &[u8], addr: u32, offset: u32) -> Option<u32> {
+    let range = buffer(addr.checked_add(offset)?, 4)?;
+    Some(u32::from_le_bytes(ram[range].try_into().ok()?))
+}
+
+fn separate(a: &Range<usize>, b: &Range<usize>) -> bool {
+    a.end <= b.start || b.end <= a.start
+}
+
+impl Machine {
+    pub(super) fn accelerate(&mut self, op: Accelerator) -> Option<u64> {
+        if self.cpu.cp0.interrupt_pending() || self.cpu.cp0.waiting {
+            return None;
+        }
+        let r = &mut self.cpu.gpr;
+        let ram = &mut self.bus.ram;
+        let pc = self.cpu.pc;
+        let clocks = match op {
+            Accelerator::AudioWait => {
+                // The T800 loops on a byte set by the playback interrupt.
+                // Wake at the same load so the guest rechecks the flag.
+                if self.cpu.cp0.status() & 0x407 != 0x401 || r[16] != 2 || ram[0x82_bd33] == 2 {
+                    return None;
+                }
+                self.cpu.cp0.waiting = true;
+                return Some(0);
+            }
+            Accelerator::Fill | Accelerator::Copy => {
+                let len = r[6] as usize;
+                let dst = buffer(r[4], len)?;
+                if op == Accelerator::Fill {
+                    ram[dst].fill(r[5] as u8);
+                } else {
+                    let src = buffer(r[5], len)?;
+                    if !separate(&src, &dst) {
+                        return None;
+                    }
+                    ram.copy_within(src, dst.start);
+                }
+                r[2] = r[4];
+                len
+            }
+            Accelerator::Png => {
+                // T900 has already processed the header and allocated the rows.
+                // Resume at the guest's row table and decoder cleanup.
+                let pixels = png(ram, r, &mut self.hle.as_mut()?.disks[3])?;
+                self.cpu.pc = pc + 0x14;
+                return Some(pixels as u64);
+            }
+            Accelerator::Rgba565 => {
+                // Convert RGBA icons to RGB565 with a separate alpha byte.
+                let (w, h) = (r[16] as usize, r[18] as usize);
+                if !(1..=640).contains(&w) || !(1..=640).contains(&h) {
+                    return None;
+                }
+                let src = buffer(r[22], w * h * 4)?;
+                let dst = buffer(r[2], w * h * 3)?;
+                if !separate(&src, &dst) {
+                    return None;
+                }
+                for (i, j) in src.step_by(4).zip(dst.step_by(3)) {
+                    let pixel = rgb565(&ram[i..i + 3]);
+                    ram[j..j + 2].copy_from_slice(&pixel);
+                    ram[j + 2] = ram[i + 3];
+                }
+                r[9] = r[2];
+                self.cpu.pc = pc + 0x98;
+                return Some((w * h) as u64);
+            }
+            Accelerator::Jpeg => {
+                // The guest parsed the header and allocated the bitmap.
+                // Resume at jpeg_destroy_decompress with a success result.
+                let pixels = jpeg(ram, r[21], r[19], r[20])?;
+                r[16] = 0;
+                self.cpu.pc = pc + 0xbc;
+                return Some(pixels as u64);
+            }
+            Accelerator::Rgb565 => {
+                let pixels = pack(ram, r, self.soc.borrow().board == Board::ModelT800)?;
+                r[2] = 0;
+                pixels
+            }
+            Accelerator::SolidRow | Accelerator::BitmapRow => {
+                let mode = if self.soc.borrow().board == Board::ModelT800 {
+                    0x8062_90e4
+                } else {
+                    0x8067_5548
+                };
+                if word(ram, mode, 0)? != 0 {
+                    return None;
+                }
+                row(ram, r, op == Accelerator::SolidRow)?
+            }
+            // Resume just past the branch delay slot with the loop's final
+            // pixel, pointers and counter in their original registers.
+            Accelerator::PortraitRow if r[5] == 239 && (r[4] | r[3]) & 1 == 0 => {
+                let src = buffer(r[4], 480)?;
+                let dst = buffer(r[3].checked_sub(478)?, 480)?;
+                if !separate(&src, &dst) {
+                    return None;
+                }
+                for x in 0..240 {
+                    let i = src.start + x * 2;
+                    ram.copy_within(i..i + 2, dst.end - 2 - x * 2);
+                }
+                r[2] = u16::from_le_bytes([ram[src.end - 2], ram[src.end - 1]]) as u32;
+                r[3] -= 480;
+                r[4] += 480;
+                r[5] = u32::MAX;
+                self.cpu.pc = pc + 24;
+                return Some(240);
+            }
+            Accelerator::LandscapeRow if r[4] == 319 && (r[5] | r[3]) & 1 == 0 => {
+                let src = buffer(r[5], 640)?;
+                let dst = buffer(r[3], 319 * 480 + 2)?;
+                if !separate(&src, &dst) {
+                    return None;
+                }
+                for x in 0..320 {
+                    let i = src.start + x * 2;
+                    ram.copy_within(i..i + 2, dst.start + x * 480);
+                }
+                r[2] = u16::from_le_bytes([ram[src.end - 2], ram[src.end - 1]]) as u32;
+                r[3] += 320 * 480;
+                r[4] = u32::MAX;
+                r[5] += 640;
+                self.cpu.pc = pc + 24;
+                return Some(320);
+            }
+            _ => return None,
+        };
+        self.cpu.return_from_hook();
+        Some(clocks as u64)
+    }
+}
+
+// The T900 resource reader uses handle 1 on volume 3. Its descriptor
+// stores the current byte offset, resource start and byte length.
+fn png(ram: &mut [u8], r: &[u32; 32], disk: &mut super::VirtualDisk) -> Option<usize> {
+    const HANDLE: u32 = 0x80bd_640c;
+    let cursor = buffer(HANDLE, 4)?;
+    let current = word(ram, HANDLE, 0)?;
+    let start = word(ram, HANDLE, 4)?;
+    let end = start.checked_add(word(ram, HANDLE, 8)?)?;
+    if !(start..end).contains(&current) {
+        return None;
+    }
+    let w = word(ram, r[20], 0)?;
+    let h = word(ram, r[18], 0)?;
+    let channels = word(ram, r[21], 0)?;
+    if !(1..=640).contains(&w)
+        || !(1..=640).contains(&h)
+        || !matches!(channels, 3 | 4)
+        || r[16] != w * channels
+    {
+        return None;
+    }
+    let dst = buffer(r[22], (w * h * channels) as usize)?;
+    // The handle points just past the first IDAT header inside a larger
+    // archive. Only handle small icons with a nearby, matching PNG header.
+    let base = current.saturating_sub(4096).max(start);
+    let limit = end.min(current.saturating_add(256 * 1024));
+    let skip = base as usize % 512;
+    let len = skip + (limit - base) as usize;
+    let mut sectors = vec![0; len.next_multiple_of(512)];
+    disk.read_sectors(u64::from(base / 512), &mut sectors);
+    let bytes = &sectors[skip..len];
+    let offset = (current - base) as usize;
+    let header = bytes[..offset]
+        .windows(8)
+        .rposition(|b| b == b"\x89PNG\r\n\x1a\n")?;
+    let mut pos = header + 8;
+    let mut first_data = None;
+    loop {
+        let chunk = bytes.get(pos..)?.get(..8)?;
+        let size = u32::from_be_bytes(chunk[..4].try_into().ok()?) as usize;
+        if &chunk[4..] == b"IDAT" {
+            first_data.get_or_insert(pos + 8);
+        }
+        pos = pos.checked_add(12)?.checked_add(size)?;
+        if &chunk[4..] == b"IEND" {
+            break;
+        }
+    }
+    if first_data != Some(offset) || !separate(&cursor, &dst) {
+        return None;
+    }
+    let bytes = bytes.get(header..pos)?;
+    let decoder = image::codecs::png::PngDecoder::new(std::io::Cursor::new(bytes)).ok()?;
+    let format = if channels == 3 {
+        ColorType::Rgb8
+    } else {
+        ColorType::Rgba8
+    };
+    if decoder.dimensions() != (w, h) || decoder.color_type() != format {
+        return None;
+    }
+    let mut pixels = vec![0; dst.len()];
+    decoder.read_image(&mut pixels).ok()?;
+    ram[dst].copy_from_slice(&pixels);
+    ram[cursor].copy_from_slice(&(base + pos as u32).to_le_bytes());
+    Some((w * h) as usize)
+}
+
+fn jpeg(ram: &mut [u8], info: u32, bitmap: u32, scale: u32) -> Option<usize> {
+    let w = word(ram, bitmap, 4)?;
+    let h = word(ram, bitmap, 8)?;
+    let pitch = word(ram, bitmap, 16)? as usize;
+    if scale != 0
+        || w == 0
+        || h == 0
+        || w > 640
+        || h > 640
+        || word(ram, bitmap, 0)? != 24
+        || pitch < w as usize * 3
+        || pitch > 2048
+    {
+        return None;
+    }
+    let src = word(ram, info, 0x18)?;
+    let size = word(ram, src, 0x24)? as usize;
+    if size > 2 * 1024 * 1024 {
+        return None;
+    }
+    let input = buffer(word(ram, src, 0x20)?, size)?;
+    let dst = buffer(word(ram, bitmap, 0x24)?, pitch * h as usize)?;
+    if !separate(&input, &dst) {
+        return None;
+    }
+    let decoder = JpegDecoder::new(std::io::Cursor::new(&ram[input])).ok()?;
+    if decoder.dimensions() != (w, h) || decoder.color_type() != ColorType::Rgb8 {
+        return None;
+    }
+    let mut rgb = vec![0; decoder.total_bytes() as usize];
+    decoder.read_image(&mut rgb).ok()?;
+    for (out, line) in ram[dst]
+        .chunks_exact_mut(pitch)
+        .zip(rgb.chunks_exact(w as usize * 3))
+    {
+        out[..line.len()].copy_from_slice(line);
+    }
+    Some(w as usize * h as usize)
+}
+
+fn rgb565(rgb: &[u8]) -> [u8; 2] {
+    ((u16::from(rgb[0] & 0xf8) << 8) | (u16::from(rgb[1] & 0xfc) << 3) | u16::from(rgb[2] >> 3))
+        .to_le_bytes()
+}
+
+// RGB triples and row stride come from the bitmap conversion call.
+// Only the top-down RGB565 destination is handled here.
+fn pack(ram: &mut [u8], r: &[u32; 32], portrait: bool) -> Option<usize> {
+    let (w, h) = (r[5] as usize, r[6] as usize);
+    let pitch = word(ram, r[29], 20)? as usize;
+    let dst = word(ram, r[29], 24)?;
+    let context = if r[4] != 0 {
+        r[4]
+    } else if portrait {
+        0x808b_7940
+    } else {
+        0x80a7_a640
+    };
+    let surface = word(ram, context, 16)?;
+    if w == 0
+        || w > 640
+        || h == 0
+        || h > 640
+        || pitch < w * 3
+        || pitch > 2048
+        || word(ram, surface, 20)? != 16
+        || word(ram, r[29], 16)? != 1
+        || word(ram, r[29], 28)? != 0
+        || dst & 1 != 0
+    {
+        return None;
+    }
+    let src = buffer(r[7], pitch * h)?;
+    let dst = buffer(dst, w * h * 2)?;
+    if !separate(&src, &dst) {
+        return None;
+    }
+    for y in 0..h {
+        for x in 0..w {
+            let i = src.start + y * pitch + x * 3;
+            let pixel = rgb565(&ram[i..i + 3]);
+            let j = dst.start + (y * w + x) * 2;
+            ram[j..j + 2].copy_from_slice(&pixel);
+        }
+    }
+    Some(w * h)
+}
+
+// The fifth argument is either a solid colour or a pointer to one row.
+fn row(ram: &mut [u8], r: &[u32; 32], fill: bool) -> Option<usize> {
+    let (surface, x, y, n) = (r[4], r[5], r[6], r[7]);
+    let pitch = word(ram, surface, 24)?;
+    if n == 0 || n > 640 || x > 640 || y > 640 || (x + n) * 2 > pitch || pitch > 2048 {
+        return None;
+    }
+    let addr = word(ram, surface, 0x44)?.checked_add(y * pitch + x * 2)?;
+    if addr & 1 != 0 {
+        return None;
+    }
+    let dst = buffer(addr, n as usize * 2)?;
+    let key = if word(ram, surface, 0x4c)? != 0 {
+        Some(word(ram, surface, 0x48)?)
+    } else {
+        None
+    };
+    let value = word(ram, r[29], 16)?;
+    if fill {
+        if key == Some(value) {
+            return Some(n as usize);
+        }
+        ram[dst]
+            .as_chunks_mut::<2>()
+            .0
+            .fill((value as u16).to_le_bytes());
+    } else {
+        if value & 1 != 0 {
+            return None;
+        }
+        let src = buffer(value, n as usize * 2)?;
+        if !separate(&src, &dst) {
+            return None;
+        }
+        if let Some(key) = key {
+            for (i, j) in src.step_by(2).zip(dst.step_by(2)) {
+                let pixel = u16::from_le_bytes([ram[i], ram[i + 1]]);
+                if u32::from(pixel) != key {
+                    ram[j..j + 2].copy_from_slice(&pixel.to_le_bytes());
+                }
+            }
+        } else {
+            ram.copy_within(src, dst.start);
+        }
+    }
+    Some(n as usize)
+}

@@ -16,8 +16,7 @@ use std::os::raw::{c_char, c_void};
 use std::panic;
 use std::path::{Path, PathBuf};
 
-mod audio;
-
+use bbkemu_core::audio::PcmResampler;
 use bbkemu_core::input::BbkKey;
 use bbkemu_core::lcd::{Frame, LcdOrientation};
 use bbkemu_core::{bbk7980, firmware, model, BbkModel, Emulator, Machine};
@@ -1639,7 +1638,7 @@ static mut POINTER_HELD: bool = false;
 /// Scratch buffer for PCM captured from a point-reading board.
 static mut POINTREAD_PCM: Vec<i16> = Vec::new();
 /// Resampler from the board's codec rate to the 44.1 kHz the core reports.
-static mut RESAMPLER: Option<audio::PcmResampler> = None;
+static mut RESAMPLER: Option<PcmResampler> = None;
 
 /// Sample each panel contact. The firmware handles held directions.
 unsafe fn update_panel_pad(machine: &mut Machine, down: impl Fn(u32) -> bool) -> i32 {
@@ -1885,7 +1884,8 @@ pub extern "C" fn retro_run() {
                 if let Some(batch_cb) = AUDIO_BATCH_CB {
                     if let Some((rate, channels)) = pointread_format {
                         #[allow(static_mut_refs)]
-                        let resampler = RESAMPLER.get_or_insert_with(audio::PcmResampler::new);
+                        let resampler =
+                            RESAMPLER.get_or_insert_with(|| PcmResampler::with_delay(20));
                         resampler.push(&pointread_pcm, rate, channels);
                         let mut frames = [[0.0f32; 2]; AUDIO_FRAMES_PER_VIDEO_FRAME];
                         resampler.pull(AUDIO_SAMPLE_RATE as u32, &mut frames);

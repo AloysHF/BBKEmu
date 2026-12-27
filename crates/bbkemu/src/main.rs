@@ -559,12 +559,16 @@ impl App {
             }
             let skin_width = skin.width();
             let skin_height = skin.height();
-            for y in 0..height as usize {
-                let source_y = y * skin_height / height as usize;
-                for x in 0..width as usize {
-                    let source_x = x * skin_width / width as usize;
-                    buffer[y * width as usize + x] =
-                        self.skin_buffer[source_y * skin_width + source_x];
+            if (width as usize, height as usize) == (skin_width, skin_height) {
+                buffer.copy_from_slice(&self.skin_buffer);
+            } else {
+                for y in 0..height as usize {
+                    let source_y = y * skin_height / height as usize;
+                    for x in 0..width as usize {
+                        let source_x = x * skin_width / width as usize;
+                        buffer[y * width as usize + x] =
+                            self.skin_buffer[source_y * skin_width + source_x];
+                    }
                 }
             }
         } else if let Some(machine) = &mut self.machine {
@@ -929,7 +933,16 @@ impl ApplicationHandler for App {
             if let Some(window) = &self.window {
                 window.request_redraw();
             }
-            self.next_frame = now + Duration::from_micros(16_667);
+            let period = Duration::from_nanos(16_666_667);
+            // Keep the audio clock moving across late redraws. Discard
+            // accumulated debt after a long pause or a window drag.
+            if self.model.is_pointread()
+                && now.duration_since(self.next_frame) < Duration::from_millis(150)
+            {
+                self.next_frame += period;
+            } else {
+                self.next_frame = now + period;
+            }
         }
         event_loop.set_control_flow(ControlFlow::WaitUntil(self.next_frame));
     }

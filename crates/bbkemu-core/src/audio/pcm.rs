@@ -13,6 +13,7 @@ pub struct PcmResampler {
     /// Read position of the next output frame, in source frames from the front
     /// of the queue.
     position: f64,
+    delay_ms: u32,
 }
 
 impl Default for PcmResampler {
@@ -23,8 +24,15 @@ impl Default for PcmResampler {
 
 impl PcmResampler {
     pub fn new() -> Self {
+        Self::with_delay(0)
+    }
+
+    /// Delay each new clip to absorb uneven DMA delivery. Even a single
+    /// short block plays after the delay, without waiting for a second one.
+    pub fn with_delay(delay_ms: u32) -> Self {
         Self {
-            frames: VecDeque::new(),
+            delay_ms,
+            frames: VecDeque::with_capacity(16384),
             source_rate: 0,
             source_channels: 0,
             position: 0.0,
@@ -43,7 +51,10 @@ impl PcmResampler {
             self.source_rate = rate;
             self.source_channels = channels;
         }
-        for frame in samples.chunks(channels as usize) {
+        if self.frames.is_empty() {
+            self.position = -f64::from(rate) * f64::from(self.delay_ms) / 1000.0;
+        }
+        for frame in samples.chunks_exact(channels as usize) {
             let left = frame[0] as f32 / 32768.0;
             let right = if channels >= 2 {
                 frame[1] as f32 / 32768.0
@@ -65,27 +76,30 @@ impl PcmResampler {
             out.fill([0.0, 0.0]);
             return;
         }
-        let ratio = self.source_rate as f64 / out_rate as f64;
-        for slot in out.iter_mut() {
-            while self.position >= 1.0 && self.frames.len() >= 2 {
-                self.frames.pop_front();
-                self.position -= 1.0;
-            }
-            *slot = if self.frames.is_empty() {
-                self.position = 0.0;
-                [0.0, 0.0]
-            } else {
-                if self.position > 1.0 {
-                    // Not enough look-ahead yet: hold the last frame.
-                    self.position = 1.0;
-                }
-                let a = self.frames[0];
-                let b = self.frames.get(1).copied().unwrap_or(a);
-                let t = self.position as f32;
-                [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
-            };
-            self.position += ratio;
+        for slot in out {
+            *slot = self.next_frame(out_rate);
         }
+    }
+
+    pub fn next_frame(&mut self, out_rate: u32) -> [f32; 2] {
+        if out_rate == 0 {
+            return [0.0; 2];
+        }
+        while self.position >= 1.0 && !self.frames.is_empty() {
+            self.frames.pop_front();
+            self.position -= 1.0;
+        }
+        let Some(&a) = self.frames.front() else {
+            return [0.0; 2];
+        };
+        let position = self.position;
+        self.position += self.source_rate as f64 / out_rate as f64;
+        if position < 0.0 {
+            return [0.0; 2];
+        }
+        let b = self.frames.get(1).copied().unwrap_or(a);
+        let t = position as f32;
+        [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
     }
 }
 
@@ -141,6 +155,33 @@ mod tests {
         resampler.pull(44100, &mut out);
         assert!((out[0][0] + 0.5).abs() < 1e-3, "got {}", out[0][0]);
         assert!((out[0][1] + 0.5).abs() < 1e-3, "got {}", out[0][1]);
+    }
+
+    #[test]
+    fn short_clip_drains_to_silence() {
+        let mut player = PcmResampler::new();
+        player.push(&[16384, 8192], 22050, 1);
+        let mut frames = [[0.0; 2]; 6];
+        player.pull(44100, &mut frames);
+        assert_eq!(frames[3], [0.25; 2]);
+        assert_eq!(frames[4..], [[0.0; 2]; 2]);
+    }
+
+    #[test]
+    fn buffered_speech_survives_a_late_dma_block_then_drains() {
+        let mut player = PcmResampler::with_delay(100);
+        let mut output = vec![[0.0; 2]; 4410 + 8 * 1152 + 2];
+        player.push(&[8192; 576], 22050, 1);
+        player.pull(44100, &mut output[..4410 + 800]);
+        for _ in 1..8 {
+            player.push(&[8192; 576], 22050, 1);
+        }
+        player.pull(44100, &mut output[4410 + 800..]);
+        assert!(output[..4410].iter().all(|s| *s == [0.0; 2]));
+        assert!(output[4410..4410 + 8 * 1152]
+            .iter()
+            .all(|s| *s == [0.25; 2]));
+        assert_eq!(output.last(), Some(&[0.0; 2]));
     }
 
     /// With nothing queued the output is silence, not noise.

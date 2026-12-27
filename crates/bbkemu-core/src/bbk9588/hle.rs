@@ -7,8 +7,11 @@
 //! writes go to copy-on-write disk overlays, the settings block goes to
 //! `sysinfo.bin`, and the media overlays are loaded straight into SDRAM.
 //!
-//! A trap behaves like a subroutine call: arguments are in `a0..a3`, the
-//! result goes to `v0`, and the trap returns to `ra`.
+//! Most traps return to `ra`. Inlined loops and codec calls resume at
+//! the next guest instruction after the accelerated work.
+
+mod graphics;
+pub use graphics::Accelerator;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::{File, OpenOptions};
@@ -35,15 +38,23 @@ pub enum Hook {
     LoadFlash,
     OverlayGetKey,
     IdleWait,
+    Accelerate(Accelerator),
 }
 
 /// T800 trap table, sorted by address for binary search.
 pub const T800_HOOKS: &[(u32, Hook)] = &[
     (0x8000_43a0, Hook::Udelay),
     (0x8000_5fdc, Hook::Printf),
+    (0x8000_6f68, Hook::Accelerate(Accelerator::Fill)),
+    (0x8000_6fbc, Hook::Accelerate(Accelerator::Copy)),
     (0x8005_c098, Hook::LoadAvi),
     (0x8005_c1d8, Hook::LoadFlash),
     (0x800e_6e60, Hook::OverlayGetKey),
+    (0x8014_3c2c, Hook::Accelerate(Accelerator::Rgb565)),
+    (0x8019_2fd8, Hook::Accelerate(Accelerator::Jpeg)),
+    (0x801a_cbd8, Hook::Accelerate(Accelerator::SolidRow)),
+    (0x801a_cc5c, Hook::Accelerate(Accelerator::BitmapRow)),
+    (0x801a_d684, Hook::Accelerate(Accelerator::PortraitRow)),
     (0x801b_b5cc, Hook::SysInfoRead),
     (0x801b_b6e0, Hook::SysInfoWrite),
     (0x801c_3810, Hook::NandRead),
@@ -51,6 +62,7 @@ pub const T800_HOOKS: &[(u32, Hook)] = &[
     (0x801c_3b94, Hook::NandInit),
     (0x801c_3be8, Hook::NandOpen),
     (0x801c_3bf0, Hook::NandTotal),
+    (0x801e_0db0, Hook::Accelerate(Accelerator::AudioWait)),
 ];
 
 /// T900 trap table, sorted by address for binary search.
@@ -59,11 +71,21 @@ pub const T900_HOOKS: &[(u32, Hook)] = &[
     (0x8000_78c4, Hook::Printf),
     (0x8000_78d8, Hook::Printf),
     (0x8000_78ec, Hook::Printf),
+    (0x8000_9058, Hook::Accelerate(Accelerator::Fill)),
+    (0x8000_9080, Hook::Accelerate(Accelerator::Copy)),
     (0x8000_9770, Hook::IdleWait),
     (0x8001_daac, Hook::SysInfoRead),
     (0x8001_dc50, Hook::SysInfoWrite),
+    (0x8007_6e60, Hook::Accelerate(Accelerator::Png)),
+    (0x8007_6f88, Hook::Accelerate(Accelerator::Rgba565)),
     (0x800b_1930, Hook::LoadAvi),
     (0x800b_1a38, Hook::LoadFlash),
+    (0x8013_d9f8, Hook::Accelerate(Accelerator::Rgb565)),
+    (0x8014_1848, Hook::Accelerate(Accelerator::Jpeg)),
+    (0x8018_7cc8, Hook::Accelerate(Accelerator::SolidRow)),
+    (0x8018_7d4c, Hook::Accelerate(Accelerator::BitmapRow)),
+    (0x8018_874c, Hook::Accelerate(Accelerator::LandscapeRow)),
+    (0x8019_ab04, Hook::Accelerate(Accelerator::Copy)),
     (0x801a_7550, Hook::NandInit),
     (0x801a_773c, Hook::NandTotal),
     (0x801a_77f4, Hook::NandRead),
@@ -400,14 +422,39 @@ impl Machine {
     }
 
     #[inline]
-    pub(super) fn hook_at(&self, pc: u32) -> Option<Hook> {
-        if self.hooks.is_empty() {
+    pub(super) fn try_hook(&mut self) -> Option<u64> {
+        // Most instruction fetches miss. Reject them with one indexed load.
+        const FILTER: [bool; 4096] = {
+            let mut bits = [false; 4096];
+            let tables = [T800_HOOKS, T900_HOOKS];
+            let mut i = 0;
+            while i < tables.len() {
+                let mut j = 0;
+                while j < tables[i].len() {
+                    bits[(tables[i][j].0 as usize >> 2) & 4095] = true;
+                    j += 1;
+                }
+                i += 1;
+            }
+            bits
+        };
+        let pc = self.cpu.pc;
+        if self.hooks.is_empty() || !FILTER[(pc as usize >> 2) & 4095] {
             return None;
         }
-        self.hooks
+        self.dispatch_hook(pc)
+    }
+
+    #[inline(never)]
+    fn dispatch_hook(&mut self, pc: u32) -> Option<u64> {
+        let index = self
+            .hooks
             .binary_search_by_key(&pc, |&(address, _)| address)
-            .ok()
-            .map(|index| self.hooks[index].1)
+            .ok()?;
+        match self.hooks[index].1 {
+            Hook::Accelerate(op) => self.accelerate(op),
+            hook => Some(self.call_hook(hook)),
+        }
     }
 
     /// Service one trap and return the extra CPU cycles it consumed.
@@ -568,6 +615,7 @@ impl Machine {
                 }
                 0
             }
+            Hook::Accelerate(_) => unreachable!("accelerators are dispatched separately"),
             Hook::IdleWait => {
                 // Mirror the kernel's user-mode idle hint: if nothing is
                 // pending or enabled, park the core until an interrupt.
@@ -683,6 +731,90 @@ mod tests {
         machine.step();
         assert_eq!(machine.cpu.pc, 0x8001_0000, "trap returns to ra");
         machine.steps - before - 1
+    }
+
+    #[test]
+    fn t900_png_icon_preserves_alpha_and_the_next_resource() {
+        use image::ImageEncoder;
+        let mut m = machine_with(Board::ModelT900);
+        let rgba = [255, 0, 0, 42, 0, 255, 0, 255];
+        let mut data = vec![0; 510];
+        image::codecs::png::PngEncoder::new(&mut data)
+            .write_image(&rgba, 2, 1, image::ExtendedColorType::Rgba8)
+            .unwrap();
+        let next = data.len() as u32;
+        data.extend_from_slice(&[1; 10]);
+        let cursor = data.windows(4).position(|s| s == b"IDAT").unwrap() as u32 + 4;
+        m.ram_write_u32(0xbd640c, cursor);
+        m.ram_write_u32(0xbd6410, 17);
+        m.ram_write_u32(0xbd6414, data.len() as u32 - 17);
+        m.hle.as_mut().unwrap().disks[3] = VirtualDisk::from_bytes(data);
+        m.cpu.pc = 0x8007_6e60;
+        m.cpu.gpr[16] = 8;
+        m.cpu.gpr[18] = 0x8000_6000;
+        m.cpu.gpr[20] = 0x8000_6004;
+        m.cpu.gpr[21] = 0x8000_6008;
+        m.cpu.gpr[22] = 0x8000_7000;
+        m.ram_write_u32(0x6000, 1);
+        m.ram_write_u32(0x6004, 2);
+        m.ram_write_u32(0x6008, 4);
+        assert_eq!(m.try_hook(), Some(2));
+        assert_eq!(m.cpu.pc, 0x8007_6e74);
+        assert_eq!(&m.bus.ram[0xbd640c..0xbd6410], &next.to_le_bytes());
+        assert_eq!(&m.bus.ram[0x7000..0x7008], &rgba);
+        m.cpu.pc = 0x8007_6f88;
+        m.cpu.gpr[16] = 2;
+        m.cpu.gpr[18] = 1;
+        m.cpu.gpr[2] = 0x8000_8000;
+        assert_eq!(m.try_hook(), Some(2));
+        assert_eq!(m.cpu.pc, 0x8007_7020);
+        assert_eq!(m.cpu.gpr[9], 0x8000_8000);
+        assert_eq!(&m.bus.ram[0x8000..0x8006], &[0, 248, 42, 224, 7, 255]);
+    }
+
+    #[test]
+    fn bitmap_row_honours_pitch_colour_key_and_overlap() {
+        let mut m = machine_with(Board::ModelT900);
+        m.ram_write_u32(0x6000 + 24, 16);
+        m.ram_write_u32(0x6000 + 0x44, 0x8000_7000);
+        m.ram_write_u32(0x6000 + 0x48, 0x1234);
+        m.ram_write_u32(0x6000 + 0x4c, 1);
+        m.bus.load_phys(0x8000, &[1, 2, 0x34, 0x12, 3, 4]);
+        m.bus.ram[0x7000..0x7020].fill(0xff);
+        m.cpu.gpr[29] = 0x8000_9000;
+        m.ram_write_u32(0x9010, 0x8000_8000);
+        let args = [0x8000_6000, 1, 1, 3];
+        call(&mut m, Hook::Accelerate(Accelerator::BitmapRow), args);
+        assert_eq!(
+            &m.bus.ram[0x7011..0x7019],
+            &[255, 1, 2, 255, 255, 3, 4, 255]
+        );
+        m.ram_write_u32(0x9010, 0xa000_7010);
+        m.cpu.pc = 0x8018_7d4c;
+        assert_eq!(m.try_hook(), None);
+        assert_eq!(
+            &m.bus.ram[0x7011..0x7019],
+            &[255, 1, 2, 255, 255, 3, 4, 255]
+        );
+    }
+
+    #[test]
+    fn t800_audio_wait_rechecks_the_flag_after_an_interrupt() {
+        use crate::bbk9588::cp0::reg;
+        let mut m = machine_with(Board::ModelT800);
+        m.cpu.pc = 0x801e_0db0;
+        m.cpu.gpr[16] = 2;
+        m.cpu.cp0.write(reg::STATUS, 0x401);
+        m.run(10_000);
+        assert_eq!(m.cpu.pc, 0x801e_0db0);
+        assert!(m.cpu.cp0.wait_blocks());
+        m.cpu.cp0.set_irq(10);
+        m.step();
+        assert_eq!(m.cpu.cp0.epc(), 0x801e_0db0);
+        m.cpu.pc = m.cpu.cp0.eret();
+        m.bus.ram[0x82_bd33] = 2;
+        assert_eq!(m.try_hook(), None);
+        assert!(!m.cpu.cp0.waiting);
     }
 
     #[test]

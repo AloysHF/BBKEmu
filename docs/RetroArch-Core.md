@@ -145,8 +145,8 @@ device shell shown, the pointer taps the touch panel on the LCD and the
 point-reading pen on the two book pages. RetroPad directions, A and B drive
 the main keys and the remaining buttons the study keys; the keyboard's
 letters, digits and navigation keys map to the same keys. Captured codec
-audio is resampled to 44.1 kHz stereo and sent through the libretro audio
-callback.
+audio is buffered for 20 ms at the start of each clip, resampled to
+44.1 kHz stereo and sent through the libretro audio callback.
 
 The 9588 and 9388 select `system/bbkemu/9588/nand.bin` or
 `system/bbkemu/9388/nand.bin` and boot that image on their shared JZ4740 board;

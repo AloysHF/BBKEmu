@@ -185,6 +185,13 @@ impl Machine {
                 self.soc.borrow_mut().lcd.seed(DESC_PA, FB_PA as u32);
             }
             Board::ModelT900 => {
+                // The bootloader leaves DMA enabled for the first LCD copy.
+                self.soc.borrow_mut().write_at(
+                    soc::DMAC_BASE,
+                    dmac::reg::DMACR,
+                    4,
+                    dmac::dmacr::DMAE,
+                );
                 const SPLASH_PA: usize = 0x0044_6e10;
                 const FB_PA: usize = 0x01f8_0000;
                 const DESC_PA: u32 = 0x0067_6a90;
@@ -281,8 +288,7 @@ impl Machine {
     /// Run one instruction and advance the peripherals by one CPU cycle.
     pub fn step(&mut self) {
         self.bus.trace_pc = self.cpu.pc;
-        if let Some(hook) = self.hook_at(self.cpu.pc) {
-            let extra = self.call_hook(hook);
+        if let Some(extra) = self.try_hook() {
             self.cpu.cp0.advance_by(extra as u32);
             self.cpu.cp0.tick();
             self.finish_cycles(1 + extra);
@@ -510,8 +516,7 @@ impl Machine {
         let mut used = 0;
         while used < limit {
             self.bus.trace_pc = self.cpu.pc;
-            if let Some(hook) = self.hook_at(self.cpu.pc) {
-                let extra = self.call_hook(hook);
+            if let Some(extra) = self.try_hook() {
                 let charge = (1 + extra).min(limit - used);
                 self.cpu.cp0.advance_by((charge - 1) as u32);
                 self.cpu.cp0.tick();
@@ -1018,6 +1023,15 @@ mod tests {
     }
 
     #[test]
+    fn t900_aux_conversion_reports_ready_until_acknowledged() {
+        let mut soc = Soc::new_for(Board::ModelT900);
+        soc.write_at(soc::SADC_BASE, soc::sadc::ENABLE, 1, 1);
+        assert_eq!(soc.read_at(soc::SADC_BASE, soc::sadc::STATE, 1) & 1, 1);
+        soc.write_at(soc::SADC_BASE, soc::sadc::STATE, 1, 1);
+        assert_eq!(soc.read_at(soc::SADC_BASE, soc::sadc::STATE, 1) & 1, 0);
+    }
+
+    #[test]
     #[ignore = "requires BBKEMU_SYSTEM_DIR with the T800 firmware"]
     fn t800_real_firmware_boots_and_animates_the_splash() {
         let root = std::path::PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());
@@ -1028,6 +1042,10 @@ mod tests {
         for _ in 0..30 {
             machine.run_frame();
         }
+        assert!(
+            machine.cpu.instructions < 40_000_000,
+            "splash should use accelerated bitmap operations"
+        );
         let first = machine.frame();
         assert!(!first.is_blank());
         assert!(!machine.cpu.halted);
@@ -1273,8 +1291,15 @@ mod tests {
         .unwrap();
         let mut pcm = Vec::new();
         let mut captured = 0usize;
-        for _ in 0..60 {
+        for frame in 0..60 {
             machine.run_frame();
+            if frame == 1 {
+                assert_ne!(
+                    machine.soc.borrow().dmac.transfers,
+                    0,
+                    "the boot panel copy must complete"
+                );
+            }
             pcm.clear();
             machine.take_audio(&mut pcm);
             captured += pcm.len();
@@ -1286,5 +1311,45 @@ mod tests {
         assert!(machine.cpu.faults.is_empty(), "{:?}", machine.cpu.faults);
         assert!(captured > 0, "the T900 boot voice must be captured");
         assert_eq!(machine.audio_format(), (22050, 1));
+
+        // Wait for the learning screen, then press 听课文 on the matrix.
+        for _ in 60..1200 {
+            machine.run_frame();
+            pcm.clear();
+            machine.take_audio(&mut pcm);
+        }
+        assert!(pcm.is_empty());
+        machine.point_key(0x0a, true);
+        let mut last = None;
+        let mut voiced = 0;
+        let mut instructions = 0;
+        for frame in 0..180 {
+            if frame == 9 {
+                machine.point_key(0x0a, false);
+            }
+            let before = machine.cpu.instructions;
+            machine.run_frame();
+            pcm.clear();
+            machine.take_audio(&mut pcm);
+            if last.is_some() {
+                instructions += machine.cpu.instructions - before;
+            }
+            if !pcm.is_empty() {
+                assert_eq!(machine.audio_format(), (22050, 1));
+                if let Some(previous) = last {
+                    assert!(frame - previous <= 2, "gap between {previous} and {frame}");
+                } else {
+                    assert!(frame < 10, "speech started late at frame {frame}");
+                }
+                last = Some(frame);
+                voiced += pcm.iter().filter(|&&sample| sample != 0).count();
+            }
+        }
+        assert!(
+            voiced > 40000,
+            "expected continuous speech, got {voiced} samples"
+        );
+        assert!(instructions < 180_000_000, "bitmap work starved playback");
+        assert!(machine.cpu.faults.is_empty() && !machine.cpu.halted);
     }
 }

@@ -1,5 +1,8 @@
 //! Audio emulation
 
+mod pcm;
+pub use pcm::PcmResampler;
+
 /// Audio channel state
 pub struct AudioChannel {
     /// Frequency in Hz

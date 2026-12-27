@@ -427,14 +427,14 @@ mod tests {
     fn t800_and_t900_are_pointread_colour_models() {
         let t800 = from_id("T800").expect("T800 is registered");
         assert_eq!((t800.id, t800.name), ("T800", "T800"));
-        assert!(std::ptr::eq(from_id("t800").unwrap(), &MODEL_T800));
+        assert_eq!(from_id("t800").unwrap().id, MODEL_T800.id);
         assert_eq!((t800.lcd_width, t800.lcd_height), (240, 320));
         assert!(t800.is_pointread() && t800.has_touch());
         assert!(!t800.is_s1c33());
 
         let t900 = from_id("T900").expect("T900 is registered");
         assert_eq!((t900.id, t900.name), ("T900", "T900"));
-        assert!(std::ptr::eq(from_id("t900").unwrap(), &MODEL_T900));
+        assert_eq!(from_id("t900").unwrap().id, MODEL_T900.id);
         assert_eq!((t900.lcd_width, t900.lcd_height), (320, 240));
         assert!(t900.is_pointread() && t900.has_touch());
         assert!(!t900.is_s1c33());

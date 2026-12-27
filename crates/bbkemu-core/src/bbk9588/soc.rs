@@ -1802,6 +1802,12 @@ impl Soc {
         match offset {
             sadc::ENABLE => {
                 self.sadc_enable = value & 0x07;
+                // The T900 polls AUX for at most 1000 iterations. An
+                // unconnected input reads zero and is immediately ready.
+                if self.board == Board::ModelT900 && self.sadc_enable & 1 != 0 {
+                    self.sadc_status |= 1;
+                    self.sadc_enable &= !1;
+                }
                 self.sadc_pending |= self.sadc_enable;
                 if self.sadc_pending != 0 && self.sadc_countdown == 0 {
                     self.sadc_countdown = SADC_CONVERSION_CYCLES;
