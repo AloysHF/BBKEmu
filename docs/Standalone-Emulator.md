@@ -125,6 +125,13 @@ The 7980 has no save state, no cheat engine and no audio output yet, so `F5`,
 `F8` and `--cheat` do not apply to it; the `--swap-lcd`, `--cpu-rate` and
 `--timer-rate` options are A-series only as well.
 
+Internally the 7980 uses a 65C02 core: a 512 KiB NOR firmware (`syscode.bin`)
+whose program and data windows are relocated by the PRR and DRR registers,
+with SRAM, I/O and a 64-contact key matrix mapped alongside a NAND window.
+Its 240×120 panel is decoded as two-bit grey rather than one bit per pixel.
+Frontends address both the A-series and the 7980 through the same
+model-neutral handle, so display, input and the main loop stay model-neutral.
+
 ### The A100 下载王
 
 The A100 has no game-card slot: it boots its own firmware from three images

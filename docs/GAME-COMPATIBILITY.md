@@ -258,3 +258,7 @@ The screenshot test writes PNGs with a green LCD palette.
 - **Resolution**: 159×96 pixels (original BBK LCD resolution)
 
 View screenshots in the `images/` directory or click on the image links in the game tables above.
+
+## Game Resources
+
+Game resources can be downloaded from [Baidu Netdisk](https://pan.baidu.com/s/1xazePiM1d9Nxhxz23UL4zA?pwd=aloy).
