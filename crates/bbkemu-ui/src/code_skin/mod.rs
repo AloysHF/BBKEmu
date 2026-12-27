@@ -31,6 +31,7 @@ mod bbk9288t;
 mod bbk9388;
 mod bbk9588;
 mod bbk9688;
+mod bbk_a100;
 mod font;
 mod kit;
 
@@ -93,6 +94,37 @@ impl Canvas {
             height,
             pixels: vec![backdrop; width * height],
         }
+    }
+
+    /// Decode an embedded reference photograph (PNG) into a canvas of exactly
+    /// `width` x `height` pixels. Transparent pixels are composited over the
+    /// backdrop so the silhouette blends into the window background.
+    pub(super) fn from_photo(
+        bytes: &[u8],
+        width: usize,
+        height: usize,
+        backdrop: u32,
+    ) -> Option<Self> {
+        let image = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
+            .ok()?
+            .to_rgba8();
+        if image.width() as usize != width || image.height() as usize != height {
+            return None;
+        }
+        let mut canvas = Self::new(width, height, backdrop);
+        for (pixel, rgba) in canvas.pixels.iter_mut().zip(image.pixels()) {
+            let alpha = u32::from(rgba[3]);
+            if alpha == 0 {
+                continue;
+            }
+            let color = (u32::from(rgba[0]) << 16) | (u32::from(rgba[1]) << 8) | u32::from(rgba[2]);
+            *pixel = if alpha == 255 {
+                color
+            } else {
+                mix(color, *pixel, alpha, 255 - alpha)
+            };
+        }
+        Some(canvas)
     }
 
     fn put(&mut self, x: i32, y: i32, color: u32) {
@@ -1180,6 +1212,8 @@ pub(super) struct NewShell {
     pub(super) device: Rect,
     pub(super) glass: Rect,
     pub(super) colour: bool,
+    /// Original model photograph (PNG) used as the shell backdrop, if any.
+    pub(super) photo: Option<&'static [u8]>,
     pub(super) draw: fn(&mut Canvas) -> Vec<KeyRegion>,
 }
 
@@ -1193,8 +1227,17 @@ macro_rules! new_shells {
                     device: $module::DEVICE,
                     glass: $module::GLASS,
                     colour: $module::COLOUR,
+                    photo: None,
                     draw: $module::draw,
                 }),)*
+                "A100" => Some(NewShell {
+                    source: bbk_a100::SOURCE,
+                    device: bbk_a100::DEVICE,
+                    glass: bbk_a100::GLASS,
+                    colour: bbk_a100::COLOUR,
+                    photo: bbk_a100::PHOTO,
+                    draw: bbk_a100::draw,
+                }),
                 _ => None,
             }
         }
