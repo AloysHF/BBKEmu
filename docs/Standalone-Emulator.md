@@ -240,7 +240,18 @@ photo, with the control-strip keys clickable: click the LCD for touch, the
 two book pages for the point-reading pen, and the 开关 key for power. The
 keyboard's F1 is power, Enter/Space confirm, arrows and Page Up/Down turn
 pages and change volume, Esc/Backspace/M return to the menu, P is the T800
-pet, B changes the book and digits 1–8 are the study keys. Captured codec
+pet, B changes the book and digits 1–8 are the study keys. Drag on the LCD
+to draw a stroke. For the T900 dictionary, press 面板, tap 英汉词典 on
+the right page and use the printed keyboard.
+
+Pass `--microphone` to allow recording during interactive sessions. The
+default input device opens when the firmware requests recording and closes
+after about half a second of emulated inactivity. Without the option or a
+working device the firmware receives silence. Use `--nand-save` to persist
+changed settings and pet progress. Keep each disk overlay and its matching
+`.map` file together when moving saves.
+
+Captured codec
 audio plays through the default output device with 120 ms of buffering at
 the start of each clip. Use a release build for smooth playback. See
 [firmware setup](9x88.md#t800--t900) for timing and limitations.
@@ -293,6 +304,7 @@ bbk-emu [OPTIONS] [GAME_PATH]
 | `--swap-lcd` | flag | off | Swap LCD width and height for landscape display. |
 | `--export-retrodroid <DIR>` | directory | off | Export the 6988, 9188 or 9688 recovery files to a new `<DIR>/<model>/` and exit. See [RetroDroid setup](Android-Libretro-Core.md#firmware-setup). |
 | `--nand-save <DIR>` | directory | off | Store S1C33 NAND changes, and point-reading disk and settings changes, separately from the firmware files. |
+| `--microphone` | flag | off | Allow T800 and T900 recording through the default input device during interactive use. |
 | `--lcd-only` | flag | off | Show only the LCD (159×96, 240×120 for the 7980, 320×240 for the 9188/9288/T900, 160×240 for the 9288S, 240×160 for the 6988/9288T, 240×320 for the 9588/9388/9688/T800) instead of the whole device. |
 | `--cpu-rate <N>` | `0.25`–`8.0` | `1.0` | CPU clock rate multiplier. |
 | `--timer-rate <N>` | `0.25`–`8.0` | `1.0` | Timer clock rate multiplier. |

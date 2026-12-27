@@ -415,7 +415,10 @@ pub fn load_pointread(
             None => VirtualDisk::empty(),
         };
         if let Some(overlay) = &overlay_dir {
-            disk = disk.with_overlay(&overlay.join(format!("{name}.overlay")));
+            let path = overlay.join(format!("{name}.overlay"));
+            disk = disk
+                .with_overlay(&path)
+                .map_err(|e| format!("{}: {e}", path.display()))?;
         }
         disks[index] = disk;
     }
@@ -750,7 +753,7 @@ mod tests {
         let mut sector = [0u8; 512];
         fw.disks[2].read_sectors(0, &mut sector);
         assert_eq!(sector[0], 0x42);
-        fw.disks[2].write_sectors(0, &[0x77u8; 512]);
+        fw.disks[2].write_sectors(0, &[0x77u8; 512]).unwrap();
 
         // The saved settings block wins over the firmware directory copy,
         // and the overlay written above survives a fresh load.

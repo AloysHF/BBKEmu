@@ -1221,21 +1221,19 @@ pub(super) struct NewShell {
     pub(super) draw: fn(&mut Canvas) -> Vec<KeyRegion>,
 }
 
-/// Cell of the point-reading electromagnetic board for a point in the
-/// 748x500 two-page board space (left page 0..374, right page 374..748).
-/// Calibrated against the 54x72 grid the firmware scans.
-pub(super) fn board_cell(px: f64, py: f64) -> (u32, u32) {
-    let (bx, by) = if px < 374.0 {
-        let bx = ((px - 55.81) / 11.685).floor() as i64;
-        let by = ((py - 32.56) / 5.777).floor() as i64;
-        (bx.clamp(0, 26), by)
-    } else {
-        let rx = px - 374.0;
-        let bx = 27 + ((rx + 7.39) / 12.494).floor() as i64;
-        let by = ((py + 0.18) / 6.476).floor() as i64;
-        (bx.clamp(27, 53), by)
+/// Calibrate in source pixels. The spine and page margins differ by model.
+/// On the right page the printed Q key starts at column 31, row 50 or 49.
+pub(super) fn board_cell(model: &str, x: usize, y: usize) -> (u32, u32) {
+    let (page, left, top, dx, dy) = match model {
+        "T800" if x < 723 => (0, 181., 115., 19.65, 9.89),
+        "T800" => (27, 731., 79., 21., 10.4),
+        "T900" if x < 650 => (0, 104., 86., 19., 10.8),
+        "T900" => (27, 677., 84., 20., 10.8),
+        _ => unreachable!("only point-reading models have a book panel"),
     };
-    (bx as u32, by.clamp(0, 71) as u32)
+    let col = ((x as f64 - left) / dx) as u32;
+    let row = ((y as f64 - top) / dy) as u32;
+    (page + col.min(26), row.min(71))
 }
 
 macro_rules! new_shells {

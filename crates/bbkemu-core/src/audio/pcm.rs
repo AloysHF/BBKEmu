@@ -70,6 +70,26 @@ impl PcmResampler {
         }
     }
 
+    /// AIC RX packs a stereo pair per frame even with mono playback.
+    pub(crate) fn capture_into(&mut self, rate: u32, narrow: bool, data: &mut [u8]) {
+        let width = if narrow { 2 } else { 4 };
+        for frame in data.chunks_exact_mut(width) {
+            let pair = self.next_frame(rate);
+            for (sample, slot) in pair.into_iter().zip(frame.chunks_exact_mut(width / 2)) {
+                let bytes = ((sample * 32768.) as i16).to_le_bytes();
+                slot.copy_from_slice(&bytes[2 - slot.len()..]);
+            }
+        }
+    }
+
+    pub(crate) fn retain_recent_input(&mut self) {
+        let skip = self
+            .frames
+            .len()
+            .saturating_sub((self.source_rate / 8) as usize);
+        self.frames.drain(..skip);
+    }
+
     /// Pull `out.len()` stereo frames at `out_rate` Hz.
     pub fn pull(&mut self, out_rate: u32, out: &mut [[f32; 2]]) {
         if self.source_rate == 0 || out_rate == 0 {

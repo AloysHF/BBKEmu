@@ -496,6 +496,16 @@ impl Machine {
         }
     }
 
+    pub fn microphone_active(&self) -> bool {
+        self.board_9588().is_some_and(Bbk9588::microphone_active)
+    }
+
+    pub fn push_microphone(&mut self, samples: &[i16], rate: u32) {
+        if let Some(board) = self.board_9588_mut() {
+            board.push_microphone(samples, rate);
+        }
+    }
+
     pub fn set_touch(&mut self, point: Option<(usize, usize)>) {
         match &mut self.board {
             Board::Epson(b) => b.set_touch(point),
@@ -1045,13 +1055,19 @@ mod tests {
         m.key_up();
         assert_eq!(soc.borrow().pca9555_state & 1, 1);
 
+        soc.borrow_mut().write_at(SADC_BASE, sadc::ENABLE, 1, 4);
         m.set_touch(Some((120, 160)));
+        soc.borrow_mut().advance(8000);
         assert!(soc.borrow().touch_down);
-        let x = soc.borrow_mut().read_at(SADC_BASE, sadc::TOUCH, 4);
-        let y = soc.borrow_mut().read_at(SADC_BASE, sadc::TOUCH, 4);
+        let xy = soc.borrow_mut().read_at(SADC_BASE, sadc::TOUCH, 4);
+        let (x, y) = (xy & 0xfff, (xy >> 16) & 0xfff);
         assert_eq!((x, y), (3940 - 120 * 3700 / 240, 50 + 160 * 3260 / 320));
         assert_ne!(soc.borrow().irq & (1 << 12), 0, "T800 SADC is IRQ 12");
         m.set_touch(None);
+        for _ in 0..5 {
+            soc.borrow_mut().write_at(SADC_BASE, sadc::STATE, 1, 0x1f);
+            soc.borrow_mut().advance(8000);
+        }
         assert!(!soc.borrow().touch_down);
 
         let mut m = test_machine(crate::bbk9588::soc::Board::ModelT900);
@@ -1066,10 +1082,12 @@ mod tests {
         m.key_up();
         assert_eq!(soc.borrow().key_matrix_state & 1, 1);
 
+        soc.borrow_mut().write_at(SADC_BASE, sadc::ENABLE, 1, 4);
         m.set_touch(Some((160, 120)));
+        soc.borrow_mut().advance(8000);
         assert!(soc.borrow().touch_down);
-        let x = soc.borrow_mut().read_at(SADC_BASE, sadc::TOUCH, 4);
-        let y = soc.borrow_mut().read_at(SADC_BASE, sadc::TOUCH, 4);
+        let xy = soc.borrow_mut().read_at(SADC_BASE, sadc::TOUCH, 4);
+        let (x, y) = (xy & 0xfff, (xy >> 16) & 0xfff);
         assert_eq!((x, y), (302 + 120 * 3250 / 220, 3907 - 160 * 3200 / 300));
         assert_ne!(soc.borrow().irq & (1 << 18), 0, "T900 SADC is IRQ 18");
     }

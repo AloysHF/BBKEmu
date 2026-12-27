@@ -109,3 +109,71 @@ where
         }
     }
 }
+
+/// Opt-in capture, open only during guest recording.
+pub struct Microphone {
+    _stream: Stream,
+    receiver: Receiver<Vec<i16>>,
+    rate: u32,
+}
+
+impl Microphone {
+    pub fn start() -> Result<Self, String> {
+        let device = cpal::default_host()
+            .default_input_device()
+            .ok_or("no microphone")?;
+        let supported = device.default_input_config().map_err(|e| e.to_string())?;
+        let format = supported.sample_format();
+        let config: StreamConfig = supported.into();
+        let rate = config.sample_rate;
+        let (tx, receiver) = sync_channel(8);
+        let stream = match format {
+            SampleFormat::F32 => capture::<f32>(&device, config, tx),
+            SampleFormat::F64 => capture::<f64>(&device, config, tx),
+            SampleFormat::I16 => capture::<i16>(&device, config, tx),
+            SampleFormat::I32 => capture::<i32>(&device, config, tx),
+            SampleFormat::U16 => capture::<u16>(&device, config, tx),
+            SampleFormat::U8 => capture::<u8>(&device, config, tx),
+            _ => return Err(format!("unsupported microphone format {format:?}")),
+        }
+        .map_err(|e| e.to_string())?;
+        stream.play().map_err(|e| e.to_string())?;
+        Ok(Self {
+            _stream: stream,
+            receiver,
+            rate,
+        })
+    }
+
+    pub fn drain(&self, machine: &mut bbkemu_core::Machine) {
+        for chunk in self.receiver.try_iter() {
+            machine.push_microphone(&chunk, self.rate);
+        }
+    }
+}
+
+fn capture<T: SizedSample>(
+    device: &Device,
+    config: StreamConfig,
+    tx: SyncSender<Vec<i16>>,
+) -> Result<Stream, cpal::Error>
+where
+    i16: FromSample<T>,
+{
+    let channels = config.channels as usize;
+    device.build_input_stream(
+        config,
+        move |data: &[T], _: &cpal::InputCallbackInfo| {
+            let mono = data
+                .chunks_exact(channels)
+                .map(|frame| {
+                    let sum: i32 = frame.iter().map(|&v| i32::from(i16::from_sample(v))).sum();
+                    (sum / channels as i32) as i16
+                })
+                .collect();
+            let _ = tx.try_send(mono);
+        },
+        |error| log::warn!("Microphone error: {error}"),
+        None,
+    )
+}

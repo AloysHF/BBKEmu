@@ -70,6 +70,12 @@ pub struct Machine {
     audio_channels: u8,
 }
 
+impl Drop for Machine {
+    fn drop(&mut self) {
+        self.save_live_settings();
+    }
+}
+
 impl Machine {
     /// Build a 9588 machine from a raw NAND image.
     pub fn new(image: Vec<u8>) -> Result<Self, BootError> {
@@ -306,6 +312,23 @@ impl Machine {
             soc.advance(elapsed);
             soc.dma_jobs.pop_front()
         };
+        // Make the samples visible before the CPU handles the completion IRQ.
+        if let Some(state) = self.hle.as_mut().filter(|s| !s.capture.is_empty()) {
+            let soc = self.soc.borrow();
+            state.capture.retain(|&(job, rate, narrow)| {
+                if soc.audio_dma[job.channel] != 0 {
+                    return true;
+                }
+                let addr = (job.target & 0x1fff_ffff) as usize;
+                if let Some(data) = self.bus.ram.get_mut(addr..addr + job.bytes as usize) {
+                    data.fill(0);
+                    if let Some(input) = state.mic.as_mut() {
+                        input.capture_into(rate, narrow, data);
+                    }
+                }
+                false
+            });
+        }
         if let Some(job) = job {
             self.run_dma(job);
         }
@@ -411,8 +434,19 @@ impl Machine {
                 return;
             }
             DmaKind::AudioRx => {
-                for index in 0..bytes as u32 {
-                    self.write_phys_byte(job.target.wrapping_add(index), 0);
+                if let Some(state) = self.hle.as_mut() {
+                    let soc = self.soc.borrow();
+                    state.mic_until = self.steps + 168_000_000;
+                    state
+                        .capture
+                        .retain(|(pending, _, _)| pending.channel != job.channel);
+                    state
+                        .capture
+                        .push((job, soc.audio_format(job).0, soc.capture_8bit()));
+                } else {
+                    for index in 0..bytes as u32 {
+                        self.write_phys_byte(job.target.wrapping_add(index), 0);
+                    }
                 }
                 self.soc.borrow_mut().schedule_audio_dma(job);
                 return;
@@ -558,6 +592,33 @@ impl Machine {
     pub fn run_frame(&mut self) {
         let cycles = self.soc.borrow().board.frame_cycles();
         self.run(cycles);
+        if let Some(state) = self.hle.as_mut() {
+            if self.steps >= state.mic_until || self.cpu.halted {
+                state.mic = None;
+                state.mic_until = 0;
+            }
+            if self.steps >= state.next_save || self.cpu.halted {
+                state.next_save = self.steps + 336_000_000;
+                self.save_live_settings();
+            }
+        }
+    }
+
+    pub fn microphone_active(&self) -> bool {
+        self.hle
+            .as_ref()
+            .is_some_and(|state| self.steps < state.mic_until)
+    }
+
+    /// Supply mono PCM only while the firmware is recording.
+    pub fn push_microphone(&mut self, samples: &[i16], rate: u32) {
+        if let Some(state) = self.hle.as_mut().filter(|s| self.steps < s.mic_until) {
+            let mic = state
+                .mic
+                .get_or_insert_with(crate::audio::PcmResampler::new);
+            mic.push(samples, rate, 1);
+            mic.retain_recent_input();
+        }
     }
 
     /// Decode the current panel image into a model-neutral RGB565 frame.
@@ -1136,6 +1197,97 @@ mod tests {
         assert_eq!(&machine.bus.ram[at..at + 4], &[0xff, 0xff, 0xff, 0x00]);
     }
 
+    #[test]
+    fn pointread_microphone_dma_paces_stereo_independently_of_speaker_mode() {
+        for board in [Board::ModelT800, Board::ModelT900] {
+            let mut m = pointread_machine(board);
+            {
+                let mut soc = m.soc.borrow_mut();
+                soc.write_at(soc::AIC_BASE, 0xa4, 4, (4 << 8) | (1 << 16) | 0x65);
+                soc.write_at(soc::AIC_BASE, 0x84, 4, 3 << 8);
+                soc.write_at(soc::AIC_BASE, 4, 4, (1 << 11) | (1 << 16));
+            }
+            let mut job = DmaJob {
+                channel: 2,
+                kind: dmac::DmaKind::AudioRx,
+                source: dmac::AIC_DR,
+                target: 0x10000,
+                bytes: 640,
+                source_inc: false,
+                unit: 2,
+            };
+            assert_eq!(m.soc.borrow().audio_format(job), (16000, 2));
+            m.bus.ram[0x10000..0x10280].fill(0x55);
+            m.run_dma(job);
+            assert!(m.microphone_active());
+            m.push_microphone(&[0x1234, -32768], 16000);
+            m.finish_cycles(3_359_999);
+            assert_eq!(m.bus.ram[0x10000], 0x55);
+            m.finish_cycles(1);
+            assert_eq!(
+                &m.bus.ram[0x10000..0x10008],
+                &[0x34, 0x12, 0x34, 0x12, 0, 128, 0, 128]
+            );
+            assert!(m.bus.ram[0x10008..0x10280].iter().all(|&b| b == 0));
+            job.bytes = 320;
+            m.soc.borrow_mut().write_at(soc::AIC_BASE, 4, 4, 0);
+            m.run_dma(job);
+            m.push_microphone(&[0x1234, -32768], 8000);
+            m.finish_cycles(3_360_000);
+            assert_eq!(&m.bus.ram[0x10000..0x10006], &[18, 18, 201, 201, 128, 128]);
+        }
+    }
+
+    #[test]
+    fn pointread_saves_live_settings_and_pet_on_exit_only_after_initialization() {
+        for (board, base, signature, marker, pet, slot) in [
+            (
+                Board::ModelT800,
+                0x896280,
+                0x550,
+                b"EEBBK_T800",
+                0x8b2640,
+                0x340,
+            ),
+            (
+                Board::ModelT900,
+                0xa712a0,
+                0x490,
+                b"EEBBK_T900",
+                0x6959a0,
+                0x3f8,
+            ),
+        ] {
+            let dir =
+                std::env::temp_dir().join(format!("bbkemu-live-{}-{board:?}", std::process::id()));
+            let path = dir.join("sysinfo.bin");
+            let new = || {
+                let mut m = pointread_machine(board);
+                m.hle.as_mut().unwrap().sysinfo_path = Some(path.clone());
+                m
+            };
+            let mut m = new();
+            m.bus.ram[base] = 0xaa;
+            drop(m);
+            assert!(!path.exists());
+            let mut m = new();
+            m.bus.load_phys((base + signature) as u32, marker);
+            m.bus.ram[base + 17] = 0x42;
+            m.bus.ram[pet + 4] = 2;
+            m.hle.as_mut().unwrap().next_save = 0;
+            m.cpu.cp0.waiting = true;
+            m.run_frame();
+            assert_eq!(std::fs::read(&path).unwrap()[slot + 4], 2);
+            m.bus.ram[pet + 4] = 3;
+            drop(m);
+            let data = std::fs::read(&path).unwrap();
+            assert_eq!(data.len(), 2048);
+            assert_eq!(data[17], 0x42);
+            assert_eq!(data[slot + 4], 3);
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
     /// Audio DMA blocks are captured as PCM and report the codec's format.
     #[test]
     fn audio_dma_captures_pcm_and_reports_the_codec_format() {
@@ -1350,6 +1502,22 @@ mod tests {
             "expected continuous speech, got {voiced} samples"
         );
         assert!(instructions < 180_000_000, "bitmap work starved playback");
+
+        // Tap the record button after the prompt and wait for capture DMA.
+        for frame in 1380..1540 {
+            if frame == 1420 || frame == 1429 {
+                machine.set_touch(
+                    302 + 210 * 3250 / 220,
+                    3907 - 47 * 3200 / 300,
+                    frame == 1420,
+                );
+            }
+            machine.run_frame();
+        }
+        assert!(
+            machine.microphone_active(),
+            "the recording button must arm RX DMA"
+        );
         assert!(machine.cpu.faults.is_empty() && !machine.cpu.halted);
     }
 }

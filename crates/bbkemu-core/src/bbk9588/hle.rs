@@ -109,11 +109,10 @@ enum DiskBase {
 /// A sector-addressed virtual disk with copy-on-write persistence.
 ///
 /// Reads come from the original image (or zeroes); writes never touch it.
-/// Written sectors are kept in memory and, when an overlay file is attached,
-/// written through to that file so changes survive a restart.
+/// Writes go to the attached overlay or stay in memory for unsaved sessions.
 pub struct VirtualDisk {
     base: Option<DiskBase>,
-    overlay: Option<File>,
+    overlay: Option<(File, File)>,
     dirty: BTreeMap<u64, [u8; 512]>,
     base_sectors: u64,
     overlay_sectors: u64,
@@ -156,22 +155,27 @@ impl VirtualDisk {
     }
 
     /// Attach (or create) a copy-on-write overlay file.
-    pub fn with_overlay(mut self, path: &Path) -> Self {
+    pub fn with_overlay(mut self, path: &Path) -> std::io::Result<Self> {
         if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
+            std::fs::create_dir_all(parent)?;
         }
-        if let Ok(file) = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(path)
-        {
-            let len = file.metadata().map(|m| m.len()).unwrap_or(0);
-            self.overlay_sectors = len / 512;
-            self.overlay = Some(file);
+        let open = |p: &Path| {
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(p)
+        };
+        let file = open(path)?;
+        self.overlay_sectors = file.metadata()?.len() / 512;
+        // One byte per sector distinguishes a written zero block from a hole.
+        let map = open(&path.with_added_extension("map"))?;
+        if self.overlay_sectors == 0 {
+            map.set_len(0)?;
         }
-        self
+        self.overlay = Some((file, map));
+        Ok(self)
     }
 
     /// Number of 512-byte sectors, never less than `minimum`.
@@ -210,17 +214,41 @@ impl VirtualDisk {
         let offset = lba.saturating_mul(512);
         let len = buf.len();
         self.read_base(offset, buf);
-        if let Some(file) = self.overlay.as_mut() {
-            if file.seek(SeekFrom::Start(offset)).is_ok() {
-                // A short read at EOF is expected: the rest stays zero.
-                let mut filled = 0;
-                while filled < len {
-                    match file.read(&mut buf[filled..]) {
-                        Ok(0) | Err(_) => break,
-                        Ok(n) => filled += n,
-                    }
+        if let Some((file, map)) = self.overlay.as_mut() {
+            let n = self
+                .overlay_sectors
+                .saturating_sub(lba)
+                .min((len / 512) as u64) as usize;
+            if n == 0 {
+                return;
+            }
+            let mut data = vec![0; n * 512];
+            let mut written = vec![0; n];
+            let mut read = || -> std::io::Result<()> {
+                file.seek(SeekFrom::Start(offset))?;
+                file.read_exact(&mut data)?;
+                map.seek(SeekFrom::Start(lba))?;
+                let marks = map.metadata()?.len().saturating_sub(lba).min(n as u64) as usize;
+                map.read_exact(&mut written[..marks])?;
+                Ok(())
+            };
+            if let Err(e) = read() {
+                log::warn!("Failed to read overlay at sector {lba}: {e}");
+                return;
+            }
+            for ((base, sector), mark) in buf
+                .as_chunks_mut::<512>()
+                .0
+                .iter_mut()
+                .zip(data.as_chunks::<512>().0.iter())
+                .zip(written)
+            {
+                // Older saves have no map. Only nonzero sectors are unambiguous.
+                if mark == 1 || sector.iter().any(|&b| b != 0) {
+                    base.copy_from_slice(sector);
                 }
             }
+            return;
         }
         let count = len / 512;
         for i in 0..count {
@@ -231,21 +259,20 @@ impl VirtualDisk {
     }
 
     /// Write `data` (a whole number of sectors) starting at `lba`.
-    pub fn write_sectors(&mut self, lba: u64, data: &[u8]) {
+    pub fn write_sectors(&mut self, lba: u64, data: &[u8]) -> std::io::Result<()> {
         let count = data.len() / 512;
-        for i in 0..count {
-            let mut sector = [0u8; 512];
-            sector.copy_from_slice(&data[i * 512..(i + 1) * 512]);
-            let target = lba + i as u64;
-            self.dirty.insert(target, sector);
-            if let Some(file) = self.overlay.as_mut() {
-                let offset = target.saturating_mul(512);
-                if file.seek(SeekFrom::Start(offset)).is_ok() && file.write_all(&sector).is_ok() {
-                    let _ = file.flush();
-                    self.overlay_sectors = self.overlay_sectors.max(target + 1);
-                }
+        if let Some((file, map)) = self.overlay.as_mut() {
+            file.seek(SeekFrom::Start(lba.saturating_mul(512)))?;
+            file.write_all(&data[..count * 512])?;
+            map.seek(SeekFrom::Start(lba))?;
+            map.write_all(&vec![1; count])?;
+            self.overlay_sectors = self.overlay_sectors.max(lba + count as u64);
+        } else {
+            for (i, sector) in data.as_chunks::<512>().0.iter().enumerate() {
+                self.dirty.insert(lba + i as u64, *sector);
             }
         }
+        Ok(())
     }
 }
 
@@ -291,9 +318,32 @@ pub struct HleState {
     /// Text the firmware printed through the printf trap.
     pub printf_log: String,
     pub hook_calls: u64,
+    pub(super) next_save: u64,
+    pub(super) mic_until: u64,
+    pub(super) mic: Option<crate::audio::PcmResampler>,
+    pub(super) capture: Vec<(super::dmac::DmaJob, u32, bool)>,
 }
 
 impl HleState {
+    fn save_settings(&mut self, settings: Vec<u8>) -> bool {
+        if let Some(path) = &self.sysinfo_path {
+            let save = || -> std::io::Result<()> {
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                let tmp = path.with_extension("bin.tmp");
+                std::fs::write(&tmp, &settings)?;
+                std::fs::rename(tmp, path)
+            };
+            if let Err(error) = save() {
+                log::warn!("Cannot save {}: {error}", path.display());
+                return false;
+            }
+        }
+        self.sysinfo = Some(settings);
+        true
+    }
+
     pub fn new(firmware: PointReadFirmware) -> Self {
         Self {
             mplayer: firmware.mplayer,
@@ -304,6 +354,10 @@ impl HleState {
             key_queue: VecDeque::new(),
             printf_log: String::new(),
             hook_calls: 0,
+            next_save: 336_000_000,
+            mic_until: 0,
+            mic: None,
+            capture: Vec::new(),
         }
     }
 }
@@ -312,6 +366,31 @@ impl HleState {
 const OVERLAY_PHYS: u32 = 0x01c0_0020;
 
 impl Machine {
+    pub(super) fn save_live_settings(&mut self) {
+        use super::soc::Board;
+        let Some(state) = self.hle.as_mut().filter(|s| s.sysinfo_path.is_some()) else {
+            return;
+        };
+        let (base, signature, tag, pet, slot, size) = match self.soc.borrow().board {
+            Board::ModelT800 => (0x896280, 0x550, b"EEBBK_T800", 0x8b2640, 0x340, 68),
+            Board::ModelT900 => (0xa712a0, 0x490, b"EEBBK_T900", 0x6959a0, 0x3f8, 136),
+            _ => return,
+        };
+        let ram = &self.bus.ram;
+        let mut settings = ram[base..base + 2048].to_vec();
+        if &settings[signature..signature + tag.len()] != tag {
+            return;
+        }
+        // The pet has its own working copy while the firmware is running.
+        let live = &ram[pet..pet + size];
+        if live.iter().any(|&v| v != 0) {
+            settings[slot..slot + size].copy_from_slice(live);
+        }
+        if state.sysinfo.as_ref() != Some(&settings) {
+            state.save_settings(settings);
+        }
+    }
+
     /// Send a key code to the point-reading firmware: every press is queued
     /// for the media overlay's key hook, codes below 14 drive the hardware
     /// keypad, and higher codes arrive as GUI key messages.
@@ -519,7 +598,7 @@ impl Machine {
                 let lba = u64::from(self.cpu.gpr[5]);
                 let count = self.cpu.gpr[6];
                 let buffer = self.cpu.gpr[7];
-                if count == 0 {
+                if count == 0 || count as usize > RAM_SIZE / 512 {
                     self.cpu.gpr[2] = u32::MAX;
                     return 0;
                 }
@@ -538,7 +617,7 @@ impl Machine {
                 let lba = u64::from(self.cpu.gpr[5]);
                 let count = self.cpu.gpr[6];
                 let buffer = self.cpu.gpr[7];
-                if count == 0 {
+                if count == 0 || count as usize > RAM_SIZE / 512 {
                     self.cpu.gpr[2] = u32::MAX;
                     return 0;
                 }
@@ -548,8 +627,13 @@ impl Machine {
                     self.cpu.gpr[2] = u32::MAX;
                     return 0;
                 }
-                state.disks[device].write_sectors(lba, &data);
-                self.cpu.gpr[2] = 0;
+                self.cpu.gpr[2] = match state.disks[device].write_sectors(lba, &data) {
+                    Ok(()) => 0,
+                    Err(e) => {
+                        log::warn!("Failed to save disk {device} at sector {lba}: {e}");
+                        u32::MAX
+                    }
+                };
                 0
             }
             Hook::SysInfoRead => {
@@ -567,21 +651,11 @@ impl Machine {
                 let buffer = self.cpu.gpr[4];
                 let mut settings = vec![0u8; 2048];
                 if self.read_guest_bytes(buffer, &mut settings) {
-                    if let Some(path) = &state.sysinfo_path {
-                        if let Some(parent) = path.parent() {
-                            let _ = std::fs::create_dir_all(parent);
-                        }
-                        match std::fs::write(path, &settings) {
-                            Ok(()) => {
-                                log::debug!(target: "bbkemu::hle", "saved {}", path.display())
-                            }
-                            Err(error) => {
-                                log::warn!(target: "bbkemu::hle", "cannot save {}: {error}", path.display())
-                            }
-                        }
-                    }
-                    state.sysinfo = Some(settings);
-                    self.cpu.gpr[2] = 0;
+                    self.cpu.gpr[2] = if state.save_settings(settings) {
+                        0
+                    } else {
+                        u32::MAX
+                    };
                 } else {
                     self.cpu.gpr[2] = u32::MAX;
                 }
@@ -835,7 +909,7 @@ mod tests {
         let mut disk = VirtualDisk::from_bytes(vec![0x11; 1024]);
         assert_eq!(disk.total_sectors(0x100), 0x100);
         let mut data = vec![0x55; 512];
-        disk.write_sectors(1, &data);
+        disk.write_sectors(1, &data).unwrap();
         data.fill(0);
         disk.read_sectors(0, &mut data);
         assert!(data[..512].iter().all(|&b| b == 0x11));
@@ -849,15 +923,55 @@ mod tests {
     }
 
     #[test]
+    fn sparse_overlay_preserves_gaps_and_explicit_zeroes() {
+        let dir = std::env::temp_dir().join(format!("bbkemu-gaps-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("test.overlay");
+        let base = [0x55; 512 * 5];
+        // A legacy raw overlay contains one hole followed by a write.
+        let mut legacy = [0; 1024];
+        legacy[512..].fill(0x11);
+        std::fs::write(&path, legacy).unwrap();
+        for first in [true, false] {
+            let mut disk = VirtualDisk::from_bytes(base.to_vec())
+                .with_overlay(&path)
+                .unwrap();
+            if first {
+                disk.write_sectors(3, &[0; 512]).unwrap();
+                disk.write_sectors(4, &[0x77; 512]).unwrap();
+            }
+            let mut buf = [0; 512 * 5];
+            disk.read_sectors(0, &mut buf);
+            for (sector, expected) in buf
+                .as_chunks::<512>()
+                .0
+                .iter()
+                .zip([0x55, 0x11, 0x55, 0, 0x77])
+            {
+                assert!(
+                    sector.iter().all(|&v| v == expected),
+                    "expected {expected}, got {}",
+                    sector[0]
+                );
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn virtual_disk_overlay_survives_reopen() {
         let dir = std::env::temp_dir().join(format!("bbkemu-vdisk-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("disk_a.img.overlay");
         {
-            let mut disk = VirtualDisk::from_bytes(vec![0x11; 512]).with_overlay(&path);
-            disk.write_sectors(0, &vec![0x77; 512]);
+            let mut disk = VirtualDisk::from_bytes(vec![0x11; 512])
+                .with_overlay(&path)
+                .unwrap();
+            disk.write_sectors(0, &vec![0x77; 512]).unwrap();
         }
-        let mut disk = VirtualDisk::from_bytes(vec![0x11; 512]).with_overlay(&path);
+        let mut disk = VirtualDisk::from_bytes(vec![0x11; 512])
+            .with_overlay(&path)
+            .unwrap();
         let mut data = vec![0u8; 512];
         disk.read_sectors(0, &mut data);
         assert!(data.iter().all(|&b| b == 0x77));

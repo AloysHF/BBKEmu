@@ -63,6 +63,10 @@ struct Cli {
     #[arg(long, value_name = "DIR")]
     nand_save: Option<PathBuf>,
 
+    /// Allow the T800/T900 firmware to record from the default microphone
+    #[arg(long)]
+    microphone: bool,
+
     /// Enable debug logging
     #[arg(short, long)]
     debug: bool,
@@ -484,6 +488,7 @@ struct App {
     skin_buffer: Vec<u32>,
     pressed_code: Option<u8>,
     mouse_code: Option<u8>,
+    dragging_panel: bool,
     cursor_position: Option<(f64, f64)>,
     scale: u32,
     fullscreen: bool,
@@ -496,6 +501,8 @@ struct App {
     flash_path: Option<PathBuf>,
     /// Host audio output, started for the point-reading boards.
     audio: Option<audio::AudioOutput>,
+    microphone_enabled: bool,
+    microphone: Option<audio::Microphone>,
     /// Scratch buffer the board appends captured PCM to.
     audio_buffer: Vec<i16>,
 }
@@ -516,6 +523,7 @@ impl App {
             skin_buffer: Vec::new(),
             pressed_code: None,
             mouse_code: None,
+            dragging_panel: false,
             cursor_position: None,
             scale: cli.scale,
             fullscreen: cli.fullscreen,
@@ -526,6 +534,8 @@ impl App {
             save_path,
             flash_path,
             audio: None,
+            microphone_enabled: cli.microphone,
+            microphone: None,
             audio_buffer: Vec::new(),
         }
     }
@@ -631,9 +641,13 @@ impl App {
                 }),
             };
             if point.is_some() {
+                self.dragging_panel = self.model.is_pointread();
                 machine.set_touch(point);
                 return;
             }
+        }
+        if self.dragging_panel {
+            return;
         }
         let Some(skin) = &self.skin else {
             return;
@@ -824,7 +838,14 @@ impl ApplicationHandler for App {
                 // Convert from window pixels to skin coordinates on press.
                 if self.skin.is_some() || self.model.has_touch() {
                     self.cursor_position = Some((position.x, position.y));
+                    if self.dragging_panel {
+                        self.press_at(position.x, position.y);
+                    }
                 }
+            }
+            WindowEvent::Focused(false) if self.dragging_panel => {
+                self.dragging_panel = false;
+                self.release_key(None);
             }
             WindowEvent::MouseInput {
                 state,
@@ -841,6 +862,7 @@ impl ApplicationHandler for App {
                         }
                     }
                     ElementState::Released => {
+                        self.dragging_panel = false;
                         let code = self.mouse_code.take();
                         self.release_key(code);
                     }
@@ -923,6 +945,22 @@ impl ApplicationHandler for App {
         };
         let now = Instant::now();
         if now >= self.next_frame {
+            if self.microphone_enabled && machine.microphone_active() {
+                if self.microphone.is_none() {
+                    match audio::Microphone::start() {
+                        Ok(input) => self.microphone = Some(input),
+                        Err(e) => {
+                            log::warn!("Cannot start microphone: {e}");
+                            self.microphone_enabled = false;
+                        }
+                    }
+                }
+                if let Some(input) = &self.microphone {
+                    input.drain(machine);
+                }
+            } else {
+                self.microphone = None;
+            }
             machine.run_frame();
             if let Some(output) = &self.audio {
                 self.audio_buffer.clear();

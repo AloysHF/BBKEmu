@@ -99,6 +99,7 @@ applies on content load.
 
 | Option | Values | Default | Effect |
 |---|---|---|---|
+| Point-reading Microphone | disabled, enabled | disabled | Allow T800 and T900 capture on frontends providing the libretro microphone interface v1. |
 | BBK Model | 4980, 4988, 5980, 6988, 7980, 9188, 9288, 9288S, 9288T, 9688, 9588, 9388, A100, T800, T900 | 4980 | Machine to emulate; selects the `bbkemu/<model>/` firmware folder |
 | Device Shell (Full Keyboard) | enabled, disabled | enabled | Show the full device shell with its on-screen keys or only the bare LCD (L3 toggles live) |
 | Swap LCD Width/Height | portrait, landscape | portrait | Swap display dimensions for landscape orientation |
@@ -140,7 +141,10 @@ available. Use the pointer on the 9288S LCD for calibration. See [firmware setup
 Select T800 or T900 and start without content after copying the linked
 firmware files to `system/bbkemu/T800/` or `system/bbkemu/T900/`
 (see [firmware setup](9x88.md#t800--t900)). Changed book volumes and
-settings go to the frontend save directory when available. With the full
+settings and pet progress go to the frontend save directory when available.
+Keep the `.overlay` and `.overlay.map` files together. The optional microphone
+opens on a recording request. A disabled or unavailable microphone supplies
+silence. Hold and move the pointer on the LCD to draw. With the full
 device shell shown, the pointer taps the touch panel on the LCD and the
 point-reading pen on the two book pages. RetroPad directions, A and B drive
 the main keys and the remaining buttons the study keys; the keyboard's

@@ -567,6 +567,9 @@ pub struct Soc {
     sadc_touch_count: usize,
     /// Whether the panel currently reports a finger down.
     pub touch_down: bool,
+    pen_queue: VecDeque<Option<u32>>,
+    pen_remaining: u8,
+    pen_delay: u64,
     /// Multimedia card controller.
     pub msc: Msc,
     /// DMA controller.
@@ -576,7 +579,7 @@ pub struct Soc {
     /// Transfers the DMA engine has queued for the machine to carry out.
     pub dma_jobs: VecDeque<DmaJob>,
     /// Cycles left before each audio DMA channel retires its block.
-    audio_dma: [u32; super::dmac::CHANNELS],
+    pub(super) audio_dma: [u32; super::dmac::CHANNELS],
     /// AIC register file (plus the JZ4750 ICDC window at 0xA4/0xA8).
     aic_regs: [u32; 64],
     /// ICDC register file addressed through RGADW/RGDATA.
@@ -691,6 +694,9 @@ impl Soc {
             sadc_touch_head: 0,
             sadc_touch_count: 0,
             touch_down: false,
+            pen_queue: VecDeque::new(),
+            pen_remaining: 0,
+            pen_delay: 0,
             msc: Msc::new(),
             dmac: Dmac::new(),
             lcd: Lcd::with_frame_cycles(board.frame_cycles()),
@@ -773,6 +779,9 @@ impl Soc {
         if self.sadc_pending != 0 {
             limit = limit.min(self.sadc_countdown);
         }
+        if self.pen_ready() {
+            limit = limit.min(self.pen_delay.max(1));
+        }
         if self.touch_down && self.board == Board::Model9688 {
             limit = limit.min(TOUCH_SAMPLE_CYCLES - self.cycles % TOUCH_SAMPLE_CYCLES);
         }
@@ -812,6 +821,12 @@ impl Soc {
                 self.power_hold_cycles -= cycles as u32;
             }
         }
+        if self.pen_ready() {
+            self.pen_delay = self.pen_delay.saturating_sub(cycles);
+            if self.pen_delay == 0 {
+                self.sample_pen();
+            }
+        }
         if self.touch_down
             && self.board == Board::Model9688
             && self.cycles.is_multiple_of(TOUCH_SAMPLE_CYCLES)
@@ -830,7 +845,12 @@ impl Soc {
                     self.sadc_status |= sadc::STATE_DRDY;
                 }
                 self.sadc_pending = 0;
-                self.sadc_enable = 0;
+                self.sadc_enable &= sadc::ENABLE_TCH;
+                if self.board.is_pointread() {
+                    self.sync_sadc_irq();
+                } else {
+                    self.sadc_enable = 0;
+                }
             } else {
                 self.sadc_countdown -= cycles;
             }
@@ -983,10 +1003,19 @@ impl Soc {
             return;
         }
         let (rate, channels) = self.audio_format(job);
-        let samples = u64::from(job.bytes) / (u64::from(channels) * 2);
+        let bytes = if job.kind == super::dmac::DmaKind::AudioRx && self.capture_8bit() {
+            1
+        } else {
+            2
+        };
+        let samples = u64::from(job.bytes) / (u64::from(channels) * bytes);
         let mut chunk_cycles = samples * 336_000_000 / u64::from(rate.max(1));
         chunk_cycles = chunk_cycles.clamp(32_768, 60_000_000);
         self.audio_dma[job.channel] = chunk_cycles as u32;
+    }
+
+    pub(super) fn capture_8bit(&self) -> bool {
+        (self.aic_regs[1] >> 16) & 7 == 0
     }
 
     /// Sample rate and channel count of an audio DMA block on this board.
@@ -1017,7 +1046,7 @@ impl Soc {
                 RATES_4740[((reg >> 8) & 0xf) as usize]
             }
         };
-        let stereo = self.aic_regs[1] & (1 << 11) == 0;
+        let stereo = job.kind == super::dmac::DmaKind::AudioRx || self.aic_regs[1] & (1 << 11) == 0;
         (rate, if stereo { 2 } else { 1 })
     }
 
@@ -1783,6 +1812,7 @@ impl Soc {
             sadc::ENABLE => self.sadc_enable,
             sadc::CONFIG => self.sadc_config,
             sadc::CONTROL => self.sadc_control,
+            sadc::STATE if self.board.is_pointread() => self.sadc_status,
             sadc::STATE => {
                 let mut status = self.sadc_status;
                 if self.board != Board::Model9688 && self.touch_down {
@@ -1808,7 +1838,11 @@ impl Soc {
                     self.sadc_status |= 1;
                     self.sadc_enable &= !1;
                 }
-                self.sadc_pending |= self.sadc_enable;
+                self.sadc_pending |= if self.board.is_pointread() {
+                    self.sadc_enable & !sadc::ENABLE_TCH
+                } else {
+                    self.sadc_enable
+                };
                 if self.sadc_pending != 0 && self.sadc_countdown == 0 {
                     self.sadc_countdown = SADC_CONVERSION_CYCLES;
                 }
@@ -1830,6 +1864,54 @@ impl Soc {
             sadc::BATTERY => self.sadc_battery = 0,
             _ => {}
         }
+        if self.board.is_pointread() {
+            self.sync_sadc_irq();
+        }
+    }
+
+    fn sync_sadc_irq(&mut self) {
+        self.set_irq(irq::SADC, self.sadc_status & !self.sadc_control & 0x1f != 0);
+    }
+
+    fn pen_ready(&self) -> bool {
+        self.board.is_pointread()
+            && self.sadc_enable & sadc::ENABLE_TCH != 0
+            && self.sadc_status & (4 | sadc::STATE_PENU) == 0
+            && (self.touch_down || !self.pen_queue.is_empty())
+    }
+
+    // The firmware filters a burst of five coordinate/pressure pairs.
+    // Keep each pair stable until the driver acknowledges data ready.
+    fn sample_pen(&mut self) {
+        if self.pen_remaining == 0 {
+            match self.pen_queue.pop_front() {
+                Some(None) => {
+                    self.touch_down = false;
+                    self.sadc_status |= sadc::STATE_PENU;
+                    self.sync_sadc_irq();
+                    return;
+                }
+                Some(Some(xy)) => {
+                    if !self.touch_down {
+                        self.sadc_status |= sadc::STATE_PEND;
+                    }
+                    self.touch_down = true;
+                    self.sadc_touch = [xy, (2500 << 16) | 500];
+                }
+                None => {}
+            }
+            self.pen_remaining = 5;
+        }
+        self.sadc_touch_count = 2;
+        self.sadc_touch_head = 0;
+        self.pen_remaining -= 1;
+        self.pen_delay = if self.pen_remaining == 0 && self.pen_queue.is_empty() {
+            3_360_000 // 10 ms between stationary samples
+        } else {
+            8000
+        };
+        self.sadc_status |= 4;
+        self.sync_sadc_irq();
     }
 
     fn sadc_touch_pop(&mut self) -> u32 {
@@ -1984,6 +2066,27 @@ impl Soc {
 
     /// Report a pen position (raw SADC codes) or a pen-up event.
     pub fn set_touch(&mut self, x: u32, y: u32, down: bool) {
+        if self.board.is_pointread() {
+            let event = down.then_some(0x8000_0000 | ((y & 0xfff) << 16) | (x & 0xfff));
+            let previous = self
+                .pen_queue
+                .back()
+                .copied()
+                .unwrap_or_else(|| self.touch_down.then_some(self.sadc_touch[0]));
+            if event == previous {
+                return;
+            }
+            if self.pen_queue.len() >= 128 {
+                if previous.is_some() && down {
+                    self.pen_queue.pop_back();
+                } else {
+                    self.pen_queue.pop_front();
+                }
+            }
+            self.pen_queue.push_back(event);
+            self.pen_delay = self.pen_delay.min(8000);
+            return;
+        }
         self.touch_down = down;
         if down {
             self.sadc_touch = [x & 0x0fff, y & 0x0fff];
@@ -2081,6 +2184,30 @@ impl Device for SocWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pointread_stroke_keeps_moves_and_release_in_order() {
+        for board in [Board::ModelT800, Board::ModelT900] {
+            let mut soc = Soc::new_for(board);
+            soc.sadc_write(sadc::ENABLE, 4);
+            soc.set_touch(100, 200, true);
+            soc.set_touch(300, 400, true);
+            soc.set_touch(0, 0, false);
+            for (x, y) in [(100, 200), (300, 400)] {
+                for _ in 0..5 {
+                    soc.advance(8000);
+                    assert_ne!(soc.sadc_read(sadc::STATE) & 4, 0);
+                    assert_eq!(soc.sadc_read(sadc::TOUCH), 0x8000_0000 | y << 16 | x);
+                    assert_ne!(soc.sadc_read(sadc::TOUCH), 0);
+                    soc.sadc_write(sadc::STATE, 0x1f);
+                }
+            }
+            soc.advance(8000);
+            assert_eq!(soc.sadc_read(sadc::STATE), sadc::STATE_PENU);
+            soc.sadc_write(sadc::STATE, 0x1f);
+            assert_eq!(soc.irq & (1 << soc.irq_bit_for(irq::SADC)), 0);
+        }
+    }
 
     #[test]
     fn model_9388_samples_the_charger_and_keypad_on_separate_banks() {

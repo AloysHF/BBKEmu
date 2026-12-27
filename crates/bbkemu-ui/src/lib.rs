@@ -550,9 +550,7 @@ impl DeviceSkin {
         if !board.contains(source_x, source_y) {
             return None;
         }
-        let px = (source_x - board.x) as f64 * 748.0 / board.width as f64;
-        let py = (source_y - board.y) as f64 * 500.0 / board.height as f64;
-        Some(code_skin::board_cell(px, py))
+        Some(code_skin::board_cell(self.model_id, source_x, source_y))
     }
 
     fn region_at(&self, x: usize, y: usize) -> Option<&KeyRegion> {
@@ -1166,6 +1164,46 @@ mod tests {
                 "{} screen is clickable",
                 model.id
             );
+        }
+    }
+
+    #[test]
+    fn printed_dictionary_keys_hit_their_own_cells_at_both_scales() {
+        use bbkemu_core::model::{MODEL_T800, MODEL_T900};
+        for (model, x0, y0, dx, dy, first_row) in [
+            (&MODEL_T800, 836, 615, 42, 52, 50),
+            (&MODEL_T900, 777, 635, 40, 54, 49),
+        ] {
+            for scale in [1, 4] {
+                let skin = DeviceSkin::code(model, scale).unwrap();
+                let d = skin.spec.device;
+                let at = |x: usize, y: usize| {
+                    skin.point_board(
+                        (x - d.x) * skin.width() / d.width,
+                        (y - d.y) * skin.height() / d.height,
+                    )
+                    .unwrap()
+                };
+                for row in 0..3 {
+                    for col in 0..if row == 2 { 9 } else { 10 } {
+                        let (x, y) = at(x0 + dx * col, y0 + dy * row);
+                        assert_eq!(
+                            (x - 31) / 2,
+                            col as u32,
+                            "{} scale {scale} row {row}",
+                            model.id
+                        );
+                        let top = first_row + 5 * row as u32;
+                        assert!(
+                            (top..top + 4).contains(&y),
+                            "{} row {row} got {y}",
+                            model.id
+                        );
+                    }
+                }
+                let (x, y) = at(x0 + dx * 3, y0 + dy * 3);
+                assert!((35..=40).contains(&x) && (first_row + 15..first_row + 19).contains(&y));
+            }
         }
     }
 

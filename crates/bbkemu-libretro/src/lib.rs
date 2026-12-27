@@ -3,6 +3,7 @@
 #[cfg(feature = "libnx")]
 mod newlib;
 // Used by newlib.rs, and tested on the host
+mod microphone;
 #[cfg_attr(not(feature = "libnx"), allow(dead_code))]
 mod switch_dirent;
 #[cfg(all(
@@ -284,6 +285,10 @@ static CORE_OPTION_VARIABLES: &[RetroVariable] = &[
     RetroVariable {
         key: c"bbkemu_device_shell".as_ptr(),
         value: c"Device Shell (Full Keyboard); enabled|disabled".as_ptr(),
+    },
+    RetroVariable {
+        key: c"bbkemu_microphone".as_ptr(),
+        value: c"Point-reading Microphone; disabled|enabled".as_ptr(),
     },
     RetroVariable {
         key: c"bbkemu_lcd_color".as_ptr(),
@@ -713,6 +718,14 @@ fn blit_panel(frame: &Frame, shades: [u32; 4], out: &mut [u16]) -> (usize, usize
 /// timer rate, key repeat). The 7980 board has none of those knobs, so the
 /// options are ignored there instead of pretending to take effect.
 fn apply_core_options(machine: &mut Machine) {
+    unsafe {
+        MIC_ENABLED = machine.model().is_pointread()
+            && get_variable_value(ENVIRONMENT_CB, "bbkemu_microphone").as_deref()
+                == Some("enabled");
+        if !MIC_ENABLED {
+            MICROPHONE = None;
+        }
+    }
     let Some(emu) = machine.emulator_mut() else {
         return;
     };
@@ -798,6 +811,7 @@ pub extern "C" fn retro_deinit() {
         persist_battery_save();
         persist_flash_image();
         unsafe {
+            MICROPHONE = None;
             EMULATOR = None;
             BATTERY_SAVE_PATH = None;
             FLASH_IMAGE_PATH = None;
@@ -1546,6 +1560,7 @@ pub extern "C" fn retro_unload_game() {
             BATTERY_SAVE_PATH = None;
             FLASH_IMAGE_PATH = None;
             // A subsequent load may switch between dictionary and game flash layouts.
+            MICROPHONE = None;
             EMULATOR = None;
             JOYPAD_PRESSED = -1;
             JOYPAD_REPEAT = 0;
@@ -1637,6 +1652,8 @@ static mut POINTER_KEY: Option<u8> = None;
 static mut POINTER_HELD: bool = false;
 /// Scratch buffer for PCM captured from a point-reading board.
 static mut POINTREAD_PCM: Vec<i16> = Vec::new();
+static mut MICROPHONE: Option<microphone::Input> = None;
+static mut MIC_ENABLED: bool = false;
 /// Resampler from the board's codec rate to the 44.1 kHz the core reports.
 static mut RESAMPLER: Option<PcmResampler> = None;
 
@@ -1793,6 +1810,20 @@ pub extern "C" fn retro_run() {
                             }
                         }
                     }
+                }
+                if MIC_ENABLED && machine.microphone_active() {
+                    if MICROPHONE.is_none() {
+                        MICROPHONE = microphone::Input::open(ENVIRONMENT_CB);
+                        if MICROPHONE.is_none() {
+                            log::warn!("Frontend microphone unavailable");
+                            MIC_ENABLED = false;
+                        }
+                    }
+                    if let Some(input) = MICROPHONE.as_mut() {
+                        input.poll(machine);
+                    }
+                } else {
+                    MICROPHONE = None;
                 }
                 // 3. Run emulation frame
                 machine.run_frame();
