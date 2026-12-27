@@ -596,6 +596,7 @@ mod tests {
 
         std::fs::remove_dir_all(root).unwrap();
     }
+
     #[test]
     fn loads_the_three_a100_images_with_size_checks() {
         let root = temp_dir("a100");

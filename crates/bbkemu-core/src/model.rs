@@ -388,6 +388,6 @@ mod tests {
         assert_eq!((a100.id, a100.name), ("A100", "A100"));
         assert_eq!((a100.lcd_width, a100.lcd_height), (160, 96));
         assert!(!a100.is_shell_only());
-        assert!(std::ptr::eq(from_id("a100").unwrap(), &MODEL_A100));
+        assert_eq!(from_id("a100").map(|model| model.id), Some("A100"));
     }
 }

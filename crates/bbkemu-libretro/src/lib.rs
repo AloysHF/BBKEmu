@@ -71,6 +71,14 @@ const RETROK_LEFT: u32 = 276;
 const RETROK_A: u32 = 97;
 const RETROK_Z: u32 = 122;
 const RETROK_0: u32 = 48;
+const RETROK_1: u32 = 49;
+const RETROK_2: u32 = 50;
+const RETROK_3: u32 = 51;
+const RETROK_4: u32 = 52;
+const RETROK_5: u32 = 53;
+const RETROK_6: u32 = 54;
+const RETROK_7: u32 = 55;
+const RETROK_8: u32 = 56;
 const RETROK_9: u32 = 57;
 const RETROK_BACKSPACE: u32 = 8;
 const RETROK_DELETE: u32 = 127;
@@ -78,6 +86,21 @@ const RETROK_PAGEUP: u32 = 280;
 const RETROK_PAGEDOWN: u32 = 281;
 /// SDL 1.2 `SDLK_F1`, i.e. the RetroArch `RETROK_F1` value.
 const RETROK_F1: u32 = 282;
+const RETROK_F2: u32 = 283;
+const RETROK_F3: u32 = 284;
+const RETROK_F4: u32 = 285;
+const RETROK_F6: u32 = 287;
+const RETROK_F7: u32 = 288;
+const RETROK_F8: u32 = 289;
+const RETROK_F9: u32 = 290;
+const RETROK_F10: u32 = 291;
+const RETROK_F11: u32 = 292;
+const RETROK_F12: u32 = 293;
+const RETROK_CAPSLOCK: u32 = 301;
+const RETROK_RSHIFT: u32 = 303;
+const RETROK_LSHIFT: u32 = 304;
+const RETROK_RCTRL: u32 = 305;
+const RETROK_LCTRL: u32 = 306;
 
 // libretro input constants
 const RETRO_DEVICE_JOYPAD: u32 = 1;
@@ -884,6 +907,81 @@ fn map_keyboard_to_bbk_key(keycode: u32) -> Option<BbkKey> {
     }
 }
 
+/// RetroArch keyboard layout for the A100, following the legends printed on
+/// the device (the digit keys share the letter keys printed with digits).
+fn map_keyboard_to_a100_key(keycode: u32) -> Option<BbkKey> {
+    use BbkKey::*;
+    const LETTERS: [BbkKey; 26] = [
+        A, B, C, D, E, F, G, H, I, J, K, L, M, N, O, P, Q, R, S, T, U, V, W, X, Y, Z,
+    ];
+    match keycode {
+        RETROK_A..=RETROK_Z => Some(LETTERS[(keycode - RETROK_A) as usize]),
+        RETROK_0 => Some(Key9), // 符号 0
+        RETROK_1 => Some(B),    // B1
+        RETROK_2 => Some(N),    // N2
+        RETROK_3 => Some(M),    // M3
+        RETROK_4 => Some(G),    // G4
+        RETROK_5 => Some(H),    // H5
+        RETROK_6 => Some(J),    // J6
+        RETROK_7 => Some(T),    // T7
+        RETROK_8 => Some(Y),    // Y8
+        RETROK_9 => Some(U),    // U9
+        RETROK_F1 => Some(Help),
+        RETROK_F2 => Some(Ce),
+        RETROK_F3 => Some(OnOff),
+        RETROK_F4 => Some(EcSw),
+        RETROK_F6 => Some(EcSj),
+        RETROK_F7 => Some(HomeMenu),
+        RETROK_F8 => Some(Key1),
+        RETROK_F9 => Some(Insert),
+        RETROK_F10 => Some(Del),
+        RETROK_F11 => Some(Modify),
+        RETROK_F12 => Some(Search),
+        RETROK_ESCAPE | RETROK_BACKSPACE => Some(Exit),
+        RETROK_RETURN => Some(Enter),
+        RETROK_SPACE => Some(Space),
+        RETROK_DELETE => Some(Del),
+        RETROK_LEFT => Some(Left),
+        RETROK_RIGHT => Some(Right),
+        RETROK_UP => Some(Up),
+        RETROK_DOWN => Some(Down),
+        RETROK_PAGEUP => Some(PgUp),
+        RETROK_PAGEDOWN => Some(PgDn),
+        RETROK_LCTRL | RETROK_RCTRL => Some(Input),
+        RETROK_CAPSLOCK => Some(Key5),
+        RETROK_LSHIFT | RETROK_RSHIFT => Some(Zy),
+        _ => None,
+    }
+}
+
+#[test]
+fn a100_keyboard_lookup_follows_printed_legends() {
+    for (code, expected) in [
+        (282, BbkKey::Help),
+        (283, BbkKey::Ce),
+        (284, BbkKey::OnOff),
+        (285, BbkKey::EcSw),
+        (287, BbkKey::EcSj),
+        (288, BbkKey::HomeMenu),
+        (289, BbkKey::Key1),
+        (290, BbkKey::Insert),
+        (291, BbkKey::Del),
+        (292, BbkKey::Modify),
+        (293, BbkKey::Search),
+        (48, BbkKey::Key9),
+        (49, BbkKey::B),
+        (55, BbkKey::T),
+        (27, BbkKey::Exit),
+        (8, BbkKey::Exit),
+        (306, BbkKey::Input),
+        (301, BbkKey::Key5),
+        (304, BbkKey::Zy),
+    ] {
+        assert_eq!(map_keyboard_to_a100_key(code), Some(expected));
+    }
+    assert_eq!(map_keyboard_to_a100_key(286), None, "F5 is unassigned");
+}
+
 #[test]
 fn keyboard_lookup_and_navigation() {
     for (code, expected) in [
@@ -934,7 +1032,12 @@ unsafe extern "C" fn keyboard_callback(
     HELD_KEYCODE = keycode;
 
     if let Some(ref mut machine) = EMULATOR {
-        if let Some(bbk_key) = map_keyboard_to_bbk_key(keycode) {
+        let key = if machine.model().id == model::MODEL_A100.id {
+            map_keyboard_to_a100_key(keycode)
+        } else {
+            map_keyboard_to_bbk_key(keycode)
+        };
+        if let Some(bbk_key) = key {
             machine.key_down(bbk_key);
         }
     }
@@ -1048,6 +1151,13 @@ pub unsafe extern "C" fn retro_load_game(info: *const RetroGameInfo) -> bool {
             }
         };
 
+        if is_a100 && content_path.is_some() {
+            return fail(
+                "BBKEmu: the A100 runs its own firmware and has no game-card slot.\n\
+                 Start the core without content.",
+            );
+        }
+
         let mut content = match content_path.as_deref() {
             Some(path) => match read_content(Some(path)) {
                 Ok(data) => Some(data),
@@ -1055,13 +1165,6 @@ pub unsafe extern "C" fn retro_load_game(info: *const RetroGameInfo) -> bool {
             },
             None => None,
         };
-
-        if is_a100 && content.is_some() {
-            return fail(
-                "BBKEmu: the A100 runs its own firmware and has no game-card slot.\n\
-                 Start the core without content.",
-            );
-        }
 
         // Rebuild the board when the frontend selected another model than the
         // one already running. A 7980 or JZ47x0 board is rebuilt on every load

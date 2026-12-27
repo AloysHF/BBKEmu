@@ -3,8 +3,9 @@
 //! The firmware draws into a 96x32-byte source buffer in RAM at `0x400`.
 //! The display maps each of the 96 visible rows onto that buffer through a
 //! row permutation and inverts the bits: a set bit in the source is a dark
-//! pixel on the glass. The centre row takes its bits from the tail of the
-//! buffer, and the first column of the panel is always lit.
+//! pixel on the glass. The centre row takes its first two bytes from the tail
+//! of the buffer and from `RAM[0x1000]`, and every other row leaves its first
+//! byte at `0xff` so panel column 0 stays light there.
 
 use crate::lcd::{Frame, Geometry};
 

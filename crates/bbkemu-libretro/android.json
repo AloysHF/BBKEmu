@@ -9,9 +9,7 @@
   },
   "short_name": "BBK",
   "manufacturer": "BBK Electronics",
-  "supported_extensions": [
-    "gam"
-  ],
+  "supported_extensions": ["gam"],
   "save_state_format": 1,
   "firmware": [
     {
