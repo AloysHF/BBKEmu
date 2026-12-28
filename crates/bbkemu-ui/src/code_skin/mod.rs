@@ -1221,19 +1221,127 @@ pub(super) struct NewShell {
     pub(super) draw: fn(&mut Canvas) -> Vec<KeyRegion>,
 }
 
-/// Calibrate in source pixels. The spine and page margins differ by model.
-/// On the right page the printed Q key starts at column 31, row 50 or 49.
-pub(super) fn board_cell(model: &str, x: usize, y: usize) -> (u32, u32) {
-    let (page, left, top, dx, dy) = match model {
-        "T800" if x < 723 => (0, 181., 115., 19.65, 9.89),
-        "T800" => (27, 731., 79., 21., 10.4),
-        "T900" if x < 650 => (0, 104., 86., 19., 10.8),
-        "T900" => (27, 677., 84., 20., 10.8),
-        _ => unreachable!("only point-reading models have a book panel"),
+// Interpolate between printed boundaries in the original photograph. The
+// last knot is the exclusive edge of the grid. Clamp within each page.
+fn axis(pixel: usize, knots: &[(usize, usize)]) -> u32 {
+    for pair in knots.windows(2) {
+        let (start, cell) = pair[0];
+        let (end, next) = pair[1];
+        if pixel < end {
+            return (cell + pixel.saturating_sub(start) * (next - cell) / (end - start)) as u32;
+        }
+    }
+    (knots[knots.len() - 1].1 - 1) as u32
+}
+
+pub(super) fn board_cell(model: &str, x: usize, y: usize) -> Option<(u32, u32)> {
+    let (col, row) = match model {
+        // The left page pairs a two-cell phoneme with a three-cell word.
+        // The firmware selects a row before testing the printed hit boxes.
+        "T800" if x < 674 => (
+            axis(
+                x,
+                &[
+                    (136, 0),
+                    (195, 2),
+                    (255, 5),
+                    (264, 6),
+                    (325, 8),
+                    (386, 11),
+                    (396, 12),
+                    (456, 14),
+                    (516, 17),
+                    (524, 18),
+                    (580, 20),
+                    (639, 23),
+                    (674, 27),
+                ],
+            ),
+            axis(
+                y,
+                &[
+                    (97, 0),
+                    (126, 4),
+                    (134, 5),
+                    (173, 8),
+                    (187, 10),
+                    (227, 13),
+                    (241, 15),
+                    (281, 18),
+                    (295, 20),
+                    (335, 23),
+                    (349, 25),
+                    (390, 28),
+                    (410, 30),
+                    (450, 34),
+                    (465, 35),
+                    (509, 39),
+                    (519, 40),
+                    (562, 44),
+                    (573, 45),
+                    (615, 49),
+                    (626, 50),
+                    (670, 54),
+                    (679, 55),
+                    (723, 59),
+                    (734, 60),
+                    (777, 64),
+                    (788, 65),
+                    (830, 68),
+                    (891, 72),
+                ],
+            ),
+        ),
+        "T800" if x >= 775 => (
+            axis(x, &[(775, 27), (815, 31), (1239, 51), (1305, 54)]),
+            axis(
+                y,
+                &[
+                    (95, 0),
+                    (138, 5),
+                    (299, 20),
+                    (491, 37),
+                    (544, 43),
+                    (578, 47),
+                    (598, 50),
+                    (796, 70),
+                    (870, 72),
+                ],
+            ),
+        ),
+        "T900" if x < 603 => (
+            axis(x, &[(102, 0), (596, 26), (603, 27)]),
+            axis(
+                y,
+                &[
+                    (86, 0),
+                    (315, 21),
+                    (539, 42),
+                    (595, 47),
+                    (754, 62),
+                    (860, 72),
+                ],
+            ),
+        ),
+        "T900" if x >= 702 => (
+            axis(x, &[(702, 27), (758, 31), (1158, 51), (1216, 54)]),
+            axis(
+                y,
+                &[
+                    (78, 0),
+                    (131, 5),
+                    (280, 19),
+                    (510, 39),
+                    (611, 49),
+                    (825, 69),
+                    (875, 72),
+                ],
+            ),
+        ),
+        // The plastic hinge is not a page.
+        _ => return None,
     };
-    let col = ((x as f64 - left) / dx) as u32;
-    let row = ((y as f64 - top) / dy) as u32;
-    (page + col.min(26), row.min(71))
+    Some((col, row))
 }
 
 macro_rules! new_shells {

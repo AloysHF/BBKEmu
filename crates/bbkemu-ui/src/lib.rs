@@ -550,7 +550,7 @@ impl DeviceSkin {
         if !board.contains(source_x, source_y) {
             return None;
         }
-        Some(code_skin::board_cell(self.model_id, source_x, source_y))
+        code_skin::board_cell(self.model_id, source_x, source_y)
     }
 
     fn region_at(&self, x: usize, y: usize) -> Option<&KeyRegion> {
@@ -1164,6 +1164,148 @@ mod tests {
                 "{} screen is clickable",
                 model.id
             );
+        }
+    }
+
+    #[test]
+    fn every_point_board_cell_is_reachable_even_at_minimum_scale() {
+        use bbkemu_core::model::{MODEL_T800, MODEL_T900};
+        for model in [&MODEL_T800, &MODEL_T900] {
+            let skin = DeviceSkin::code(model, 1).unwrap();
+            let mut seen = [[false; 54]; 72];
+            for y in 0..skin.height() {
+                for x in 0..skin.width() {
+                    if let Some((col, row)) = skin.point_board(x, y) {
+                        seen[row as usize][col as usize] = true;
+                    }
+                }
+            }
+            for (y, row) in seen.iter().enumerate() {
+                assert!(row.iter().all(|v| *v), "{} row {y}: {row:?}", model.id);
+            }
+        }
+    }
+
+    #[test]
+    fn printed_panel_regions_and_gap_follow_the_photos() {
+        use bbkemu_core::model::{MODEL_T800, MODEL_T900};
+        for model in [&MODEL_T800, &MODEL_T900] {
+            for scale in [1, 4] {
+                let skin = DeviceSkin::code(model, scale).unwrap();
+                let d = skin.spec.device;
+                let at = |x: usize, y: usize| {
+                    skin.point_board(
+                        (x - d.x) * skin.width() / d.width,
+                        (y - d.y) * skin.height() / d.height,
+                    )
+                };
+                let check = |x, y, x0, x1, y0, y1| {
+                    let (col, row) = at(x, y).unwrap();
+                    assert!(
+                        (x0..=x1).contains(&col) && (y0..=y1).contains(&row),
+                        "{} {scale}x ({x},{y}) got ({col},{row})",
+                        model.id
+                    );
+                };
+                if model.id == "T800" {
+                    for (line, y) in [155, 210, 264, 318, 372, 489, 543, 596, 650, 703, 757, 810]
+                        .into_iter()
+                        .enumerate()
+                    {
+                        let row = if line < 5 {
+                            5 + line * 5
+                        } else {
+                            35 + (line - 5) * 5
+                        } as u32;
+                        for col in 0..4 {
+                            let start = col as u32 * 6;
+                            for (delta, lo, hi) in [(0, 0, 1), (50, 2, 4)] {
+                                check(
+                                    167 + 128 * col + delta,
+                                    y,
+                                    start + lo,
+                                    start + hi,
+                                    row,
+                                    row + 2,
+                                );
+                            }
+                        }
+                    }
+                    for zone in [
+                        (190, 100, 0, 5, 0, 3),
+                        (352, 106, 6, 12, 0, 3),
+                        (195, 430, 0, 6, 30, 33),
+                        (374, 430, 7, 14, 30, 33),
+                        (882, 106, 29, 38, 0, 3),
+                        (1240, 103, 48, 53, 0, 4),
+                        (891, 234, 31, 38, 7, 19),
+                        (1064, 218, 39, 46, 8, 18),
+                        (1222, 242, 47, 53, 10, 21),
+                        (1010, 380, 37, 44, 21, 34),
+                        (1190, 392, 45, 52, 25, 30),
+                        (871, 482, 31, 36, 28, 41),
+                        (1260, 527, 50, 53, 37, 43),
+                        (886, 565, 30, 39, 43, 46),
+                        (1068, 573, 41, 44, 44, 46),
+                        (1175, 573, 46, 49, 44, 46),
+                    ] {
+                        let (x, y, l, r, t, b) = zone;
+                        check(x, y, l, r, t, b);
+                    }
+                    assert_eq!(at(724, 420), None);
+                } else {
+                    for (x, y, l, r, t, b) in [
+                        (114, 157, 0, 2, 6, 9),
+                        (221, 242, 3, 10, 10, 20),
+                        (371, 111, 11, 17, 0, 4),
+                        (513, 155, 18, 25, 4, 19),
+                        (127, 334, 0, 4, 21, 24),
+                        (201, 440, 1, 8, 25, 40),
+                        (338, 428, 9, 15, 23, 36),
+                        (459, 359, 16, 20, 21, 29),
+                        (524, 503, 16, 25, 35, 41),
+                        (152, 573, 0, 6, 43, 47),
+                        (390, 563, 8, 22, 42, 46),
+                        (150, 785, 0, 6, 52, 67),
+                        (309, 717, 8, 15, 47, 61),
+                        (492, 723, 16, 24, 47, 61),
+                        (273, 826, 7, 11, 66, 71),
+                        (958, 96, 36, 46, 0, 3),
+                        (800, 174, 29, 36, 4, 18),
+                        (963, 201, 39, 43, 5, 18),
+                        (1183, 197, 51, 53, 0, 17),
+                        (1081, 358, 45, 49, 19, 31),
+                        (822, 361, 32, 36, 19, 36),
+                        (817, 553, 31, 36, 39, 46),
+                        (925, 567, 37, 40, 39, 47),
+                        (1007, 568, 42, 44, 39, 46),
+                        (1089, 570, 46, 48, 39, 46),
+                        (1173, 567, 50, 53, 39, 46),
+                    ] {
+                        check(x, y, l, r, t, b);
+                    }
+                    assert_eq!(at(650, 420), None);
+                }
+                let (x, y, dx, dy, top) = if model.id == "T800" {
+                    (836, 615, 42, 52, 50)
+                } else {
+                    (777, 635, 40, 54, 49)
+                };
+                for (col, row, l, r, t, b) in [
+                    (10, 0, 51, 53, 0, 8),
+                    (10, 1, 51, 53, 0, 8),
+                    (10, 2, 49, 53, 10, 18),
+                    (10, 3, 49, 53, 10, 18),
+                    (0, 3, 31, 34, 14, 18),
+                    (2, 3, 35, 40, 15, 18),
+                    (5, 3, 41, 42, 15, 18),
+                    (6, 3, 43, 44, 15, 18),
+                    (7, 3, 45, 46, 15, 18),
+                    (8, 3, 47, 48, 15, 18),
+                ] {
+                    check(x + dx * col, y + dy * row, l, r, top + t, top + b);
+                }
+            }
         }
     }
 

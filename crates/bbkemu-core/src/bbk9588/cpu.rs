@@ -131,6 +131,46 @@ impl Cpu {
         }
         let instr = bus.read_phys(physical, 4);
 
+        self.retire(instr, bus, pc);
+    }
+
+    // Directly mapped instruction fetches can share a single interrupt
+    // check up to the next peripheral, CP0 operation or Count match.
+    pub(super) fn run_direct(&mut self, bus: &mut Bus, limit: u64) -> u64 {
+        if self.cp0.interrupt_pending() || self.cp0.waiting {
+            return 0;
+        }
+        let limit = limit.min(self.cp0.cycles_to_compare());
+        let mut count = 0;
+        while count < limit {
+            let pc = self.pc;
+            if !(0x8000_0000..0x8200_0000).contains(&pc)
+                || pc & 3 != 0
+                || (count != 0 && super::hle::hook_candidate(pc))
+            {
+                break;
+            }
+            let i = (pc & 0x01ff_fffc) as usize;
+            let instr = u32::from_le_bytes(bus.ram[i..i + 4].try_into().unwrap());
+            if instr >> 26 == 0x10 {
+                break;
+            }
+            bus.trace_pc = pc;
+            self.retire(instr, bus, pc);
+            count += 1;
+            bus.elapsed += 1;
+            if bus.resample_irq || self.halted {
+                break;
+            }
+        }
+        if count > 0 {
+            self.cp0.advance_count(count);
+        }
+        count
+    }
+
+    #[inline(always)]
+    fn retire(&mut self, instr: u32, bus: &mut Bus, pc: u32) {
         // Apply a pending branch: the instruction at `pc` is its delay slot.
         let was_delay = self.branch_pending;
         self.in_delay_slot = was_delay;
@@ -270,6 +310,7 @@ impl Cpu {
 
     /// Decode and execute one instruction. Returns a fault to be taken after
     /// the delay slot and PC update.
+    #[inline(always)]
     fn execute(&mut self, instr: u32, bus: &mut Bus, pc: u32) -> Option<Fault> {
         if instr == 0 {
             return None; // SLL $zero, $zero, 0 == NOP
@@ -470,6 +511,7 @@ impl Cpu {
         }
     }
 
+    #[inline(always)]
     fn execute_special(&mut self, instr: u32, rs: usize, rt: usize, rd: usize) -> Option<Fault> {
         let funct = instr & 0x3f;
         let shamt = (instr >> 6) & 0x1f;
@@ -910,6 +952,38 @@ mod tests {
         }
         let _ = bus;
         Cpu::new(0x8000_0000) // kseg0 -> physical 0; callers build their own bus
+    }
+
+    #[test]
+    fn pointread_batch_preserves_delay_slot_and_stops_for_compare_cp0_and_hooks() {
+        let mut bus = Bus::new();
+        let code = [
+            0x2408_0003u32, // li t0,3
+            0x2508_ffff,    // addiu t0,t0,-1
+            0x1500_fffe,    // bnez t0,-2
+            0x2529_0001,    // addiu t1,t1,1 (delay)
+            0x400a_4800,    // mfc0 t2,Count
+        ];
+        for (i, word) in code.iter().enumerate() {
+            bus.load_phys(i as u32 * 4, &word.to_le_bytes());
+        }
+        let mut cpu = Cpu::new(0x8000_0000);
+        cpu.cp0.write(c0::COUNT, 0);
+        cpu.cp0.write(c0::COMPARE, 3);
+        assert_eq!(cpu.run_direct(&mut bus, 100), 3);
+        assert_eq!(cpu.pc, 0x8000_000c);
+        assert_ne!(cpu.cp0.cause() & (1 << 15), 0);
+        cpu.cp0.write(c0::COMPARE, 100);
+        assert_eq!(cpu.run_direct(&mut bus, 100), 7);
+        assert_eq!(cpu.gpr[9], 3);
+        assert_eq!(bus.elapsed, 10);
+        assert_eq!(cpu.pc, 0x8000_0010);
+        assert_eq!(cpu.run_direct(&mut bus, 10), 0);
+        cpu.step(&mut bus);
+        assert_eq!(cpu.gpr[10], 10);
+        cpu.pc = 0x8000_54fc;
+        assert_eq!(cpu.run_direct(&mut bus, 10), 1);
+        assert_eq!(cpu.pc, 0x8000_5500);
     }
 
     #[test]

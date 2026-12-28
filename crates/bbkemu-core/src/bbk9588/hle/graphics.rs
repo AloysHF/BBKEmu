@@ -10,6 +10,12 @@ use std::ops::Range;
 pub enum Accelerator {
     Fill,
     Copy,
+    Move,
+    KeyedRow,
+    AlphaRow,
+    Priority,
+    AviRow,
+    IwfRow,
     Jpeg,
     Png,
     Rgba565,
@@ -54,20 +60,160 @@ impl Machine {
                 self.cpu.cp0.waiting = true;
                 return Some(0);
             }
-            Accelerator::Fill | Accelerator::Copy => {
+            Accelerator::Fill | Accelerator::Copy | Accelerator::Move => {
                 let len = r[6] as usize;
                 let dst = buffer(r[4], len)?;
                 if op == Accelerator::Fill {
                     ram[dst].fill(r[5] as u8);
                 } else {
                     let src = buffer(r[5], len)?;
-                    if !separate(&src, &dst) {
+                    if op != Accelerator::Move && !separate(&src, &dst) {
                         return None;
                     }
                     ram.copy_within(src, dst.start);
                 }
                 r[2] = r[4];
                 len
+            }
+            Accelerator::AviRow if (1..=320).contains(&r[3]) && (r[4] | r[5]) & 1 == 0 => {
+                // Descending RGB565 row with a black border, transposed to LCD memory.
+                let n = r[3];
+                let dst = buffer(r[4].checked_sub((n - 1) * 480)?, (n as usize - 1) * 480 + 2)?;
+                let src = buffer(r[5].checked_sub((n - 1) * 2)?, 2 * n as usize)?;
+                if !separate(&src, &dst) {
+                    return None;
+                }
+                let visible = r[7] == 0 && r[9] != 0;
+                for i in 0..n as usize {
+                    let p = dst.start + 480 * i;
+                    if visible && ((i + 1) as i32) < r[6] as i32 {
+                        let s = src.start + 2 * i;
+                        ram.copy_within(s..s + 2, p);
+                    } else {
+                        ram[p..p + 2].fill(0);
+                    }
+                }
+                r[2] = if visible && r[6] as i32 > 1 {
+                    u16::from_le_bytes([ram[src.start], ram[src.start + 1]]) as u32
+                } else {
+                    u32::from(r[6] as i32 > 1)
+                };
+                r[3] = 0;
+                r[4] -= 480 * n;
+                r[5] -= 2 * n;
+                self.cpu.pc = pc + 0x30;
+                return Some(u64::from(n) * 13 - 1);
+            }
+            Accelerator::IwfRow
+                if r[15] == 0
+                    && r[17] & 3 == 0
+                    && (1..=280).contains(&r[6])
+                    && (r[5] | r[19]) & 1 == 0
+                    && r[7] == 224 =>
+            {
+                let n = r[6];
+                let x = word(ram, r[17], 0x24)?;
+                let y = word(ram, r[17], 0x28)?.checked_add(r[24])?;
+                if x > 320 - n || y > 224 {
+                    return None;
+                }
+                let base = r[19].checked_add(480 * x + 2 * (224 - y))?;
+                let src = buffer(r[5], n as usize * 2)?;
+                let dst = buffer(base.checked_add(0x780)?, (n as usize - 1) * 480 + 2)?;
+                let info = buffer(r[17], 0x2c)?;
+                if !separate(&src, &dst) || !separate(&info, &dst) {
+                    return None;
+                }
+                for i in 0..n as usize {
+                    let s = src.start + 2 * i;
+                    ram.copy_within(s..s + 2, dst.start + 480 * i);
+                }
+                r[2] = r[19] + 480 * (x + n - 1);
+                r[3] = base + 480 * (n - 1);
+                r[4] = 0;
+                r[5] += 2 * n;
+                r[15] = n;
+                r[16] = u16::from_le_bytes([ram[src.end - 2], ram[src.end - 1]]) as u32;
+                self.cpu.pc = pc + 0x50;
+                return Some(u64::from(n) * 20 - 1);
+            }
+            Accelerator::Priority => {
+                // Find the highest pending interrupt and resume after the scan.
+                let portrait = self.soc.borrow().board == Board::ModelT800;
+                let mask = if portrait { r[3] } else { r[5] };
+                let bit = mask.checked_ilog2()?;
+                if !portrait && r[4] != 31 {
+                    return None;
+                }
+                r[4] = bit;
+                if portrait {
+                    r[5] = 1;
+                    r[2] = 1 << bit;
+                    self.cpu.pc = pc + 0x30;
+                    return Some(5 + u64::from(31 - bit) * 7);
+                }
+
+                r[3] = 1;
+                r[2] = 0x3021_0000;
+                self.cpu.pc = pc + 0x1c;
+                return Some(4 + u64::from(31 - bit) * 6);
+            }
+            Accelerator::KeyedRow | Accelerator::AlphaRow => {
+                let alpha = op == Accelerator::AlphaRow;
+                let n = r[7];
+                if !(1..=320).contains(&n) || r[6] & 1 != 0 {
+                    return None;
+                }
+                let src = if alpha {
+                    if r[24] != 255 || r[15] != 0xffff_f800 || r[25] != 0xf800 {
+                        return None;
+                    }
+                    buffer(r[14].checked_add(r[13])?, n as usize * 3)?
+                } else {
+                    if r[4] & 1 != 0 {
+                        return None;
+                    }
+                    buffer(r[4], n as usize * 2)?
+                };
+                let reverse = r[12] != 0;
+                let base = if reverse {
+                    r[6].checked_sub(2 * n - 2)?
+                } else {
+                    r[6]
+                };
+                let dst = buffer(base, 2 * n as usize)?;
+                if !separate(&src, &dst) {
+                    return None;
+                }
+                for i in 0..n as usize {
+                    let p = src.start + i * if alpha { 3 } else { 2 };
+                    let pixel = u16::from_le_bytes([ram[p], ram[p + 1]]);
+                    let out = if reverse {
+                        dst.end - 2 - i * 2
+                    } else {
+                        dst.start + i * 2
+                    };
+                    let value = if alpha {
+                        let bg = u16::from_le_bytes([ram[out], ram[out + 1]]);
+                        blend565(bg, pixel, ram[p + 2])
+                    } else if r[10] != 0 && u32::from(pixel) == r[13] {
+                        continue;
+                    } else {
+                        pixel
+                    };
+                    ram[out..out + 2].copy_from_slice(&value.to_le_bytes());
+                }
+                // Both loops jump directly to the row function's epilogue.
+                r[7] = 0;
+                r[6] = if reverse { base - 2 } else { base + 2 * n };
+                if alpha {
+                    r[13] = r[13].wrapping_add(3 * n);
+                    self.cpu.pc = pc + 0x108;
+                } else {
+                    r[4] += 2 * n;
+                    self.cpu.pc = pc + 0x38;
+                }
+                return Some(u64::from(n));
             }
             Accelerator::Png => {
                 // T900 has already processed the header and allocated the rows.
@@ -269,6 +415,20 @@ fn jpeg(ram: &mut [u8], info: u32, bitmap: u32, scale: u32) -> Option<usize> {
         out[..line.len()].copy_from_slice(line);
     }
     Some(w as usize * h as usize)
+}
+
+// The firmware interpolates each masked field before truncating to RGB565.
+fn blend565(bg: u16, fg: u16, alpha: u8) -> u16 {
+    if alpha == 255 {
+        return fg;
+    }
+    let channel = |mask: u16| {
+        let a = bg & mask;
+        let b = fg & mask;
+        let step = ((u32::from(a.abs_diff(b)) * u32::from(alpha)) >> 8) as u16;
+        (if b > a { a + step } else { a - step }) & mask
+    };
+    channel(0xf800) | channel(0x7e0) | channel(31)
 }
 
 fn rgb565(rgb: &[u8]) -> [u8; 2] {

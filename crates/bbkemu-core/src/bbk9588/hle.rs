@@ -11,6 +11,7 @@
 //! the next guest instruction after the accelerated work.
 
 mod graphics;
+mod media;
 pub use graphics::Accelerator;
 
 use std::collections::{BTreeMap, VecDeque};
@@ -44,6 +45,7 @@ pub enum Hook {
 /// T800 trap table, sorted by address for binary search.
 pub const T800_HOOKS: &[(u32, Hook)] = &[
     (0x8000_43a0, Hook::Udelay),
+    (0x8000_5500, Hook::Accelerate(Accelerator::Priority)),
     (0x8000_5fdc, Hook::Printf),
     (0x8000_6f68, Hook::Accelerate(Accelerator::Fill)),
     (0x8000_6fbc, Hook::Accelerate(Accelerator::Copy)),
@@ -63,11 +65,13 @@ pub const T800_HOOKS: &[(u32, Hook)] = &[
     (0x801c_3be8, Hook::NandOpen),
     (0x801c_3bf0, Hook::NandTotal),
     (0x801e_0db0, Hook::Accelerate(Accelerator::AudioWait)),
+    (0x801e_acac, Hook::Accelerate(Accelerator::Move)),
 ];
 
 /// T900 trap table, sorted by address for binary search.
 pub const T900_HOOKS: &[(u32, Hook)] = &[
     (0x8000_4608, Hook::Udelay),
+    (0x8000_586c, Hook::Accelerate(Accelerator::Priority)),
     (0x8000_78c4, Hook::Printf),
     (0x8000_78d8, Hook::Printf),
     (0x8000_78ec, Hook::Printf),
@@ -82,6 +86,8 @@ pub const T900_HOOKS: &[(u32, Hook)] = &[
     (0x800b_1a38, Hook::LoadFlash),
     (0x8013_d9f8, Hook::Accelerate(Accelerator::Rgb565)),
     (0x8014_1848, Hook::Accelerate(Accelerator::Jpeg)),
+    (0x8018_73ac, Hook::Accelerate(Accelerator::AlphaRow)),
+    (0x8018_7518, Hook::Accelerate(Accelerator::KeyedRow)),
     (0x8018_7cc8, Hook::Accelerate(Accelerator::SolidRow)),
     (0x8018_7d4c, Hook::Accelerate(Accelerator::BitmapRow)),
     (0x8018_874c, Hook::Accelerate(Accelerator::LandscapeRow)),
@@ -95,6 +101,7 @@ pub const T900_HOOKS: &[(u32, Hook)] = &[
     (0x801a_85d0, Hook::NandFlush),
     (0x801a_86f4, Hook::NandFlush),
     (0x801a_8d80, Hook::NandFlush),
+    (0x801d_d9fc, Hook::Accelerate(Accelerator::Move)),
 ];
 
 /// The four book volumes the firmware mounts.
@@ -313,6 +320,7 @@ pub struct HleState {
     pub disks: [VirtualDisk; 4],
     pub sysinfo: Option<Vec<u8>>,
     pub sysinfo_path: Option<PathBuf>,
+    media: media::Overlay,
     /// Keys queued for the media overlay's key hook.
     pub key_queue: VecDeque<u32>,
     /// Text the firmware printed through the printf trap.
@@ -322,6 +330,30 @@ pub struct HleState {
     pub(super) mic_until: u64,
     pub(super) mic: Option<crate::audio::PcmResampler>,
     pub(super) capture: Vec<(super::dmac::DmaJob, u32, bool)>,
+}
+
+#[inline]
+pub(super) fn hook_candidate(pc: u32) -> bool {
+    const FILTER: [bool; 4096] = {
+        let mut bits = [false; 4096];
+        let tables = [T800_HOOKS, T900_HOOKS];
+        let mut i = 0;
+        while i < tables.len() {
+            let mut j = 0;
+            while j < tables[i].len() {
+                bits[(tables[i][j].0 as usize >> 2) & 4095] = true;
+                j += 1;
+            }
+            i += 1;
+        }
+        let mut j = 0;
+        while j < media::ENTRIES.len() {
+            bits[(media::ENTRIES[j].0 as usize >> 2) & 4095] = true;
+            j += 1;
+        }
+        bits
+    };
+    FILTER[(pc as usize >> 2) & 4095]
 }
 
 impl HleState {
@@ -346,6 +378,7 @@ impl HleState {
 
     pub fn new(firmware: PointReadFirmware) -> Self {
         Self {
+            media: media::Overlay::Unknown,
             mplayer: firmware.mplayer,
             engine: firmware.engine,
             disks: firmware.disks,
@@ -503,22 +536,8 @@ impl Machine {
     #[inline]
     pub(super) fn try_hook(&mut self) -> Option<u64> {
         // Most instruction fetches miss. Reject them with one indexed load.
-        const FILTER: [bool; 4096] = {
-            let mut bits = [false; 4096];
-            let tables = [T800_HOOKS, T900_HOOKS];
-            let mut i = 0;
-            while i < tables.len() {
-                let mut j = 0;
-                while j < tables[i].len() {
-                    bits[(tables[i][j].0 as usize >> 2) & 4095] = true;
-                    j += 1;
-                }
-                i += 1;
-            }
-            bits
-        };
         let pc = self.cpu.pc;
-        if self.hooks.is_empty() || !FILTER[(pc as usize >> 2) & 4095] {
+        if self.hooks.is_empty() || !hook_candidate(pc) {
             return None;
         }
         self.dispatch_hook(pc)
@@ -526,6 +545,9 @@ impl Machine {
 
     #[inline(never)]
     fn dispatch_hook(&mut self, pc: u32) -> Option<u64> {
+        if pc >= 0x81c0_0020 {
+            return self.media_hook(pc);
+        }
         let index = self
             .hooks
             .binary_search_by_key(&pc, |&(address, _)| address)
@@ -663,6 +685,7 @@ impl Machine {
             }
             Hook::LoadAvi | Hook::LoadFlash => {
                 state.key_queue.clear();
+                state.media = media::Overlay::Unknown;
                 let image = if hook == Hook::LoadAvi {
                     &state.mplayer
                 } else {
@@ -670,6 +693,9 @@ impl Machine {
                 };
                 let ok =
                     !image.is_empty() && (OVERLAY_PHYS as usize) + image.len() <= RAM_SIZE && {
+                        if self.soc.borrow().board == super::soc::Board::ModelT900 {
+                            state.media = media::Overlay::identify(image);
+                        }
                         let start = OVERLAY_PHYS as usize;
                         self.bus.ram[start..start + image.len()].copy_from_slice(image);
                         true

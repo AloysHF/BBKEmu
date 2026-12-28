@@ -547,6 +547,7 @@ impl Machine {
         self.bus.resample_irq = false;
         let fast_clock = self.soc.borrow().fast_sdram_clock();
         let kernel = super::cpu::blit::Kernel::for_board(self.soc.borrow().board);
+        let direct = !self.hooks.is_empty() && self.bus.plain_sdram();
         let mut used = 0;
         while used < limit {
             self.bus.trace_pc = self.cpu.pc;
@@ -571,6 +572,16 @@ impl Machine {
                             continue;
                         }
                     }
+                }
+            }
+            if direct {
+                let n = self.cpu.run_direct(&mut self.bus, limit - used);
+                if n != 0 {
+                    used += n;
+                    if self.bus.resample_irq || self.cpu.halted {
+                        break;
+                    }
+                    continue;
                 }
             }
             self.cpu.step(&mut self.bus);
