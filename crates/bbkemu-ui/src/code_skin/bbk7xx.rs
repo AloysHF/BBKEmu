@@ -277,7 +277,7 @@ pub(super) fn modern(
             let x = spec.key_x0 + col as i32 * spec.key_step;
             let look = match item.style {
                 1 => spec.accent,
-                2 => spec.light,
+                2 | 3 => spec.light,
                 _ => spec.dark,
             };
             rounded_key(
