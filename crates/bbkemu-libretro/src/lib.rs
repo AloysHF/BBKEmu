@@ -1587,6 +1587,8 @@ unsafe fn apply_joypad_remapping_for_model(model: &BbkModel) {
 /// Static state for joypad input handling
 static mut JOYPAD_PRESSED: i32 = -1;
 static mut JOYPAD_REPEAT: i32 = 0;
+#[cfg(not(target_os = "emscripten"))]
+static mut POINTER_KEY: Option<u8> = None;
 
 /// Sample each panel contact. The firmware handles held directions.
 fn update_panel_pad(machine: &mut Machine, down: impl Fn(u32) -> bool) -> i32 {
@@ -1631,13 +1633,39 @@ pub extern "C" fn retro_run() {
                     .map(|presentation| presentation.poll(INPUT_STATE_CB))
                     .unwrap_or(false);
 
+                // A pointer press on the drawn device shell is a physical key
+                // press. It takes priority over the joypad while held so the
+                // two sources cannot overwrite each other's key_down/key_up.
+                #[cfg(not(target_os = "emscripten"))]
+                let pointer_key = PRESENTATION
+                    .as_ref()
+                    .and_then(|presentation| presentation.poll_pointer(INPUT_STATE_CB));
+                #[cfg(not(target_os = "emscripten"))]
+                let pointer_key = {
+                    if let Some(code) = pointer_key {
+                        if POINTER_KEY != Some(code) {
+                            JOYPAD_PRESSED = -1;
+                            JOYPAD_REPEAT = 0;
+                            machine.key_down_code(code);
+                            POINTER_KEY = Some(code);
+                        }
+                    } else if let Some(code) = POINTER_KEY.take() {
+                        machine.key_up_code(code);
+                    }
+                    POINTER_KEY
+                };
+                #[cfg(not(target_os = "emscripten"))]
+                let pointer_active = pointer_key.is_some();
+                #[cfg(target_os = "emscripten")]
+                let pointer_active = false;
+
                 // 2. Handle joypad input
                 if let Some(input_cb) = INPUT_STATE_CB {
                     if machine.model().has_touch() {
                         const POINTER: u32 = 6;
                         let point = if input_cb(0, POINTER, 0, 2) != 0 {
-                            let axis = |id| (input_cb(0, POINTER, 0, id) as i32 + 32768) as usize;
-                            let (x, y) = (axis(0), axis(1));
+                            let x = input_cb(0, POINTER, 0, 0);
+                            let y = input_cb(0, POINTER, 0, 1);
                             #[cfg(not(target_os = "emscripten"))]
                             let point = PRESENTATION.as_ref().and_then(|p| p.panel_point(x, y));
                             #[cfg(target_os = "emscripten")]
@@ -1651,7 +1679,9 @@ pub extern "C" fn retro_run() {
                         };
                         machine.set_touch(point);
                     }
-                    if machine.is_jz47x0() {
+                    if pointer_active {
+                        // The shell pointer currently owns the key press.
+                    } else if machine.is_jz47x0() {
                         JOYPAD_PRESSED = update_panel_pad(machine, |i| {
                             input_cb(0, RETRO_DEVICE_JOYPAD, 0, i) != 0
                         });
@@ -1701,10 +1731,16 @@ pub extern "C" fn retro_run() {
 
                 // 4 & 5. Render and send video frame to frontend.
                 let panel = machine.frame();
-                let pressed_code = if JOYPAD_PRESSED >= 0 {
-                    machine.key_code(JOYK[JOYPAD_PRESSED as usize])
-                } else {
-                    None
+                let pressed_code = {
+                    #[cfg(not(target_os = "emscripten"))]
+                    let pointer_code = POINTER_KEY;
+                    #[cfg(target_os = "emscripten")]
+                    let pointer_code: Option<u8> = None;
+                    pointer_code.or_else(|| {
+                        (JOYPAD_PRESSED >= 0)
+                            .then(|| machine.key_code(JOYK[JOYPAD_PRESSED as usize]))
+                            .flatten()
+                    })
                 };
 
                 #[cfg(not(target_os = "emscripten"))]

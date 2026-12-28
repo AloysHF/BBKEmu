@@ -46,6 +46,12 @@ Every model can be started without content: the core advertises
 selected model's firmware directly (useful for the dictionary and newer
 systems, and required by the A100).
 
+In the default **Device Shell (Full Keyboard)** view, mouse or touch-pointer
+clicks on the drawn device buttons work like pressing the physical keys,
+including the bottom keyboard. The core option `bbkemu_device_shell = disabled`
+switches to LCD-only view; on touch models, pointer clicks then map to LCD
+touch coordinates instead of shell buttons.
+
 ## Mobile Platforms
 
 The same libretro core architecture is available on mobile platforms, with

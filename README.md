@@ -185,7 +185,7 @@ BBKEmu can be used as a libretro core with RetroArch, allowing you to play BBK g
 1. Open RetroArch
 2. Select "Load Core" → "BBKEmu"
 3. Select "Load Content" and choose a `.gam` game file, or start the core without content to boot the selected model's firmware
-4. ROM files should be placed in `system/bbkemu/<model>/` (e.g., `system/bbkemu/4980/`), and the matching model selected in *Quick Menu → Core Options*
+4. ROM files should be placed in `system/bbkemu/<model>/` (e.g., `system/bbkemu/4980/`), and the matching model selected in *Quick Menu → Core Options*. In the default device shell view, mouse or touch clicks on the drawn buttons (including the bottom keyboard) press the corresponding keys.
 
 #### RetroArch on Android
 
