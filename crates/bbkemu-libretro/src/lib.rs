@@ -37,6 +37,7 @@ const RETRO_ENVIRONMENT_SET_KEYBOARD_CALLBACK: u32 = 12;
 const RETRO_ENVIRONMENT_GET_VARIABLE: u32 = 15;
 const RETRO_ENVIRONMENT_SET_VARIABLES: u32 = 16;
 const RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE: u32 = 17;
+const RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME: u32 = 18;
 #[cfg(not(target_os = "emscripten"))]
 const RETRO_ENVIRONMENT_GET_LOG_INTERFACE: u32 = 27;
 const RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY: u32 = 31;
@@ -293,11 +294,11 @@ static CORE_OPTION_VARIABLES: &[RetroVariable] = &[
     },
     RetroVariable {
         key: c"bbkemu_cpu_rate".as_ptr(),
-        value: c"CPU Clock Rate; 0.25|0.50|0.75|1.00|1.50|2.00|3.00|4.00|8.00".as_ptr(),
+        value: c"CPU Clock Rate; 1.00|0.25|0.50|0.75|1.50|2.00|3.00|4.00|8.00".as_ptr(),
     },
     RetroVariable {
         key: c"bbkemu_timer_rate".as_ptr(),
-        value: c"Timer Clock Rate; 0.25|0.50|0.75|1.00|1.50|2.00|3.00|4.00|8.00".as_ptr(),
+        value: c"Timer Clock Rate; 1.00|0.25|0.50|0.75|1.50|2.00|3.00|4.00|8.00".as_ptr(),
     },
     RetroVariable {
         key: c"bbkemu_key_repeat_interval".as_ptr(),
@@ -842,6 +843,16 @@ pub extern "C" fn retro_set_environment(cb: RetroEnvironmentT) {
             env_cb(
                 RETRO_ENVIRONMENT_SET_VARIABLES,
                 CORE_OPTION_VARIABLES.as_ptr() as *mut c_void,
+            );
+
+            // All models can boot their firmware without a `.gam` card, and
+            // the A100 has no game-card slot at all. RetroArch decides whether
+            // a core can start without content from this call, not from the
+            // `supports_no_game` field in the core info file.
+            let supports_no_game = true;
+            env_cb(
+                RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME,
+                &supports_no_game as *const bool as *mut c_void,
             );
         }
     });
@@ -1576,6 +1587,8 @@ unsafe fn apply_joypad_remapping_for_model(model: &BbkModel) {
 /// Static state for joypad input handling
 static mut JOYPAD_PRESSED: i32 = -1;
 static mut JOYPAD_REPEAT: i32 = 0;
+#[cfg(not(target_os = "emscripten"))]
+static mut POINTER_KEY: Option<u8> = None;
 
 /// Sample each panel contact. The firmware handles held directions.
 fn update_panel_pad(machine: &mut Machine, down: impl Fn(u32) -> bool) -> i32 {
@@ -1620,13 +1633,39 @@ pub extern "C" fn retro_run() {
                     .map(|presentation| presentation.poll(INPUT_STATE_CB))
                     .unwrap_or(false);
 
+                // A pointer press on the drawn device shell is a physical key
+                // press. It takes priority over the joypad while held so the
+                // two sources cannot overwrite each other's key_down/key_up.
+                #[cfg(not(target_os = "emscripten"))]
+                let pointer_key = PRESENTATION
+                    .as_ref()
+                    .and_then(|presentation| presentation.poll_pointer(INPUT_STATE_CB));
+                #[cfg(not(target_os = "emscripten"))]
+                let pointer_key = {
+                    if let Some(code) = pointer_key {
+                        if POINTER_KEY != Some(code) {
+                            JOYPAD_PRESSED = -1;
+                            JOYPAD_REPEAT = 0;
+                            machine.key_down_code(code);
+                            POINTER_KEY = Some(code);
+                        }
+                    } else if let Some(code) = POINTER_KEY.take() {
+                        machine.key_up_code(code);
+                    }
+                    POINTER_KEY
+                };
+                #[cfg(not(target_os = "emscripten"))]
+                let pointer_active = pointer_key.is_some();
+                #[cfg(target_os = "emscripten")]
+                let pointer_active = false;
+
                 // 2. Handle joypad input
                 if let Some(input_cb) = INPUT_STATE_CB {
                     if machine.model().has_touch() {
                         const POINTER: u32 = 6;
                         let point = if input_cb(0, POINTER, 0, 2) != 0 {
-                            let axis = |id| (input_cb(0, POINTER, 0, id) as i32 + 32768) as usize;
-                            let (x, y) = (axis(0), axis(1));
+                            let x = input_cb(0, POINTER, 0, 0);
+                            let y = input_cb(0, POINTER, 0, 1);
                             #[cfg(not(target_os = "emscripten"))]
                             let point = PRESENTATION.as_ref().and_then(|p| p.panel_point(x, y));
                             #[cfg(target_os = "emscripten")]
@@ -1640,7 +1679,9 @@ pub extern "C" fn retro_run() {
                         };
                         machine.set_touch(point);
                     }
-                    if machine.is_jz47x0() {
+                    if pointer_active {
+                        // The shell pointer currently owns the key press.
+                    } else if machine.is_jz47x0() {
                         JOYPAD_PRESSED = update_panel_pad(machine, |i| {
                             input_cb(0, RETRO_DEVICE_JOYPAD, 0, i) != 0
                         });
@@ -1690,10 +1731,16 @@ pub extern "C" fn retro_run() {
 
                 // 4 & 5. Render and send video frame to frontend.
                 let panel = machine.frame();
-                let pressed_code = if JOYPAD_PRESSED >= 0 {
-                    machine.key_code(JOYK[JOYPAD_PRESSED as usize])
-                } else {
-                    None
+                let pressed_code = {
+                    #[cfg(not(target_os = "emscripten"))]
+                    let pointer_code = POINTER_KEY;
+                    #[cfg(target_os = "emscripten")]
+                    let pointer_code: Option<u8> = None;
+                    pointer_code.or_else(|| {
+                        (JOYPAD_PRESSED >= 0)
+                            .then(|| machine.key_code(JOYK[JOYPAD_PRESSED as usize]))
+                            .flatten()
+                    })
                 };
 
                 #[cfg(not(target_os = "emscripten"))]
@@ -2074,14 +2121,22 @@ mod save_state_tests {
 mod a100_load_tests {
     use super::*;
     use std::ffi::CString;
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     use std::sync::OnceLock;
 
     static SYSTEM_DIR: OnceLock<CString> = OnceLock::new();
     static SAVE_DIR: OnceLock<CString> = OnceLock::new();
+    static SUPPORT_NO_GAME_CALLS: AtomicU32 = AtomicU32::new(0);
+    static SUPPORT_NO_GAME_VALUE: AtomicBool = AtomicBool::new(false);
 
     unsafe extern "C" fn env_cb(cmd: u32, data: *mut c_void) -> bool {
         match cmd {
             RETRO_ENVIRONMENT_SET_PIXEL_FORMAT | RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS => true,
+            RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME => {
+                SUPPORT_NO_GAME_VALUE.store(*(data as *const bool), Ordering::SeqCst);
+                SUPPORT_NO_GAME_CALLS.fetch_add(1, Ordering::SeqCst);
+                true
+            }
             RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY => {
                 let Some(dir) = SYSTEM_DIR.get() else {
                     return false;
@@ -2111,6 +2166,20 @@ mod a100_load_tests {
             }
             _ => false,
         }
+    }
+
+    #[test]
+    #[allow(static_mut_refs)]
+    fn declares_contentless_support_in_retro_set_environment() {
+        retro_set_environment(Some(env_cb));
+        assert!(
+            SUPPORT_NO_GAME_CALLS.load(Ordering::SeqCst) > 0,
+            "retro_set_environment must notify the frontend about contentless support"
+        );
+        assert!(
+            SUPPORT_NO_GAME_VALUE.load(Ordering::SeqCst),
+            "the core must opt in to running without content"
+        );
     }
 
     #[test]
@@ -2243,5 +2312,33 @@ mod model_scan_tests {
             panic!("several model folders must be rejected");
         };
         assert!(error.contains("4980") && error.contains("4988"), "{error}");
+    }
+}
+
+#[cfg(test)]
+mod core_option_tests {
+    use super::*;
+
+    #[test]
+    fn clock_rate_options_default_to_native_speed() {
+        // RetroArch picks the first choice of a SET_VARIABLES entry when no
+        // core option file exists, whereas the standalone frontend defaults
+        // to 1.0. Listing 0.25 first slowed the whole machine down 4x.
+        for key in [c"bbkemu_cpu_rate", c"bbkemu_timer_rate"] {
+            let option = CORE_OPTION_VARIABLES
+                .iter()
+                .find(|var| !var.key.is_null() && unsafe { CStr::from_ptr(var.key) } == key)
+                .expect("clock rate option must be registered");
+            let value = unsafe { CStr::from_ptr(option.value) }.to_str().unwrap();
+            let default = value
+                .split_once(';')
+                .expect("option must have a label")
+                .1
+                .trim()
+                .split('|')
+                .next()
+                .unwrap();
+            assert_eq!(default, "1.00", "{key:?} must default to native speed");
+        }
     }
 }

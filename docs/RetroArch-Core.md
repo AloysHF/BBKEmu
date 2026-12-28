@@ -39,6 +39,19 @@ in `system/bbkemu/5980/`. Select **5980** before loading content.
 Start the core without content for [dictionary mode](Standalone-Emulator.md#the-5980-dictionary)
 or load a `.gam` file. Reload the core after changing the model.
 
+## Controls
+
+Every model can be started without content: the core advertises
+`RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME`, so **Load Core > BBKEmu** boots the
+selected model's firmware directly (useful for the dictionary and newer
+systems, and required by the A100).
+
+In the default **Device Shell (Full Keyboard)** view, mouse or touch-pointer
+clicks on the drawn device buttons work like pressing the physical keys,
+including the bottom keyboard. The core option `bbkemu_device_shell = disabled`
+switches to LCD-only view; on touch models, pointer clicks then map to LCD
+touch coordinates instead of shell buttons.
+
 ## Mobile Platforms
 
 The same libretro core architecture is available on mobile platforms, with

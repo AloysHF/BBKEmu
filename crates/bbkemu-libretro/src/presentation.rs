@@ -16,6 +16,11 @@ use crate::{
 };
 
 const RETRO_DEVICE_ID_JOYPAD_L3: u32 = 14;
+const RETRO_DEVICE_POINTER: u32 = 6;
+const POINTER_X: u32 = 0;
+const POINTER_Y: u32 = 1;
+const POINTER_PRESSED: u32 = 2;
+const MAX_TOUCH_POINTS: u32 = 16;
 
 /// Core option descriptor: registered in `retro_set_environment`.
 pub(super) const DEVICE_SHELL_OPTION: (&str, &str) = (
@@ -148,12 +153,14 @@ impl Presentation {
         }
     }
 
-    pub(super) fn panel_point(&self, x: usize, y: usize) -> Option<(usize, usize)> {
+    /// Map a frontend pointer coordinate to native LCD coordinates.
+    pub(super) fn panel_point(&self, x: i16, y: i16) -> Option<(usize, usize)> {
         let (w, h) = self.size_for(self.shell_mode);
-        let point = (x * w / 65536, y * h / 65536);
+        let x = pointer_pixel(x, w)?;
+        let y = pointer_pixel(y, h)?;
         match self.shell_mode {
-            ShellMode::Full => self.skin.panel_point(point.0, point.1),
-            ShellMode::LcdOnly => Some(point),
+            ShellMode::Full => self.skin.panel_point(x, y),
+            ShellMode::LcdOnly => Some((x, y)),
         }
     }
 
@@ -206,6 +213,28 @@ impl Presentation {
         toggle_down
     }
 
+    /// Translate a frontend pointer press on the drawn device shell into a
+    /// physical key. Only the full-shell view has clickable keyboard regions.
+    pub(super) unsafe fn poll_pointer(&self, get_state: RetroInputStateT) -> Option<u8> {
+        if self.shell_mode != ShellMode::Full {
+            return None;
+        }
+        let read = get_state?;
+        (0..MAX_TOUCH_POINTS)
+            .take_while(|&index| read(0, RETRO_DEVICE_POINTER, index, POINTER_PRESSED) != 0)
+            .find_map(|index| {
+                let x = pointer_pixel(
+                    read(0, RETRO_DEVICE_POINTER, index, POINTER_X),
+                    self.skin.width(),
+                )?;
+                let y = pointer_pixel(
+                    read(0, RETRO_DEVICE_POINTER, index, POINTER_Y),
+                    self.skin.height(),
+                )?;
+                self.skin.hit_test_code(x, y)
+            })
+    }
+
     /// Composite the device shell with the live panel frame.
     ///
     /// `pressed` is a device key code: the `BbkKey` discriminant on the
@@ -239,6 +268,12 @@ impl Presentation {
         }
         (&self.frame, width, height)
     }
+}
+
+pub(super) fn pointer_pixel(coordinate: i16, size: usize) -> Option<usize> {
+    let coordinate = i32::from(coordinate) + i32::from(i16::MAX);
+    let range = 2 * i16::MAX as usize;
+    (coordinate >= 0).then(|| coordinate as usize * (size - 1) / range)
 }
 
 #[cfg(test)]
@@ -353,6 +388,110 @@ mod tests {
             );
             assert_eq!(presentation.skin.model_id(), other.id);
             assert_eq!(presentation.panel, panel_geometry(other));
+        }
+    }
+
+    #[test]
+    fn pointer_pixel_maps_the_full_frame_and_rejects_the_offscreen_sentinel() {
+        assert_eq!(pointer_pixel(i16::MIN, 513), None);
+        assert_eq!(pointer_pixel(-i16::MAX, 513), Some(0));
+        assert_eq!(pointer_pixel(i16::MAX, 513), Some(512));
+        assert_eq!(pointer_pixel(0, 600), Some(299));
+    }
+
+    #[test]
+    fn pointer_press_hits_every_model_shell_keyboard() {
+        use std::sync::atomic::{AtomicI16, Ordering};
+
+        static PX: AtomicI16 = AtomicI16::new(0);
+        static PY: AtomicI16 = AtomicI16::new(0);
+
+        unsafe extern "C" fn pressed(_port: u32, _device: u32, _index: u32, id: u32) -> i16 {
+            match id {
+                POINTER_X => PX.load(Ordering::SeqCst),
+                POINTER_Y => PY.load(Ordering::SeqCst),
+                POINTER_PRESSED => 1,
+                _ => 0,
+            }
+        }
+
+        unsafe extern "C" fn released(_port: u32, _device: u32, _index: u32, _id: u32) -> i16 {
+            0
+        }
+
+        use bbkemu_core::model::{
+            MODEL_4980, MODEL_4988, MODEL_5980, MODEL_7980, MODEL_9188, MODEL_9288, MODEL_9288S,
+            MODEL_9288T, MODEL_9388, MODEL_9588, MODEL_9688, MODEL_A100,
+        };
+        let models = [
+            &MODEL_4980,
+            &MODEL_4988,
+            &MODEL_5980,
+            &MODEL_7980,
+            &MODEL_9188,
+            &MODEL_9288,
+            &MODEL_9288S,
+            &MODEL_9288T,
+            &MODEL_9388,
+            &MODEL_9588,
+            &MODEL_9688,
+            &MODEL_A100,
+        ];
+        for model in models {
+            let skin = DeviceSkin::code(model, DEFAULT_DEVICE_SCALE)
+                .unwrap_or_else(|error| panic!("{} shell must render: {error}", model.id));
+            let (width, height) = (skin.width(), skin.height());
+            let mut target = None;
+            'search: for y in 1..height - 1 {
+                for x in 1..width - 1 {
+                    let Some(code) = skin.hit_test_code(x, y) else {
+                        continue;
+                    };
+                    // Pick an interior pixel so pointer-coordinate rounding
+                    // cannot land outside the key region.
+                    let interior = skin.hit_test_code(x - 1, y) == Some(code)
+                        && skin.hit_test_code(x + 1, y) == Some(code)
+                        && skin.hit_test_code(x, y - 1) == Some(code)
+                        && skin.hit_test_code(x, y + 1) == Some(code);
+                    if interior {
+                        let coord = |p: usize, size: usize| {
+                            (p as i32 * (2 * i16::MAX as i32) / (size - 1) as i32 - i16::MAX as i32)
+                                as i16
+                        };
+                        target = Some((coord(x, width), coord(y, height), code));
+                        break 'search;
+                    }
+                }
+            }
+            let (px, py, expected) =
+                target.unwrap_or_else(|| panic!("{} shell must have clickable keys", model.id));
+            PX.store(px, Ordering::SeqCst);
+            PY.store(py, Ordering::SeqCst);
+            let presentation = Presentation::with_skin(skin, ShellMode::Full);
+            assert_eq!(
+                unsafe { presentation.poll_pointer(Some(released)) },
+                None,
+                "{} released pointer",
+                model.id
+            );
+            assert_eq!(
+                unsafe { presentation.poll_pointer(Some(pressed)) },
+                Some(expected),
+                "{} pressed pointer",
+                model.id
+            );
+
+            let lcd_only = Presentation::with_skin(
+                DeviceSkin::code(model, DEFAULT_DEVICE_SCALE)
+                    .unwrap_or_else(|error| panic!("{} shell must render: {error}", model.id)),
+                ShellMode::LcdOnly,
+            );
+            assert_eq!(
+                unsafe { lcd_only.poll_pointer(Some(pressed)) },
+                None,
+                "{} LCD-only mode has no clickable shell",
+                model.id
+            );
         }
     }
 }
