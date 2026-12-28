@@ -26,6 +26,8 @@ pub(super) enum Op {
     AviRow,
     IwfRow,
     MaskScan,
+    Edges,
+    WalkEdges,
     Sprite,
     Compare32,
     Compare64,
@@ -60,6 +62,8 @@ pub(super) const ENTRIES: &[(u32, Overlay, Op, u64)] = &[
     (0x81c4_2dc8, Avi, AviRow, 0),
     (0x81c8_59b0, Iwf, MaskScan, 0),
     (0x81c9_1c3c, Iwf, Sprite, 0),
+    (0x81c9_b59c, Iwf, Edges, 0),
+    (0x81c9_c89c, Iwf, WalkEdges, 0),
     (0x81d2_7c80, Iwf, Add64, 250),
     (0x81d2_7ce8, Iwf, Sub64, 265),
     (0x81d2_7d60, Iwf, Mul64, 300),
@@ -118,6 +122,8 @@ impl Machine {
             Move => self.accelerate(Accelerator::Move),
             AviRow => self.accelerate(Accelerator::AviRow),
             IwfRow => self.accelerate(Accelerator::IwfRow),
+            WalkEdges => self.walk_edges(budget.min(self.cpu.cp0.cycles_to_compare())),
+            Edges => self.advance_edges(budget.min(self.cpu.cp0.cycles_to_compare())),
             MaskScan => self.scan_mask(budget.min(self.cpu.cp0.cycles_to_compare())),
             Sprite => self.draw_sprite(budget.min(self.cpu.cp0.cycles_to_compare())),
             _ => {
@@ -287,6 +293,74 @@ mod tests {
         )
         .unwrap();
         m.call_hook(Hook::LoadFlash);
+        for end in [None, Some(5), Some(6)] {
+            let pc = 0x81c9_b59c;
+            let ctx = 0x81000000;
+            let node = 0x81060000;
+            let mut guest = Cpu::new(pc);
+            guest.gpr[7] = ctx;
+            guest.gpr[18] = 0x81070000;
+            let init = guest.gpr;
+            let setup = |bus: &mut crate::bbk9588::bus::Bus| {
+                bus.write_phys(ctx + 0x42c, 4, 0x81050000);
+                bus.write_phys(ctx + 0x430, 4, if end.is_some() { node } else { 0 });
+                bus.write_phys(ctx + 0x440, 4, 0);
+                bus.write_phys(ctx + 0x3fe10, 4, 0);
+                bus.write_phys(ctx + 0x3fd7c, 4, 0x81c9c888);
+                bus.write_phys(0x810700f0, 4, ctx);
+                bus.write_phys(node + 0x14, 4, end.unwrap_or(0));
+                bus.write_phys(node + 0x30, 4, 9);
+                bus.write_phys(node + 0x34, 4, 3);
+            };
+            setup(&mut m.bus);
+            while ![0x81c9_b65c, 0x81c9_b660].contains(&guest.pc) {
+                assert!(guest.instructions < 60);
+                guest.step(&mut m.bus);
+            }
+            let range = 0x1000000..0x1060038;
+            let expected = m.bus.ram[range.clone()].to_vec();
+            setup(&mut m.bus);
+            m.cpu = Cpu::new(pc);
+            m.cpu.gpr = init;
+            assert!(m.try_hook_until(18).is_none());
+            let cycles = m.try_hook().unwrap() + 1;
+            assert_eq!(m.cpu.pc, guest.pc);
+            assert_eq!(m.cpu.gpr, guest.gpr);
+            assert_eq!(m.bus.ram[range], expected);
+            assert_eq!(cycles, guest.instructions);
+        }
+        // An expired edge between two live ones must update the preceding link.
+        let pc = 0x81c9_c89c;
+        let mut guest = Cpu::new(pc);
+        guest.gpr[3] = 0x81000000;
+        guest.gpr[4] = 0x81070000;
+        guest.gpr[5] = 0x81060000;
+        guest.gpr[6] = 0x81000430;
+        let init = guest.gpr;
+        for (i, end) in [9, 5, 8].into_iter().enumerate() {
+            let node = 0x81060000 + i as u32 * 64;
+            m.bus
+                .write_phys(node, 4, if i == 2 { 0 } else { node + 64 });
+            m.bus.write_phys(node + 0x14, 4, end);
+            m.bus.write_phys(node + 0x30, 4, 3);
+        }
+        let range = 0x1060000..0x10600c0;
+        let original = m.bus.ram[range.clone()].to_vec();
+        while guest.pc != 0x81c9_c8ec {
+            assert!(guest.instructions < 60);
+            guest.step(&mut m.bus);
+        }
+        let expected = m.bus.ram[range.clone()].to_vec();
+        m.bus.ram[range.clone()].copy_from_slice(&original);
+        m.cpu = Cpu::new(pc);
+        m.cpu.gpr = init;
+        let first = m.try_hook_until(18).unwrap() + 1;
+        assert_eq!(first, 18);
+        assert_eq!(m.cpu.pc, pc);
+        assert_eq!(first + m.try_hook().unwrap() + 1, guest.instructions);
+        assert_eq!(m.cpu.pc, guest.pc);
+        assert_eq!(m.cpu.gpr, guest.gpr);
+        assert_eq!(m.bus.ram[range], expected);
         for alpha in [0, 16] {
             let pc = 0x81c9_1c3c;
             let mut guest = Cpu::new(pc);

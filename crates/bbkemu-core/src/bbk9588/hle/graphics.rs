@@ -44,6 +44,156 @@ fn separate(a: &Range<usize>, b: &Range<usize>) -> bool {
 }
 
 impl Machine {
+    // Advance one IWF subscanline when no new edge starts and the
+    // active list has at most one entry. Leave sorting to the firmware.
+    pub(super) fn advance_edges(&mut self, budget: u64) -> Option<u64> {
+        let ram = &mut self.bus.ram;
+        let r = &mut self.cpu.gpr;
+        let ctx = r[7];
+        if ctx & 3 != 0 || r[19] >= 4 || budget < 19 {
+            return None;
+        }
+        let table = word(ram, ctx, 0x42c)?;
+        let index = r[20].checked_add(r[19])?;
+        let offset = index.checked_mul(4)?;
+        if table & 3 != 0 || word(ram, table, offset)? != 0 {
+            return None;
+        }
+        let head = word(ram, ctx, 0x430)?;
+        let cursor = buffer(ctx.checked_add(0x3fe10)?, 4)?;
+        let next = word(ram, ctx, 0x3fe10)?.wrapping_add(5);
+        let clocks = if head == 0 {
+            r[3] = table.wrapping_add(offset);
+            r[4] = next;
+            r[5] = 0;
+            r[8] = ctx + 0x438;
+            r[9] = table;
+            r[12] = next.wrapping_sub(5);
+            r[19] += 1;
+            self.cpu.pc = 0x81c9_b660;
+            19
+        } else {
+            if budget < 51
+                || (r[22] as i32) < 0
+                || head & 3 != 0
+                || r[18] & 3 != 0
+                || word(ram, head, 0)? != 0
+                || word(ram, ctx, 0x3fd7c)? != 0x81c9_c888
+                || word(ram, r[18], 0xf0)? != ctx
+            {
+                return None;
+            }
+            let info = buffer(ctx, 0x3fe14)?;
+            let edge = buffer(head, 0x38)?;
+            let owner = buffer(r[18].checked_add(0xf0)?, 4)?;
+            if !separate(&edge, &info) || !separate(&owner, &info) {
+                return None;
+            }
+            let end = word(ram, head, 0x14)?;
+            let active = (next as i32) < (end as i32);
+            let link = ctx + 0x430;
+            let anchor = ctx + 0x438;
+            if active {
+                let step = word(ram, head, 0x30)?;
+                let x = word(ram, head, 0x34)?;
+                let updated = x.wrapping_add(step);
+                ram[edge.start + 0x34..edge.end].copy_from_slice(&updated.to_le_bytes());
+                r[6] = head;
+                r[9] = updated;
+                r[10] = x;
+                r[11] = step;
+            } else {
+                ram[info.start + 0x430..info.start + 0x434].fill(0);
+                r[6] = link;
+                r[9] = table;
+                r[10] = 0x81c9_c888;
+                r[11] = next.wrapping_sub(5);
+            }
+            ram[info.start + 0x440..info.start + 0x444].copy_from_slice(&anchor.to_le_bytes());
+            r[2] = end;
+            r[3] = if active { ctx } else { 0 };
+            r[4] = r[18];
+            r[5] = 0;
+            r[7] = u32::from(active);
+            r[8] = next;
+            r[12] = 0;
+            r[16] = head;
+            r[24] = 0;
+            r[31] = 0x81c9_b65c;
+            self.cpu.pc = r[31];
+            if active {
+                51
+            } else {
+                47
+            }
+        };
+        ram[cursor].copy_from_slice(&next.to_le_bytes());
+        r[1] = ctx.wrapping_add(0x40000);
+        r[14] = offset;
+        r[15] = index;
+        r[17] = head;
+        Some(clocks - 1)
+    }
+
+    // Traverse active edges after the player has sorted a multi-edge row.
+    // Each iteration either advances a fixed-point X or unlinks an expired edge.
+    pub(super) fn walk_edges(&mut self, budget: u64) -> Option<u64> {
+        let ram = &mut self.bus.ram;
+        let r = &mut self.cpu.gpr;
+        let mut clocks = 0;
+        while clocks + 18 <= budget && clocks < 4096 {
+            let (ctx, node, link) = (r[3], r[5], r[6]);
+            if (ctx | node | link | r[4]) & 3 != 0 {
+                break;
+            }
+            let Some(row) = word(ram, ctx, 0x3fe10) else {
+                break;
+            };
+            let Some(edge) = buffer(node, 0x38) else {
+                break;
+            };
+            let Some(prev) = buffer(link, 4) else { break };
+            let Some(owner) = r[4].checked_add(0xf0).and_then(|p| buffer(p, 4)) else {
+                break;
+            };
+            if !separate(&edge, &prev) || !separate(&owner, &prev) || !separate(&owner, &edge) {
+                break;
+            }
+            let read = |i: usize| u32::from_le_bytes(ram[i..i + 4].try_into().unwrap());
+            let next = read(edge.start);
+            let parent = read(owner.start);
+            let end = read(edge.start + 0x14);
+            let active = (row as i32) < (end as i32);
+            if active {
+                let dx = read(edge.start + 0x30);
+                let x = read(edge.start + 0x34);
+                let pos = x.wrapping_add(dx);
+                ram[edge.start + 0x34..edge.end].copy_from_slice(&pos.to_le_bytes());
+                r[6] = node;
+                r[9] = pos;
+                r[10] = x;
+                r[11] = dx;
+                clocks += 16;
+            } else {
+                ram[prev].copy_from_slice(&next.to_le_bytes());
+                r[3] = next;
+                clocks += 12;
+            }
+            r[2] = end;
+            r[5] = next;
+            r[7] = u32::from(active);
+            r[8] = row;
+            r[12] = next;
+            if next == 0 {
+                self.cpu.pc = 0x81c9_c8ec;
+                break;
+            }
+            r[3] = parent;
+            clocks += 2;
+        }
+        clocks.checked_sub(1)
+    }
+
     // Skip non-opaque mask bytes. Leave the first opaque byte to the guest.
     pub(super) fn scan_mask(&mut self, budget: u64) -> Option<u64> {
         let r = &mut self.cpu.gpr;

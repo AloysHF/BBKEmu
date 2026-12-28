@@ -389,7 +389,7 @@ Desktop playback uses a shorter 40 ms buffer for T900 22,050 Hz mono speech.
 The T900 firmware can start AVI lessons and IWF animations with audio.
 For scheduled listening, keep the emulator running after switching off the
 virtual device. Interactive sessions initialize the clock to UTC+8.
-Recognized player builds use accelerated drawing and floating-point routines.
+Recognized player builds accelerate drawing, IWF scanline updates and floating-point routines.
 Complex animations can still run behind real time.
 See [media test coverage](docs/9x88.md#t900-media-playback).
 The core advances peripherals at hardware events and register accesses,
