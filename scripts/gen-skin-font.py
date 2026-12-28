@@ -32,6 +32,10 @@ BRAND_FONT = find_font(
     "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
     "/usr/share/fonts/truetype/arphic/ukai.ttc",
 )
+ARROW_FONT = find_font(
+    r"C:\Windows\Fonts\seguisym.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+)
 
 # Every character printed on either shell (see res/4980.png, res/4988.png).
 CJK_CHARS = (
@@ -61,6 +65,8 @@ CJK_CHARS = (
     # 7xx deck legends and printed captions.
     "事值其名增它拼提求测程税算计记课醒验帮音说网络载辞典"
     "段习语例证短复跳找插修删改码字号格空输英汉双解"
+    # Remaining 7xx legends and captions.
+    "世他华应成汇海版社纪继续群试"
 )
 BRAND_CHARS = "步步高朗文4980"
 
@@ -84,6 +90,10 @@ for size in LATIN_SIZES:
 for size in CJK_SIZES:
     for ch in CJK_CHARS:
         jobs.setdefault((ch, size), CJK_FONT)
+# Arial lacks the geometric arrows; the symbol face renders all of them.
+for size in LATIN_SIZES:
+    for ch in "◀▶△▽":
+        jobs[(ch, size)] = ARROW_FONT
 for size in BRAND_SIZES:
     for ch in BRAND_CHARS:
         jobs[(ch, size)] = BRAND_FONT

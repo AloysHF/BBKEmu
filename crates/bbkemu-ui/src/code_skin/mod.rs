@@ -26,6 +26,7 @@ mod bbk6988;
 mod bbk717;
 mod bbk739;
 mod bbk757;
+mod bbk758;
 mod bbk7980;
 mod bbk7xx;
 mod bbk9188;
@@ -1415,6 +1416,7 @@ new_shells! {
     bbk717 => "717",
     bbk739 => "739",
     bbk757 => "757",
+    bbk758 => "758",
 }
 
 /// Draw the 9388 shell. Like the 9588 it runs its own JZ47x0 machine and has

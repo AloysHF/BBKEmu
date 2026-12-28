@@ -271,6 +271,9 @@ pub(super) fn modern(
 
     for (row, (items, y)) in rows.iter().zip(spec.key_y.iter()).enumerate() {
         for (col, item) in items.iter().enumerate() {
+            if item.style == 255 {
+                continue;
+            }
             let x = spec.key_x0 + col as i32 * spec.key_step;
             let look = match item.style {
                 1 => spec.accent,
