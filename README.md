@@ -184,6 +184,10 @@ bbk-emu --system-dir /path/to/system --model 9388
 # The T800 and T900 point-reading pens boot their linked firmware
 bbk-emu --system-dir /path/to/system --model T800
 bbk-emu --system-dir /path/to/system --model T900 --nand-save saves --microphone
+
+# With the emulator closed, import a book into the save overlay and list drive A
+bbk-emu --system-dir /path/to/system --model T900 --nand-save saves --import-book "English.bin"
+bbk-emu --system-dir /path/to/system --model T900 --nand-save saves --list-books
 ```
 
 **Keyboard shortcuts:** `F1` Power off/on | `F5` Save state | `F8` Load state | `F12` Screenshot | `Escape` Exit

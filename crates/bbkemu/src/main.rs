@@ -1,6 +1,7 @@
 //! BBKEmu standalone frontend
 
 mod audio;
+mod books;
 
 use std::fs;
 use std::io::ErrorKind;
@@ -62,6 +63,14 @@ struct Cli {
     /// Save NAND and point-reading disk/settings changes in this directory
     #[arg(long, value_name = "DIR")]
     nand_save: Option<PathBuf>,
+
+    /// Import a file to drive A in the point-reading save overlay and exit
+    #[arg(long, requires="nand_save",conflicts_with_all=["game","list_books","frames","screenshot","export_retrodroid"])]
+    import_book: Option<PathBuf>,
+
+    /// List files at the root of the point-reading book volume and exit
+    #[arg(long,conflicts_with_all=["game","frames","screenshot","export_retrodroid"])]
+    list_books: bool,
 
     /// Allow the T800/T900 firmware to record from the default microphone
     #[arg(long)]
@@ -160,6 +169,14 @@ fn main() -> Result<()> {
             cli.model
         )
     })?;
+    if cli.list_books || cli.import_book.is_some() {
+        return books::run(
+            &cli.system_dir,
+            cli.nand_save.as_deref(),
+            bbk_model,
+            cli.import_book.as_deref(),
+        );
+    }
     if let Some(out) = &cli.export_retrodroid {
         firmware::export_retrodroid(&cli.system_dir, bbk_model, out).map_err(anyhow::Error::msg)?;
         log::info!("Exported firmware to {}", out.join(bbk_model.id).display());

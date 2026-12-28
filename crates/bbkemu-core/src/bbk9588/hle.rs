@@ -198,7 +198,7 @@ impl VirtualDisk {
             .max(last_dirty)
     }
 
-    fn read_base(&mut self, offset: u64, buf: &mut [u8]) {
+    fn read_base(&mut self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
         match &mut self.base {
             Some(DiskBase::Memory(bytes)) => {
                 if offset < bytes.len() as u64 {
@@ -208,44 +208,50 @@ impl VirtualDisk {
                 }
             }
             Some(DiskBase::File(path)) => {
-                if let Ok(mut file) = File::open(&*path) {
-                    if file.seek(SeekFrom::Start(offset)).is_ok() {
-                        let _ = file.read_exact(buf);
-                    }
+                let size = (self.base_sectors * 512)
+                    .saturating_sub(offset)
+                    .min(buf.len() as u64);
+                if size != 0 {
+                    let mut file = File::open(&*path)?;
+                    file.seek(SeekFrom::Start(offset))?;
+                    file.read_exact(&mut buf[..size as usize])?;
                 }
             }
             None => {}
         }
+        Ok(())
     }
 
     /// Read `count` sectors starting at `lba`. The buffer must be
     /// `count * 512` bytes; sectors past the end of the disk read as zero.
     pub fn read_sectors(&mut self, lba: u64, buf: &mut [u8]) {
+        if let Err(error) = self.try_read_sectors(lba, buf) {
+            log::warn!("Failed to read sector {lba}: {error}");
+        }
+    }
+
+    /// Propagate I/O failures when managing files outside the emulator.
+    pub fn try_read_sectors(&mut self, lba: u64, buf: &mut [u8]) -> std::io::Result<()> {
         buf.fill(0);
         let offset = lba.saturating_mul(512);
         let len = buf.len();
-        self.read_base(offset, buf);
+        self.read_base(offset, buf)?;
         if let Some((file, map)) = self.overlay.as_mut() {
             let n = self
                 .overlay_sectors
                 .saturating_sub(lba)
                 .min((len / 512) as u64) as usize;
             if n == 0 {
-                return;
+                return Ok(());
             }
             let mut data = vec![0; n * 512];
             let mut written = vec![0; n];
-            let mut read = || -> std::io::Result<()> {
+            {
                 file.seek(SeekFrom::Start(offset))?;
                 file.read_exact(&mut data)?;
                 map.seek(SeekFrom::Start(lba))?;
                 let marks = map.metadata()?.len().saturating_sub(lba).min(n as u64) as usize;
                 map.read_exact(&mut written[..marks])?;
-                Ok(())
-            };
-            if let Err(e) = read() {
-                log::warn!("Failed to read overlay at sector {lba}: {e}");
-                return;
             }
             for ((base, sector), mark) in buf
                 .as_chunks_mut::<512>()
@@ -259,7 +265,7 @@ impl VirtualDisk {
                     base.copy_from_slice(sector);
                 }
             }
-            return;
+            return Ok(());
         }
         let count = len / 512;
         for i in 0..count {
@@ -267,6 +273,7 @@ impl VirtualDisk {
                 buf[i * 512..(i + 1) * 512].copy_from_slice(sector);
             }
         }
+        Ok(())
     }
 
     /// Write `data` (a whole number of sectors) starting at `lba`.
