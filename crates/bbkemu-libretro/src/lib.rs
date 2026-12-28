@@ -294,11 +294,11 @@ static CORE_OPTION_VARIABLES: &[RetroVariable] = &[
     },
     RetroVariable {
         key: c"bbkemu_cpu_rate".as_ptr(),
-        value: c"CPU Clock Rate; 0.25|0.50|0.75|1.00|1.50|2.00|3.00|4.00|8.00".as_ptr(),
+        value: c"CPU Clock Rate; 1.00|0.25|0.50|0.75|1.50|2.00|3.00|4.00|8.00".as_ptr(),
     },
     RetroVariable {
         key: c"bbkemu_timer_rate".as_ptr(),
-        value: c"Timer Clock Rate; 0.25|0.50|0.75|1.00|1.50|2.00|3.00|4.00|8.00".as_ptr(),
+        value: c"Timer Clock Rate; 1.00|0.25|0.50|0.75|1.50|2.00|3.00|4.00|8.00".as_ptr(),
     },
     RetroVariable {
         key: c"bbkemu_key_repeat_interval".as_ptr(),
@@ -2312,5 +2312,33 @@ mod model_scan_tests {
             panic!("several model folders must be rejected");
         };
         assert!(error.contains("4980") && error.contains("4988"), "{error}");
+    }
+}
+
+#[cfg(test)]
+mod core_option_tests {
+    use super::*;
+
+    #[test]
+    fn clock_rate_options_default_to_native_speed() {
+        // RetroArch picks the first choice of a SET_VARIABLES entry when no
+        // core option file exists, whereas the standalone frontend defaults
+        // to 1.0. Listing 0.25 first slowed the whole machine down 4x.
+        for key in [c"bbkemu_cpu_rate", c"bbkemu_timer_rate"] {
+            let option = CORE_OPTION_VARIABLES
+                .iter()
+                .find(|var| !var.key.is_null() && unsafe { CStr::from_ptr(var.key) } == key)
+                .expect("clock rate option must be registered");
+            let value = unsafe { CStr::from_ptr(option.value) }.to_str().unwrap();
+            let default = value
+                .split_once(';')
+                .expect("option must have a label")
+                .1
+                .trim()
+                .split('|')
+                .next()
+                .unwrap();
+            assert_eq!(default, "1.00", "{key:?} must default to native speed");
+        }
     }
 }
