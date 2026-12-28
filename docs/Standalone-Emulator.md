@@ -97,7 +97,7 @@ definition. Page Down scrolls the result. For pronunciation, install the
 ### Shell previews
 
 The standalone app can display the 3288, 3289, 3680, 3980, 3988,
-4668, 4680, 5988, 6980, 717, 739, 757, 758, 759 and 767 without firmware. For example, run the following
+4668, 4680, 5988, 6980, 717, 739, 757, 758, 759, 767 and 768 without firmware. For example, run the following
 from the repository root.
 
 ```sh
