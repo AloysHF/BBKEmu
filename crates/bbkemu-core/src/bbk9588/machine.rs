@@ -351,6 +351,7 @@ impl Machine {
             // The T900 power-off routine enables the watchdog from its own
             // tight loop; that write is the firmware's way of switching off.
             log::debug!(target: "bbkemu::hle", "T900 firmware power-off (WDT)");
+            self.soc.borrow_mut().watchdog_shutdown();
             self.cpu.halted = true;
         }
         if powered_off {
@@ -423,12 +424,15 @@ impl Machine {
                 // never drains must not grow the buffer without bound.
                 let cap = rate as usize * channels as usize;
                 if source < end && self.audio_samples.len() < cap {
-                    let mut data = &self.bus.ram[source..end];
-                    while data.len() >= 2 && self.audio_samples.len() < cap {
-                        self.audio_samples
-                            .push(i16::from_le_bytes([data[0], data[1]]));
-                        data = &data[2..];
-                    }
+                    let gain = self.soc.borrow().playback_gain();
+                    let samples = self.bus.ram[source..end].as_chunks::<2>().0;
+                    let room = cap - self.audio_samples.len();
+                    self.audio_samples
+                        .extend(samples.iter().take(room).enumerate().map(|(i, bytes)| {
+                            let sample = i32::from(i16::from_le_bytes(*bytes));
+                            let channel = i & (channels as usize - 1);
+                            ((sample * gain[channel]) / 32768) as i16
+                        }));
                 }
                 self.soc.borrow_mut().schedule_audio_dma(job);
                 return;
@@ -551,7 +555,7 @@ impl Machine {
         let mut used = 0;
         while used < limit {
             self.bus.trace_pc = self.cpu.pc;
-            if let Some(extra) = self.try_hook() {
+            if let Some(extra) = self.try_hook_until(limit - used) {
                 let charge = (1 + extra).min(limit - used);
                 self.cpu.cp0.advance_by((charge - 1) as u32);
                 self.cpu.cp0.tick();
@@ -599,9 +603,56 @@ impl Machine {
         used
     }
 
+    /// Seed a local wall clock before the point-reading kernel starts.
+    pub fn seed_clock(&mut self, seconds: u32) {
+        let Some(state) = self.hle.as_mut() else {
+            return;
+        };
+        let mut soc = self.soc.borrow_mut();
+        soc.set_rtc_seconds(seconds);
+        if soc.board == Board::ModelT900 {
+            // Both the backup signature and the last timestamp must be valid.
+            // A discrepancy over a year triggers a factory date reset.
+            soc.write_at(soc::RTC_BASE, soc::rtc::SCRATCH, 4, 0x1234_5678);
+            if let Some(settings) = state
+                .sysinfo
+                .as_mut()
+                .filter(|s| s.get(0x490..0x49a) == Some(b"EEBBK_T900") && s.len() >= 2048)
+            {
+                settings[0x74b] = 0;
+                settings[0x74c..0x750].copy_from_slice(&seconds.to_le_bytes());
+            }
+        }
+    }
+
+    fn wake_pointread(&mut self, alarm: bool) {
+        let Some(state) = self.hle.as_mut() else {
+            return;
+        };
+        state.reset_player();
+        self.bus.ram.fill(0);
+        self.bus.load_phys(0x4000, &state.kernel);
+        self.cpu = Cpu::new(POINTREAD_ENTRY);
+        self.soc.borrow_mut().restart(alarm);
+        self.audio_samples.clear();
+        self.seed_pointread_boot();
+    }
+
     /// Run one 60 Hz panel interval, including any idle clocks.
     pub fn run_frame(&mut self) {
         let cycles = self.soc.borrow().board.frame_cycles();
+        if self.hle.is_some() && self.is_powered_off() {
+            let wake = self.soc.borrow_mut().standby(cycles);
+            if wake {
+                self.wake_pointread(true);
+            }
+            return;
+        }
+        if let Some((at, x, y)) = self.hle.as_ref().and_then(|s| s.panel_target) {
+            if self.steps >= at {
+                self.point_board(x, y);
+            }
+        }
         self.run(cycles);
         if let Some(state) = self.hle.as_mut() {
             if self.steps >= state.mic_until || self.cpu.halted {
@@ -712,6 +763,10 @@ impl Machine {
     pub fn set_key(&mut self, key: Key, down: bool) {
         let board = self.soc.borrow().board;
         if board.is_pointread() {
+            if key == Key::Power && down && self.is_powered_off() {
+                self.wake_pointread(false);
+                return;
+            }
             let code = match board {
                 Board::ModelT800 => match key {
                     Key::Ok => 0x00,
@@ -1299,6 +1354,65 @@ mod tests {
         }
     }
 
+    #[test]
+    fn t900_codec_gain_changes_pcm_without_touching_the_dma_source() {
+        let mut machine = pointread_machine(Board::ModelT900);
+        let mut play = |left: u32, right: u32, gain: u32| {
+            for (reg, value) in [(17, left), (18, right), (10, gain)] {
+                machine.soc.borrow_mut().write_at(
+                    soc::AIC_BASE,
+                    0xa4,
+                    4,
+                    0x10000 | reg << 8 | value,
+                );
+            }
+            machine.bus.load_phys(0x10000, &[0, 64, 0, 192]);
+            machine.run_dma(DmaJob {
+                channel: 1,
+                kind: dmac::DmaKind::AudioTx,
+                source: 0x10000,
+                target: dmac::AIC_DR,
+                bytes: 4,
+                source_inc: true,
+                unit: 2,
+            });
+            assert_eq!(&machine.bus.ram[0x10000..0x10004], &[0, 64, 0, 192]);
+            let mut pcm = Vec::new();
+            machine.take_audio(&mut pcm);
+            pcm
+        };
+        let normal = play(23, 23, 0);
+        let quiet = play(26, 31, 0);
+        assert!(normal[0] > quiet[0] && quiet[0] > -quiet[1] && quiet[1] < 0);
+        assert_eq!(normal[0], -normal[1]);
+        let mut previous = i16::MAX;
+        for (level, trim) in [
+            (12, 0),
+            (14, 0),
+            (16, 0),
+            (17, 0),
+            (19, 0),
+            (21, 0),
+            (23, 0),
+            (25, 0),
+            (26, 0),
+            (28, 0),
+            (30, 0),
+            (31, 0x11),
+            (31, 0x55),
+            (31, 0x99),
+            (31, 0xdd),
+            (31, 0xff),
+        ] {
+            let pcm = play(level, level, trim);
+            assert!(pcm[0] >= 0 && pcm[0] < previous);
+            assert_eq!(pcm[0], -pcm[1]);
+            previous = pcm[0];
+        }
+        assert_eq!(previous, 0);
+        assert!(play(12, 12, 0)[0] > normal[0]);
+    }
+
     /// Audio DMA blocks are captured as PCM and report the codec's format.
     #[test]
     fn audio_dma_captures_pcm_and_reports_the_codec_format() {
@@ -1388,13 +1502,49 @@ mod tests {
         machine.soc.borrow_mut().write_at(soc::TCU_BASE, 0x04, 4, 1);
         machine.finish_cycles(1);
         assert!(machine.cpu.halted, "power-off loop halts the CPU");
-        assert!(!machine.is_powered_off());
+        assert!(machine.is_powered_off());
 
         let mut t800 = pointread_machine(Board::ModelT800);
         t800.bus.trace_pc = 0x8001_CB40;
         t800.soc.borrow_mut().write_at(soc::TCU_BASE, 0x04, 4, 1);
         t800.finish_cycles(1);
         assert!(!t800.cpu.halted, "the T800 has no WDT power-off path");
+    }
+
+    #[test]
+    fn pointread_alarm_wakes_only_after_matching_when_enabled() {
+        use soc::rtc::*;
+        for enabled in [false, true] {
+            let mut m = pointread_machine(Board::ModelT900);
+            m.seed_clock(1234);
+            let mut regs = m.soc.borrow_mut();
+            for (addr, value) in [
+                (CONTROL, CONTROL_AE | CONTROL_RTCE),
+                (ALARM, 1235),
+                (WAKE_CONTROL, u32::from(enabled)),
+                (HOLD, HOLD_PD),
+            ] {
+                regs.write_at(soc::RTC_BASE, addr, 4, value);
+            }
+            drop(regs);
+            m.finish_cycles(0);
+            for _ in 0..59 {
+                m.run_frame();
+            }
+            assert!(m.is_powered_off());
+            m.run_frame();
+            assert_eq!(m.is_powered_off(), !enabled);
+            assert_eq!(m.soc.borrow().rtc_seconds, 1235);
+            if !enabled {
+                m.set_key(Key::Power, true);
+            }
+            assert!(!m.cpu.halted);
+            assert_eq!(m.cpu.pc, POINTREAD_ENTRY);
+            assert_eq!(
+                m.bus.read_phys(soc::RTC_BASE + WAKE_STATUS, 4),
+                if enabled { 1 } else { 2 }
+            );
+        }
     }
 
     /// Putting the RTC into hibernate mode powers the board down and halts it.
@@ -1445,6 +1595,103 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires BBKEMU_SYSTEM_DIR with the T900 learning book and settings"]
+    fn t900_morning_lesson_wakes_from_power_off_and_rearms() {
+        use soc::rtc::*;
+        let root = std::path::PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());
+        let mut machine = Machine::new_t900(
+            crate::firmware::load_pointread(&root, &crate::model::MODEL_T900, None).unwrap(),
+        )
+        .unwrap();
+        // Monday, 07:08 on the firmware calendar. Select the first English
+        // book for the weekday 07:10 lesson and save both settings pages.
+        let now = 1_798_528_080;
+        machine.seed_clock(now);
+        let mut pcm = Vec::new();
+        for frame in 0..4200 {
+            match frame {
+                1200 | 1209 => machine.point_key(2, frame == 1200),
+                3550 | 3750 => machine.set_key(Key::Power, frame == 3550),
+                _ => {}
+            }
+            for (at, x, y) in [
+                (1480, 156, 54),
+                (1700, 80, 55),
+                (1930, 276, 52),
+                (2160, 108, 107),
+                (2400, 160, 215),
+                (2600, 160, 215),
+                (2800, 160, 215),
+                (3100, 302, 15),
+            ] {
+                if frame == at || frame == at + 9 {
+                    machine.set_touch(302 + y * 3250 / 220, 3907 - x * 3200 / 300, frame == at);
+                }
+            }
+            machine.run_frame();
+            pcm.clear();
+            machine.take_audio(&mut pcm);
+        }
+        assert!(machine.is_powered_off());
+        let alarm = machine.bus.read_phys(soc::RTC_BASE + ALARM, 4);
+        assert_eq!(alarm, now + 86400 + 120);
+        machine.soc.borrow_mut().set_rtc_seconds(alarm - 2);
+        for _ in 0..119 {
+            machine.run_frame();
+        }
+        assert!(machine.is_powered_off());
+        machine.run_frame();
+        assert!(!machine.is_powered_off());
+        assert_eq!(
+            machine.bus.read_phys(soc::RTC_BASE + SCRATCH, 4),
+            0x1234_5670
+        );
+        pcm.clear();
+        for _ in 0..600 {
+            machine.run_frame();
+            machine.take_audio(&mut pcm);
+        }
+        assert!(machine.cpu.faults.is_empty() && !machine.cpu.halted);
+        assert!(pcm.iter().any(|&s| s != 0));
+        assert_eq!(
+            machine.bus.read_phys(soc::RTC_BASE + ALARM, 4),
+            alarm + 86400
+        );
+    }
+
+    #[test]
+    #[ignore = "requires BBKEMU_SYSTEM_DIR with the T800 learning book"]
+    fn t800_pronunciation_arms_capture_and_returns_to_audio() {
+        let root = std::path::PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());
+        let mut machine = Machine::new_t800(
+            crate::firmware::load_pointread(&root, &crate::model::MODEL_T800, None).unwrap(),
+        )
+        .unwrap();
+        let mut recorded = 0;
+        let mut resumed = false;
+        let mut pcm = Vec::new();
+        for frame in 0..3400 {
+            match frame {
+                1200 => machine.point_board(1, 6),
+                1400 | 1409 => machine.point_key(12, frame == 1400),
+                2700 | 2709 => machine.point_key(0, frame == 2700),
+                _ => {}
+            }
+            machine.run_frame();
+            pcm.clear();
+            machine.take_audio(&mut pcm);
+            if machine.microphone_active() {
+                recorded += 1;
+                machine.push_microphone(&[1234; 368], 22050);
+            } else if recorded > 100 && pcm.iter().any(|&s| s != 0) {
+                resumed = true;
+            }
+        }
+        assert!(recorded > 100 && resumed);
+        assert!(!machine.cpu.halted && machine.cpu.faults.is_empty());
+    }
+
+    #[test]
     #[ignore = "requires BBKEMU_SYSTEM_DIR with the T900 firmware and stock AVI and IWF lists"]
     fn t900_media_decoders_produce_audio_and_motion() {
         let root = std::path::PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());
@@ -1456,7 +1703,8 @@ mod tests {
             let mut pcm = Vec::new();
             let mut voiced_blocks = 0;
             let mut first = Vec::new();
-            for frame in 0..=1480 {
+            let mut audio_seconds = 0.0;
+            for frame in 0..1620 {
                 // Open the media list from the panel and confirm its first item.
                 match frame {
                     1200 | 1209 => machine.point_key(13, frame == 1200),
@@ -1476,6 +1724,17 @@ mod tests {
                 );
                 pcm.clear();
                 machine.take_audio(&mut pcm);
+                if frame >= 1440 {
+                    let (rate, channels) = machine.audio_format();
+                    audio_seconds += pcm.len() as f64 / (rate as f64 * channels as f64);
+                    if frame % 60 == 59 {
+                        let expected = (frame - 1439) as f64 / 60.;
+                        assert!(
+                            (audio_seconds - expected).abs() < 0.1,
+                            "{name}: {audio_seconds} seconds of PCM at {expected}"
+                        );
+                    }
+                }
                 if frame >= 1440 && pcm.iter().any(|&sample| sample != 0) {
                     voiced_blocks += 1;
                 }
@@ -1580,6 +1839,34 @@ mod tests {
         assert!(
             machine.microphone_active(),
             "the recording button must arm RX DMA"
+        );
+        // Record a square wave, then tap Play and check its frequency.
+        let input = std::array::from_fn::<_, 368, _>(|x| if x % 48 < 24 { 8000 } else { -8000 });
+        let mut samples = Vec::new();
+        for frame in 1540..2030 {
+            if [1750, 1759].contains(&frame) {
+                machine.set_touch(
+                    302 + 210 * 3250 / 220,
+                    3907 - 160 * 3200 / 300,
+                    frame == 1750,
+                );
+            }
+            if machine.microphone_active() {
+                machine.push_microphone(&input, 22050);
+            }
+            machine.run_frame();
+            pcm.clear();
+            machine.take_audio(&mut pcm);
+            if (1820..1980).contains(&frame) {
+                samples.extend_from_slice(&pcm);
+            }
+        }
+        assert!(!machine.microphone_active() && samples.len() > 30000);
+        assert!(samples.iter().any(|&s| s > 1000) && samples.iter().any(|&s| s < -1000));
+        let crossings = samples.windows(2).filter(|p| p[0] > 0 && p[1] <= 0).count();
+        assert!(
+            (950..1450).contains(&crossings),
+            "unexpected playback frequency: {crossings} crossings"
         );
         assert!(machine.cpu.faults.is_empty() && !machine.cpu.halted);
     }

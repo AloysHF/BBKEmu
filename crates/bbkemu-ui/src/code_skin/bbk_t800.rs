@@ -9,10 +9,11 @@
 //!
 //! The clickable codes are the T800 firmware key codes (`0x00..=0x9D`) that
 //! the point-reading board's keypad expander and GUI message queue expect,
-//! plus [`POINTREAD_POWER_KEY`] for the power switch. The two-page touch board
+//! plus three panel shortcuts and [`POINTREAD_POWER_KEY`]. The touch board
 //! is reported through [`BOARD`] so a click on a printed page becomes a board
 //! cell.
 
+use bbkemu_core::bbk9588::hle::{T800_DICTIONARY, T800_GAME, T800_PHONETICS};
 use bbkemu_core::bbk9588::soc::POINTREAD_POWER_KEY;
 use bbkemu_core::input::BbkKey;
 
@@ -51,13 +52,14 @@ pub(super) const BOARD: Option<Rect> = Some(Rect {
 });
 
 // T800 firmware key codes (from the board's keypad tables).
-const KEY_REPEAT: u8 = 0x00; // 复读 / 对比播放
+const KEY_REPEAT: u8 = 0x00; // 复读
 const KEY_SPEED: u8 = 0x02; // 语速 / 切换
 const KEY_VOL_UP: u8 = 0x03; // 音量+
 const KEY_VOL_DOWN: u8 = 0x04; // 音量-
 const KEY_PREV: u8 = 0x05; // 上一页
 const KEY_NEXT: u8 = 0x06; // 下一页
 const KEY_TUTOR: u8 = 0x0A; // 辅导讲解 (帮助)
+const KEY_COMPARE: u8 = 0x0C; // 发音练习
 const KEY_FOLLOW: u8 = 0x0D; // 跟读
 const KEY_MENU: u8 = 0x9D; // 主菜单 / 返回
 
@@ -90,20 +92,33 @@ pub(super) fn draw(canvas: &mut Canvas) -> Vec<KeyRegion> {
     add_key_code(&mut keys, BbkKey::Up, KEY_VOL_UP, 1533, 204, 36, 36);
 
     // Top recitation cluster.
-    add_key_code(&mut keys, BbkKey::Enter, KEY_REPEAT, 1501, 288, 46, 28);
-    add_key_code(&mut keys, BbkKey::Key2, KEY_FOLLOW, 1457, 318, 46, 28);
-    add_key_code(&mut keys, BbkKey::Key6, KEY_REPEAT, 1515, 333, 44, 28);
+    add_key_code(&mut keys, BbkKey::Enter, KEY_REPEAT, 1505, 293, 46, 28);
+    add_key_code(&mut keys, BbkKey::Key2, KEY_FOLLOW, 1457, 325, 46, 28);
+    add_key_code(&mut keys, BbkKey::Key8, KEY_COMPARE, 1520, 335, 44, 28);
+
+    // Printed strip, outside the active LCD.
+    add_key_code(&mut keys, BbkKey::Zy, T800_PHONETICS, 1425, 568, 39, 21);
+    add_key_code(
+        &mut keys,
+        BbkKey::Search,
+        T800_DICTIONARY,
+        1468,
+        568,
+        39,
+        21,
+    );
+    add_key_code(&mut keys, BbkKey::G, T800_GAME, 1512, 568, 39, 21);
 
     // Below the LCD.
     add_key_code(&mut keys, BbkKey::Enter, KEY_REPEAT, 1455, 639, 48, 30);
     add_key_code(&mut keys, BbkKey::Help, KEY_TUTOR, 1503, 668, 46, 28);
 
     // Round mode key and the diamond cluster.
-    add_key_code(&mut keys, BbkKey::EcSw, KEY_SPEED, 1420, 708, 42, 42);
-    add_key_code(&mut keys, BbkKey::HomeMenu, KEY_SPEED, 1443, 757, 40, 26);
-    add_key_code(&mut keys, BbkKey::Left, KEY_PREV, 1424, 797, 32, 46);
-    add_key_code(&mut keys, BbkKey::Right, KEY_NEXT, 1471, 797, 32, 46);
-    add_key_code(&mut keys, BbkKey::Exit, KEY_MENU, 1443, 833, 40, 26);
+    add_key_code(&mut keys, BbkKey::EcSw, KEY_SPEED, 1419, 717, 42, 42);
+    add_key_code(&mut keys, BbkKey::HomeMenu, KEY_SPEED, 1457, 762, 58, 32);
+    add_key_code(&mut keys, BbkKey::Left, KEY_PREV, 1424, 796, 32, 32);
+    add_key_code(&mut keys, BbkKey::Right, KEY_NEXT, 1492, 795, 36, 32);
+    add_key_code(&mut keys, BbkKey::Exit, KEY_MENU, 1457, 828, 58, 32);
 
     // Volume rocker: "− 音量 +".
     add_key_code(&mut keys, BbkKey::Down, KEY_VOL_DOWN, 1430, 875, 56, 42);

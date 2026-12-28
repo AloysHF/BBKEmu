@@ -25,6 +25,8 @@ pub(super) enum Op {
     Move,
     AviRow,
     IwfRow,
+    MaskScan,
+    Sprite,
     Compare32,
     Compare64,
     Add32,
@@ -56,6 +58,8 @@ pub(super) const ENTRIES: &[(u32, Overlay, Op, u64)] = &[
     (0x81c0_3408, Avi, Fill, 0),
     (0x81c0_5c5c, Iwf, IwfRow, 0),
     (0x81c4_2dc8, Avi, AviRow, 0),
+    (0x81c8_59b0, Iwf, MaskScan, 0),
+    (0x81c9_1c3c, Iwf, Sprite, 0),
     (0x81d2_7c80, Iwf, Add64, 250),
     (0x81d2_7ce8, Iwf, Sub64, 265),
     (0x81d2_7d60, Iwf, Mul64, 300),
@@ -99,7 +103,7 @@ pub(super) const ENTRIES: &[(u32, Overlay, Op, u64)] = &[
 ];
 
 impl Machine {
-    pub(super) fn media_hook(&mut self, pc: u32) -> Option<u64> {
+    pub(super) fn media_hook(&mut self, pc: u32, budget: u64) -> Option<u64> {
         let index = ENTRIES.binary_search_by_key(&pc, |e| e.0).ok()?;
         let (_, overlay, op, clocks) = ENTRIES[index];
         if self.hle.as_ref()?.media != overlay
@@ -114,6 +118,8 @@ impl Machine {
             Move => self.accelerate(Accelerator::Move),
             AviRow => self.accelerate(Accelerator::AviRow),
             IwfRow => self.accelerate(Accelerator::IwfRow),
+            MaskScan => self.scan_mask(budget.min(self.cpu.cp0.cycles_to_compare())),
+            Sprite => self.draw_sprite(budget.min(self.cpu.cp0.cycles_to_compare())),
             _ => {
                 let r = &mut self.cpu.gpr;
                 let (lo, hi) = op.eval([r[4], r[5], r[6], r[7]])?;
@@ -270,6 +276,74 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    #[ignore = "requires BBKEMU_SYSTEM_DIR and the T900 IWF overlay"]
+    fn t900_iwf_spans_match_guest_cycles_pixels_and_coordinates() {
+        let root = std::path::PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());
+        let mut m = Machine::new_t900(
+            crate::firmware::load_pointread(&root, &crate::model::MODEL_T900, None).unwrap(),
+        )
+        .unwrap();
+        m.call_hook(Hook::LoadFlash);
+        for alpha in [0, 16] {
+            let pc = 0x81c9_1c3c;
+            let mut guest = Cpu::new(pc);
+            let r = &mut guest.gpr;
+            r[14] = 8;
+            r[15] = alpha;
+            r[17] = 256;
+            r[16] = 0xffff_0000;
+            r[21] = 0x8000;
+            r[22] = 0x8103_0000;
+            r[29] = 0x8102_0000;
+            r[30] = 0x8101_0000;
+            let init = guest.gpr;
+            let dst = 0x1010000..0x1010010;
+            m.bus.write_phys(0x1000000, 4, 0x20004);
+            for i in 0..24 {
+                m.bus.ram[0x1000008 + i] = (i * 79) as u8;
+            }
+            m.bus.write_phys(0x1020028, 4, 0x8100_0000);
+            m.bus.write_phys(0x1020030, 4, 0x10000);
+            m.bus.write_phys(0x102002c, 4, 0xfffe_0000);
+            m.bus.ram[dst.clone()].fill(0x79);
+            while guest.pc != 0x81c9_1d54 {
+                assert!(guest.instructions < 1000 && guest.faults.is_empty());
+                guest.step(&mut m.bus);
+            }
+            let expected = m.bus.ram[dst.clone()].to_vec();
+            let x = m.bus.read_phys(0x102002c, 4);
+            m.bus.ram[dst.clone()].fill(0x79);
+            m.bus.write_phys(0x102002c, 4, 0xfffe_0000);
+            m.cpu = Cpu::new(pc);
+            m.cpu.gpr = init;
+            assert!(m.try_hook_until(3).is_none());
+            let mut cycles = 0;
+            while m.cpu.pc == pc {
+                let used = m.try_hook_until(150).unwrap() + 1;
+                assert!(used <= 150);
+                cycles += used;
+                assert!(cycles < 1000);
+            }
+            assert_eq!(m.cpu.pc, guest.pc);
+            assert_eq!(m.bus.ram[dst], expected);
+            assert_eq!(m.bus.read_phys(0x102002c, 4), x);
+            for index in [2, 14, 16, 23, 30] {
+                assert_eq!(m.cpu.gpr[index], guest.gpr[index]);
+            }
+            assert_eq!(cycles, guest.instructions);
+        }
+        m.cpu = Cpu::new(0x81c8_59b0);
+        m.cpu.gpr[9] = 0x8100_0000;
+        m.cpu.gpr[14] = 255;
+        m.cpu.gpr[7] = 8;
+        m.bus.load_phys(0x1000000, &[1, 2, 3, 4, 5, 255, 6, 7]);
+        assert_eq!(m.try_hook_until(17), Some(15));
+        assert_eq!(m.try_hook(), Some(23));
+        assert_eq!(m.cpu.gpr[6], 5);
+        assert!(m.try_hook().is_none());
     }
 
     #[test]

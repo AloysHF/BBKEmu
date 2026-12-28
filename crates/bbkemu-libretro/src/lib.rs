@@ -1299,7 +1299,10 @@ pub unsafe extern "C" fn retro_load_game(info: *const RetroGameInfo) -> bool {
                     Machine::boot_t900(&root, save.as_deref())
                 };
                 match booted {
-                    Ok(board) => board,
+                    Ok(mut board) => {
+                        board.sync_pointread_clock();
+                        board
+                    }
                     Err(e) => return fail(&format!("BBKEmu: {e}")),
                 }
             } else if is_jz47x0 {

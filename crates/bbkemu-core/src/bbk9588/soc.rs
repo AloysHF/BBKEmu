@@ -1018,6 +1018,25 @@ impl Soc {
         (self.aic_regs[1] >> 16) & 7 == 0
     }
 
+    /// Q15 output gains. T800 speech is already scaled by its firmware.
+    pub(super) fn playback_gain(&self) -> [i32; 2] {
+        const UNITY: i32 = 1 << 15;
+        if self.board != Board::ModelT900 {
+            return [UNITY; 2];
+        }
+        // Normalize the loudest observed T900 setting to unity. Approximate
+        // the analog output with 1 dB steps below it, once per DMA block.
+        [17, 18].map(|reg| {
+            let level = self.icdc_regs[reg] & 31;
+            let trim = (self.icdc_regs[10] >> ((reg - 17) * 4)) & 15;
+            if level == 31 && trim == 15 {
+                return 0;
+            }
+            let db = level.saturating_sub(12) + trim;
+            (UNITY as f32 * 10f32.powf(-f32::from(db) / 20.)).round() as i32
+        })
+    }
+
     /// Sample rate and channel count of an audio DMA block on this board.
     ///
     /// The T900 takes its rate from the ICDC codec register and its channel
@@ -1329,9 +1348,14 @@ impl Soc {
     fn rtc_write(&mut self, offset: u32, value: u32) {
         match offset & !3 {
             rtc::CONTROL => {
-                // The flag bits are write-one-to-clear; the enables keep their
-                // previous value unless the write names them.
-                let kept = self.rtc_control & !(value & rtc::CONTROL_W1C);
+                // T900 clears pending flags by writing back the register
+                // with just the acknowledged bits cleared.
+                let clear = if self.board == Board::ModelT900 {
+                    !value
+                } else {
+                    value
+                };
+                let kept = self.rtc_control & !(clear & rtc::CONTROL_W1C);
                 self.rtc_control =
                     (kept & !rtc::CONTROL_WRITABLE) | (value & rtc::CONTROL_WRITABLE);
             }
@@ -1361,6 +1385,38 @@ impl Soc {
             _ => {}
         }
         self.sync_rtc_irq();
+    }
+
+    pub(super) fn watchdog_shutdown(&mut self) {
+        self.power_off = true;
+    }
+
+    /// Keep only the battery-backed domain running during hibernation.
+    pub(super) fn standby(&mut self, cycles: u64) -> bool {
+        self.advance_rtc(cycles);
+        self.rtc_wake_control & 1 != 0
+            && self.rtc_control & (rtc::CONTROL_AE | rtc::CONTROL_AF)
+                == rtc::CONTROL_AE | rtc::CONTROL_AF
+    }
+
+    pub(super) fn restart(&mut self, alarm: bool) {
+        let mut fresh = Self::new_for(self.board);
+        fresh.rtc_seconds = self.rtc_seconds;
+        fresh.rtc_fraction = self.rtc_fraction;
+        fresh.rtc_alarm = self.rtc_alarm;
+        fresh.rtc_wake_control = if alarm { 0 } else { self.rtc_wake_control };
+        fresh.rtc_control = self.rtc_control;
+        fresh.rtc_regulator = self.rtc_regulator;
+        fresh.rtc_scratch = self.rtc_scratch;
+        // The linked kernel expects the loader to distinguish a scheduled
+        // cold boot from an ordinary power key reset.
+        if alarm && self.board == Board::ModelT900 && self.rtc_scratch == 0x1234_5679 {
+            fresh.rtc_scratch = 0x1234_5670;
+            fresh.rtc_control &= !rtc::CONTROL_AF;
+        }
+        fresh.rtc_wake_status = if alarm { 1 } else { 2 };
+        fresh.sync_rtc_irq();
+        *self = fresh;
     }
 
     /// Count the RTC's own clock and roll the seconds counter over.
@@ -1659,6 +1715,10 @@ impl Soc {
     /// Port levels with the T900 key matrix overlaid on PC23/PC24.
     fn t900_gpio_matrix(&self, port: usize) -> u32 {
         let mut level = self.gpio_dat[port];
+        // Clearing the IRQ latch must not release the physical power switch.
+        if port == 1 && self.power_hold_cycles != 0 {
+            level &= !(1 << 31);
+        }
         if port != 2 {
             return level;
         }

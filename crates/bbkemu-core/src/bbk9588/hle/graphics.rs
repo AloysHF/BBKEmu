@@ -43,6 +43,119 @@ fn separate(a: &Range<usize>, b: &Range<usize>) -> bool {
 }
 
 impl Machine {
+    // Skip non-opaque mask bytes. Leave the first opaque byte to the guest.
+    pub(super) fn scan_mask(&mut self, budget: u64) -> Option<u64> {
+        let r = &mut self.cpu.gpr;
+        let len = r[7].checked_sub(r[6])?.min((budget / 8).min(4096) as u32);
+        if r[14] != 255 || len == 0 {
+            return None;
+        }
+        let addr = r[9].checked_add(r[6])?;
+        let bytes = &self.bus.ram[buffer(addr, len as usize)?];
+        let n = bytes.iter().position(|&v| v == 255).unwrap_or(bytes.len()) as u32;
+        if n == 0 {
+            return None;
+        }
+        r[3] = addr + n - 1;
+        r[6] += n;
+        r[8] = 1;
+        r[5] = u32::from(r[6] < r[7]);
+        if r[5] == 0 {
+            self.cpu.pc += 32;
+        }
+        Some(u64::from(n) * 8 - 1)
+    }
+
+    // Fixed-point texture coordinates, optional alpha plane, RGB565 destination.
+    // Resume at the next pixel if a peripheral event splits the span.
+    pub(super) fn draw_sprite(&mut self, budget: u64) -> Option<u64> {
+        let r = &mut self.cpu.gpr;
+        let ram = &mut self.bus.ram;
+        let n = r[14];
+        if !(1..=320).contains(&n) || r[17] != 256 || r[29] & 3 != 0 || r[30] & 1 != 0 {
+            return None;
+        }
+        let sp = r[29];
+        let stack = buffer(sp, 0x34)?;
+        let info = buffer(r[22], 0x21)?;
+        let image = word(ram, sp, 0x28)?;
+        if image & 1 != 0 || ram[info.start + 32] != 0 {
+            return None;
+        }
+        let size = word(ram, image, 0)?;
+        let (w, h) = (size & 65535, size >> 16);
+        if w == 0 || h == 0 {
+            return None;
+        }
+        let pixels = w * h;
+        let alpha = r[15];
+        let bytes = pixels.checked_mul(2)?.max(if alpha == 0 {
+            0
+        } else {
+            alpha.checked_add(pixels)?
+        });
+        let src = buffer(image, bytes.checked_add(8)? as usize)?;
+        let dst = buffer(r[30], n as usize * 2)?;
+        if !separate(&dst, &src)
+            || !separate(&dst, &stack)
+            || !separate(&dst, &info)
+            || !separate(&stack, &src)
+            || !separate(&stack, &info)
+        {
+            return None;
+        }
+        let mut x = word(ram, sp, 0x2c)?;
+        let dx = word(ram, sp, 0x30)?;
+        let mut y = r[16];
+        let mut clocks = 0;
+        let mut done = 0;
+        while done < n {
+            let u = (x as i32) >> 16;
+            let v = (y as i32) >> 16;
+            let cost = if alpha == 0 { 36 } else { 70 }
+                + 2 * u64::from(u < w as i32)
+                + u64::from(v < h as i32);
+            if clocks + cost > budget {
+                break;
+            }
+            let idx =
+                (v.clamp(0, h as i32 - 1) as u32 * w + u.clamp(0, w as i32 - 1) as u32) as usize;
+            let a = src.start + 8 + 2 * idx;
+            let out = dst.start + 2 * done as usize;
+            let fg = u16::from_le_bytes([ram[a], ram[a + 1]]);
+            let pixel = if alpha == 0 {
+                r[2] = u32::from(fg);
+                fg
+            } else {
+                let bg = u16::from_le_bytes([ram[out], ram[out + 1]]);
+                let weight = u32::from(ram[src.start + 8 + alpha as usize + idx]);
+                let blend = |mask: u16| {
+                    (((u32::from(bg & mask) * (256 - weight) + u32::from(fg & mask) * weight) >> 8)
+                        as u16)
+                        & mask
+                };
+                blend(0xf800) | blend(0x7e0) | blend(31)
+            };
+            ram[out..out + 2].copy_from_slice(&pixel.to_le_bytes());
+            x = x.wrapping_add(dx);
+            y = y.wrapping_add(r[21]);
+            clocks += cost;
+            done += 1;
+        }
+        if done == 0 {
+            return None;
+        }
+        ram[stack.start + 0x2c..stack.start + 0x30].copy_from_slice(&x.to_le_bytes());
+        r[14] -= done;
+        r[16] = y;
+        r[23] = x;
+        r[30] += 2 * done;
+        if r[14] == 0 {
+            self.cpu.pc = 0x81c9_1d54;
+        }
+        Some(clocks - 1)
+    }
+
     pub(super) fn accelerate(&mut self, op: Accelerator) -> Option<u64> {
         if self.cpu.cp0.interrupt_pending() || self.cpu.cp0.waiting {
             return None;

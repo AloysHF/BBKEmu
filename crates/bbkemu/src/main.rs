@@ -411,6 +411,7 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
+    machine.sync_pointread_clock();
     if machine.emulator().is_some() {
         log::info!("Save file: {}", save_path.display());
     }
@@ -496,6 +497,7 @@ struct App {
     context: Option<Context<Rc<Window>>>,
     surface: Option<Surface<Rc<Window>, Rc<Window>>>,
     next_frame: Instant,
+    pointread_frame: Option<Frame>,
     save_path: PathBuf,
     /// Flash image to write back on exit; only set in dictionary mode.
     flash_path: Option<PathBuf>,
@@ -531,6 +533,7 @@ impl App {
             context: None,
             surface: None,
             next_frame: Instant::now(),
+            pointread_frame: None,
             save_path,
             flash_path,
             audio: None,
@@ -563,7 +566,14 @@ impl App {
         let mut buffer = surface.buffer_mut().map_err(|error| error.to_string())?;
         if let Some(skin) = &self.skin {
             if let Some(machine) = &mut self.machine {
-                skin.render_into_code(&machine.frame(), self.pressed_code, &mut self.skin_buffer);
+                let fresh;
+                let frame = if let Some(frame) = &self.pointread_frame {
+                    frame
+                } else {
+                    fresh = machine.frame();
+                    &fresh
+                };
+                skin.render_into_code(frame, self.pressed_code, &mut self.skin_buffer);
             } else {
                 skin.render_preview(self.pressed_code, &mut self.skin_buffer);
             }
@@ -932,7 +942,9 @@ impl ApplicationHandler for App {
             }
             _ => {}
         }
-        if self.machine.is_none() && previous_key != self.pressed_code {
+        if (self.machine.is_none() || self.model.is_pointread())
+            && previous_key != self.pressed_code
+        {
             if let Some(window) = &self.window {
                 window.request_redraw();
             }
@@ -968,8 +980,25 @@ impl ApplicationHandler for App {
                     output.push(&self.audio_buffer, rate, channels);
                 }
             }
-            if let Some(window) = &self.window {
-                window.request_redraw();
+            // A lesson often keeps the same LCD for several audio blocks.
+            // Avoid rebuilding and presenting the full shell on those frames.
+            let changed = if self.model.is_pointread() && self.skin.is_some() {
+                let frame = machine.frame();
+                let changed = self
+                    .pointread_frame
+                    .as_ref()
+                    .is_none_or(|old| old.pixels != frame.pixels);
+                if changed {
+                    self.pointread_frame = Some(frame);
+                }
+                changed
+            } else {
+                true
+            };
+            if changed {
+                if let Some(window) = &self.window {
+                    window.request_redraw();
+                }
             }
             let period = Duration::from_nanos(16_666_667);
             // Keep the audio clock moving across late redraws. Discard

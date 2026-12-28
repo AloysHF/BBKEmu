@@ -121,6 +121,11 @@ fn pointread_key_code(board: Board9588, key: BbkKey) -> Option<u8> {
             BbkKey::Key6 => 0x07,
             BbkKey::Key7 => 0x01,
             BbkKey::Key8 => 0x0c,
+            BbkKey::EcSw | BbkKey::HomeMenu => 0x02,
+            BbkKey::Help => 0x0a,
+            BbkKey::Zy => crate::bbk9588::hle::T800_PHONETICS,
+            BbkKey::Search => crate::bbk9588::hle::T800_DICTIONARY,
+            BbkKey::G => crate::bbk9588::hle::T800_GAME,
             _ => return None,
         },
         Board9588::ModelT900 => match key {
@@ -472,6 +477,22 @@ impl Machine {
                 } else {
                     key_9588(key).map(Key9588::code)
                 }
+            }
+        }
+    }
+
+    /// Use the host clock in China Standard Time for the Chinese firmware.
+    /// Headless runs skip this call to keep their inputs deterministic.
+    pub fn sync_pointread_clock(&mut self) {
+        if let Some(board) = self.board_9588_mut().filter(|b| b.hle.is_some()) {
+            if let Ok(time) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+                // The T900 calendar displays Unix day N as day N-1.
+                let epoch = if board.soc.borrow().board == Board9588::ModelT900 {
+                    86400
+                } else {
+                    0
+                };
+                board.seed_clock((time.as_secs() + 8 * 3600 + epoch) as u32);
             }
         }
     }

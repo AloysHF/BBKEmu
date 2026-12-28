@@ -320,6 +320,7 @@ pub struct HleState {
     pub disks: [VirtualDisk; 4],
     pub sysinfo: Option<Vec<u8>>,
     pub sysinfo_path: Option<PathBuf>,
+    pub(super) kernel: Vec<u8>,
     media: media::Overlay,
     /// Keys queued for the media overlay's key hook.
     pub key_queue: VecDeque<u32>,
@@ -327,6 +328,7 @@ pub struct HleState {
     pub printf_log: String,
     pub hook_calls: u64,
     pub(super) next_save: u64,
+    pub(super) panel_target: Option<(u64, u32, u32)>,
     pub(super) mic_until: u64,
     pub(super) mic: Option<crate::audio::PcmResampler>,
     pub(super) capture: Vec<(super::dmac::DmaJob, u32, bool)>,
@@ -376,8 +378,18 @@ impl HleState {
         true
     }
 
+    pub(super) fn reset_player(&mut self) {
+        self.media = media::Overlay::Unknown;
+        self.key_queue.clear();
+        self.panel_target = None;
+        self.capture.clear();
+        self.mic = None;
+        self.mic_until = 0;
+    }
+
     pub fn new(firmware: PointReadFirmware) -> Self {
         Self {
+            kernel: firmware.kernel,
             media: media::Overlay::Unknown,
             mplayer: firmware.mplayer,
             engine: firmware.engine,
@@ -388,6 +400,7 @@ impl HleState {
             printf_log: String::new(),
             hook_calls: 0,
             next_save: 336_000_000,
+            panel_target: None,
             mic_until: 0,
             mic: None,
             capture: Vec::new(),
@@ -395,13 +408,18 @@ impl HleState {
     }
 }
 
+/// Frontend shortcuts for the three printed T800 labels below the glass.
+pub const T800_PHONETICS: u8 = 0xf0;
+pub const T800_DICTIONARY: u8 = 0xf1;
+pub const T800_GAME: u8 = 0xf2;
+
 /// Physical address the media overlays are loaded to.
 const OVERLAY_PHYS: u32 = 0x01c0_0020;
 
 impl Machine {
     pub(super) fn save_live_settings(&mut self) {
         use super::soc::Board;
-        let Some(state) = self.hle.as_mut().filter(|s| s.sysinfo_path.is_some()) else {
+        let Some(state) = self.hle.as_mut() else {
             return;
         };
         let (base, signature, tag, pet, slot, size) = match self.soc.borrow().board {
@@ -428,11 +446,33 @@ impl Machine {
     /// for the media overlay's key hook, codes below 14 drive the hardware
     /// keypad, and higher codes arrive as GUI key messages.
     pub fn point_key(&mut self, code: u32, down: bool) {
-        if down {
-            if let Some(state) = self.hle.as_mut() {
-                if state.key_queue.len() < 16 {
-                    state.key_queue.push_back(code);
+        if self.soc.borrow().board == super::soc::Board::ModelT800 {
+            let target = match u8::try_from(code) {
+                Ok(T800_PHONETICS) => Some((0, 5)),
+                Ok(T800_DICTIONARY) => Some((34, 45)),
+                Ok(T800_GAME) => Some((47, 28)),
+                _ => None,
+            };
+            if let Some((x, y)) = target {
+                // The firmware interprets these cells as book text until
+                // the panel has opened. Give it twelve display intervals.
+                if down && self.post_gui_msg(0, 0x10, 0x9d, 0) {
+                    self.post_gui_msg(0, 0x12, 0x9d, 0);
+                    if let Some(state) = self.hle.as_mut() {
+                        state.panel_target = Some((
+                            self.steps + 12 * super::soc::Board::ModelT800.frame_cycles(),
+                            x,
+                            y,
+                        ));
+                    }
                 }
+                return;
+            }
+        }
+        if let Some(state) = self.hle.as_mut().filter(|_| down) {
+            state.panel_target = None;
+            if state.key_queue.len() < 16 {
+                state.key_queue.push_back(code);
             }
         }
         let board = self.soc.borrow().board;
@@ -455,6 +495,9 @@ impl Machine {
 
     /// Report a click on the electromagnetic point board as a board cell.
     pub fn point_board(&mut self, bx: u32, by: u32) {
+        if let Some(state) = self.hle.as_mut() {
+            state.panel_target = None;
+        }
         let bx = bx.min(53);
         let by = by.min(71);
         let wp = (bx << 16) | (by & 0xffff);
@@ -535,18 +578,23 @@ impl Machine {
 
     #[inline]
     pub(super) fn try_hook(&mut self) -> Option<u64> {
+        self.try_hook_until(u64::MAX)
+    }
+
+    #[inline]
+    pub(super) fn try_hook_until(&mut self, budget: u64) -> Option<u64> {
         // Most instruction fetches miss. Reject them with one indexed load.
         let pc = self.cpu.pc;
         if self.hooks.is_empty() || !hook_candidate(pc) {
             return None;
         }
-        self.dispatch_hook(pc)
+        self.dispatch_hook(pc, budget)
     }
 
     #[inline(never)]
-    fn dispatch_hook(&mut self, pc: u32) -> Option<u64> {
+    fn dispatch_hook(&mut self, pc: u32, budget: u64) -> Option<u64> {
         if pc >= 0x81c0_0020 {
-            return self.media_hook(pc);
+            return self.media_hook(pc, budget);
         }
         let index = self
             .hooks

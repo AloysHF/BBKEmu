@@ -1168,6 +1168,39 @@ mod tests {
     }
 
     #[test]
+    fn t800_bezel_targets_are_distinct_from_the_touch_screen() {
+        use bbkemu_core::bbk9588::hle::{T800_DICTIONARY, T800_GAME, T800_PHONETICS};
+        for scale in [1, 4] {
+            let skin = DeviceSkin::code(&bbkemu_core::model::MODEL_T800, scale).unwrap();
+            let d = skin.spec.device;
+            for (x, y, code) in [
+                (1505, 292, 0),
+                (1457, 324, 13),
+                (1520, 335, 12),
+                (1425, 568, T800_PHONETICS),
+                (1468, 568, T800_DICTIONARY),
+                (1512, 568, T800_GAME),
+                (1455, 639, 0),
+                (1503, 668, 10),
+                (1420, 717, 2),
+                (1457, 760, 2),
+                (1424, 797, 5),
+                (1491, 797, 6),
+                (1457, 828, 0x9d),
+                (1430, 880, 4),
+                (1495, 880, 3),
+                (1421, 266, 4),
+                (1528, 204, 3),
+            ] {
+                let x = (x - d.x) * skin.width() / d.width;
+                let y = (y - d.y) * skin.height() / d.height;
+                assert_eq!(skin.panel_point(x, y), None);
+                assert_eq!(skin.hit_test_code(x, y), Some(code), "{scale}x ({x},{y})");
+            }
+        }
+    }
+
+    #[test]
     fn every_point_board_cell_is_reachable_even_at_minimum_scale() {
         use bbkemu_core::model::{MODEL_T800, MODEL_T900};
         for model in [&MODEL_T800, &MODEL_T900] {
