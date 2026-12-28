@@ -58,6 +58,9 @@ CJK_CHARS = (
     "品质时间见变"
     # 6988 media tiles and deck pills: 一键通.
     "一键"
+    # 7xx deck legends and printed captions.
+    "事值其名增它拼提求测程税算计记课醒验帮音说网络载辞典"
+    "段习语例证短复跳找插修删改码字号格空输英汉双解"
 )
 BRAND_CHARS = "步步高朗文4980"
 
@@ -70,6 +73,7 @@ LATIN_CHARS = (
     "".join(chr(c) for c in range(0x20, 0x7F))
     + "·®°±×÷√−¹²³⁴⁵⁶⁷⁸⁹⁰ˣⁿ⁻πʸ"
     + "‘’“”"
+    + "▪▲△▶▼▽◀●■○◆◇"
 )
 
 # (char, size) -> (face, file); brand face wins for brand-sized CJK glyphs.

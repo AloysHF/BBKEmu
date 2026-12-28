@@ -50,7 +50,7 @@ struct Cli {
     fullscreen: bool,
 
     /// Firmware models: 4980, 4988, 5980, 6988, 7980, 9188, 9288, 9288S, 9288T, 9388, 9588, 9688, A100, T800, T900.
-    /// Shell previews: 3288, 3289, 3680, 3980, 3988, 4668, 4680, 5988, 6980, 717, 739.
+    /// Shell previews: 3288, 3289, 3680, 3980, 3988, 4668, 4680, 5988, 6980, 717, 739, 757.
     #[arg(short, long, default_value = "4980")]
     model: String,
 
