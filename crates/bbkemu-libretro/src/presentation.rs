@@ -164,14 +164,23 @@ impl Presentation {
         }
     }
 
-    /// Resolve a pointer position (0..65535 on both axes) to a cell on the
-    /// electromagnetic point board, when the full shell is shown.
-    pub(super) fn point_board(&self, x: usize, y: usize) -> Option<(u32, u32)> {
+    pub(super) fn panel_key(&self, x: i16, y: i16) -> Option<u8> {
         if self.shell_mode != ShellMode::Full {
             return None;
         }
         let (w, h) = self.size_for(self.shell_mode);
-        let point = (x * w / 65536, y * h / 65536);
+        self.skin
+            .hit_test_code(pointer_pixel(x, w)?, pointer_pixel(y, h)?)
+    }
+
+    /// Resolve a pointer position to a cell on the
+    /// electromagnetic point board, when the full shell is shown.
+    pub(super) fn point_board(&self, x: i16, y: i16) -> Option<(u32, u32)> {
+        if self.shell_mode != ShellMode::Full {
+            return None;
+        }
+        let (w, h) = self.size_for(self.shell_mode);
+        let point = (pointer_pixel(x, w)?, pointer_pixel(y, h)?);
         self.skin.point_board(point.0, point.1)
     }
 
@@ -234,15 +243,10 @@ impl Presentation {
         (0..MAX_TOUCH_POINTS)
             .take_while(|&index| read(0, RETRO_DEVICE_POINTER, index, POINTER_PRESSED) != 0)
             .find_map(|index| {
-                let x = pointer_pixel(
+                self.panel_key(
                     read(0, RETRO_DEVICE_POINTER, index, POINTER_X),
-                    self.skin.width(),
-                )?;
-                let y = pointer_pixel(
                     read(0, RETRO_DEVICE_POINTER, index, POINTER_Y),
-                    self.skin.height(),
-                )?;
-                self.skin.hit_test_code(x, y)
+                )
             })
     }
 
@@ -299,6 +303,25 @@ mod tests {
         assert_eq!(shell_mode_for(Some(c"enabled")), ShellMode::Full);
         assert_eq!(shell_mode_for(Some(c"disabled")), ShellMode::LcdOnly);
         assert_eq!(shell_mode_for(Some(c"other")), ShellMode::Full);
+    }
+
+    #[test]
+    fn pointread_keys_only_hit_in_full_shell() {
+        use bbkemu_core::model::{MODEL_T800, MODEL_T900};
+        for (model, x, y, w, h, code) in [
+            (&MODEL_T800, 1477, 285, 1537, 962, 0),
+            (&MODEL_T900, 1337, 841, 1551, 945, 10),
+        ] {
+            let skin = DeviceSkin::code(model, DEFAULT_DEVICE_SCALE).unwrap();
+            let mut p = Presentation::with_skin(skin, ShellMode::Full);
+            let (x, y) = (
+                (x * 65534 / w - 32767) as i16,
+                (y * 65534 / h - 32767) as i16,
+            );
+            assert_eq!(p.panel_key(x, y), Some(code), "{}", model.id);
+            p.shell_mode = ShellMode::LcdOnly;
+            assert_eq!(p.panel_key(x, y), None);
+        }
     }
 
     #[test]

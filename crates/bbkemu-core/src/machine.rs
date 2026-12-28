@@ -38,6 +38,13 @@ pub struct Machine {
     panel: PanelKeys,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PointSource {
+    Keyboard(BbkKey),
+    Pad(u8),
+    Pointer,
+}
+
 // Keyboard events and the skin or RetroPad can hold the same GPIO.
 #[derive(Default)]
 struct PanelKeys {
@@ -45,9 +52,56 @@ struct PanelKeys {
     buttons: u8,
     /// Firmware key code currently held on a point-reading board.
     pointread: Option<u8>,
+    contacts: Vec<(PointSource, u8)>,
+    scan_frames: [u8; 14],
 }
 
 impl PanelKeys {
+    fn held(&self, code: u8) -> bool {
+        self.contacts.iter().any(|&(_, c)| c == code)
+    }
+
+    fn set_contact(&mut self, board: &mut Bbk9588, source: PointSource, code: Option<u8>) {
+        if let Some(i) = self.contacts.iter().position(|&(s, _)| s == source) {
+            if Some(self.contacts[i].1) == code {
+                return;
+            }
+            let (_, old) = self.contacts.swap_remove(i);
+            if !self.held(old) && self.scan_frames.get(old as usize).copied().unwrap_or(0) == 0 {
+                press_pointread(board, old, false);
+            }
+        }
+        let Some(code) = code else { return };
+        if !self.held(code) {
+            // Keep even a sub-frame tap visible through the firmware's
+            // debounce scans. Power and GUI commands are edge-triggered.
+            if let Some(frames) = self.scan_frames.get_mut(code as usize) {
+                if *frames == 0 {
+                    press_pointread(board, code, true);
+                }
+                *frames = if board.soc.borrow().board == Board9588::ModelT800 {
+                    2
+                } else {
+                    7
+                };
+            } else {
+                press_pointread(board, code, true);
+            }
+        }
+        self.contacts.push((source, code));
+    }
+
+    fn finish_frame(&mut self, board: &mut Bbk9588) {
+        for i in 0..self.scan_frames.len() {
+            if self.scan_frames[i] > 0 {
+                self.scan_frames[i] -= 1;
+                if self.scan_frames[i] == 0 && !self.held(i as u8) {
+                    press_pointread(board, i as u8, false);
+                }
+            }
+        }
+    }
+
     fn update(&mut self, board: &mut Bbk9588, keyboard: bool, key: Key9588, down: bool) {
         let mask = 1 << key.code();
         let before = self.keyboard | self.buttons;
@@ -408,7 +462,10 @@ impl Machine {
             Board::B7980(board) => board.run_frame(),
             Board::B9188(b) => b.run_frame(),
             Board::Epson(b) => b.run_frame(),
-            Board::Jz9588(board) => board.run_frame(),
+            Board::Jz9588(board) => {
+                board.run_frame();
+                self.panel.finish_frame(board);
+            }
         }
     }
 
@@ -565,15 +622,44 @@ impl Machine {
         }
     }
 
+    /// Track individual RetroPad buttons even when their mappings overlap.
+    pub fn set_pointread_pad(&mut self, button: u8, key: BbkKey, down: bool) {
+        let code = if down { self.key_code(key) } else { None };
+        self.set_point_source(PointSource::Pad(button), code);
+    }
+
+    pub fn set_pointread_pointer(&mut self, code: Option<u8>) {
+        self.set_point_source(PointSource::Pointer, code);
+    }
+
+    pub fn pointread_pointer(&self) -> Option<u8> {
+        self.panel
+            .contacts
+            .iter()
+            .find(|(s, _)| *s == PointSource::Pointer)
+            .map(|&(_, code)| code)
+    }
+
+    fn set_point_source(&mut self, source: PointSource, code: Option<u8>) {
+        if let Board::Jz9588(board) = &mut self.board {
+            if board.soc.borrow().board.is_pointread() {
+                self.panel.set_contact(board, source, code);
+            }
+        }
+    }
+
+    pub fn release_pointread_inputs(&mut self) {
+        while let Some(&(source, _)) = self.panel.contacts.last() {
+            self.set_point_source(source, None);
+        }
+    }
+
     /// Drive a JZ47x0 keyboard contact independently of the skin or joypad.
     pub fn set_panel_keyboard(&mut self, key: BbkKey, down: bool) {
         if let Board::Jz9588(board) = &self.board {
             if board.soc.borrow().board.is_pointread() {
-                if down {
-                    self.key_down(key);
-                } else if let Some(code) = self.key_code(key) {
-                    self.key_up_code(code);
-                }
+                let code = if down { self.key_code(key) } else { None };
+                self.set_point_source(PointSource::Keyboard(key), code);
                 return;
             }
         }
@@ -1058,6 +1144,43 @@ mod tests {
         assert!(!held(&machine, Key9588::Right));
     }
     #[test]
+    #[ignore = "requires BBKEMU_SYSTEM_DIR with both point-reading firmwares and settings"]
+    fn pointread_subframe_taps_reach_firmware_volume_controls() {
+        let root = std::path::PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());
+        for t800 in [true, false] {
+            let (mut m, volume) = if t800 {
+                (Machine::boot_t800(&root, None).unwrap(), 0x896280 + 0x1bc)
+            } else {
+                (Machine::boot_t900(&root, None).unwrap(), 0xa712a0 + 0x1b4)
+            };
+            let mut pcm = Vec::new();
+            for _ in 0..1200 {
+                m.run_frame();
+                pcm.clear();
+                m.take_audio(&mut pcm);
+            }
+            let before = m.board_9588().unwrap().bus.ram[volume];
+            // The T800 stores attenuation, the T900 stores gain.
+            let code = match (t800, before == 0) {
+                (true, true) | (false, false) => 4,
+                (true, false) => 3,
+                (false, true) => 0,
+            };
+            m.set_pointread_pointer(Some(code));
+            m.set_pointread_pointer(None);
+            for _ in 0..40 {
+                m.run_frame();
+            }
+            assert_ne!(
+                m.board_9588().unwrap().bus.ram[volume],
+                before,
+                "{}",
+                m.model().id
+            );
+        }
+    }
+
+    #[test]
     fn pointread_machines_route_panel_keys_and_touch() {
         use crate::bbk9588::hle::PointReadFirmware;
         use crate::bbk9588::soc::{sadc, SADC_BASE};
@@ -1094,6 +1217,25 @@ mod tests {
         let mut m = test_machine(crate::bbk9588::soc::Board::ModelT900);
         assert_eq!(m.model().id, "T900");
         let soc = m.board_9588().unwrap().soc.clone();
+        m.set_panel_keyboard(BbkKey::Up, true);
+        m.set_pointread_pad(4, BbkKey::Up, true);
+        m.set_pointread_pointer(Some(0));
+        m.set_panel_keyboard(BbkKey::Up, false);
+        m.set_pointread_pointer(None);
+        for _ in 0..8 {
+            m.set_pointread_pad(4, BbkKey::Up, true);
+            m.run_frame();
+        }
+        assert_eq!(soc.borrow().key_matrix_state & 1, 0);
+        m.set_pointread_pad(4, BbkKey::Up, false);
+        assert_eq!(soc.borrow().key_matrix_state & 1, 1);
+        m.set_pointread_pad(2, BbkKey::Key2, true);
+        m.set_pointread_pad(2, BbkKey::Key2, false);
+        for _ in 0..7 {
+            assert_eq!(soc.borrow().key_matrix_state & (1 << 10), 0);
+            m.run_frame();
+        }
+        assert_ne!(soc.borrow().key_matrix_state & (1 << 10), 0);
         m.key_down(BbkKey::Up);
         assert_eq!(
             soc.borrow().key_matrix_state & 1,

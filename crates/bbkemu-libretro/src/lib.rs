@@ -1465,6 +1465,29 @@ pub unsafe extern "C" fn retro_load_game(info: *const RetroGameInfo) -> bool {
         ];
 
         if let Some(env_cb) = ENVIRONMENT_CB {
+            let buttons = pointread_buttons(bbk_model);
+            let mut descriptors = Vec::new();
+            let inputs = if buttons.is_empty() {
+                &inputs[..]
+            } else {
+                for &(id, _, label) in buttons {
+                    descriptors.push(RetroInputDescriptor {
+                        port: 0,
+                        device: RETRO_DEVICE_JOYPAD,
+                        index: 0,
+                        id: id as u32,
+                        description: label.as_ptr(),
+                    });
+                }
+                descriptors.push(RetroInputDescriptor {
+                    port: 0,
+                    device: 0,
+                    index: 0,
+                    id: 0,
+                    description: std::ptr::null(),
+                });
+                &descriptors[..]
+            };
             env_cb(
                 RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS,
                 inputs.as_ptr() as *mut c_void,
@@ -1568,10 +1591,54 @@ pub extern "C" fn retro_unload_game() {
             JOYPAD_PRESSED = -1;
             JOYPAD_REPEAT = 0;
             POINTER_HELD = false;
+            #[cfg(not(target_os = "emscripten"))]
+            {
+                POINTER_KEY = None;
+            }
             POINTREAD_PCM = Vec::new();
             RESAMPLER = None;
         }
     });
+}
+
+/// RetroPad ids, semantic keys and frontend labels for the study panels.
+fn pointread_buttons(model: &BbkModel) -> &'static [(usize, BbkKey, &'static CStr)] {
+    use BbkKey::*;
+    match model.id {
+        "T800" => &[
+            (0, Exit, c"菜单"),
+            (1, Key2, c"跟读"),
+            (2, Key3, c"辅导"),
+            (3, B, c"换书"),
+            (4, Up, c"音量+"),
+            (5, Down, c"音量-"),
+            (6, Left, c"上一页"),
+            (7, Right, c"下一页"),
+            (8, Enter, c"确定"),
+            (9, Key1, c"学习"),
+            (10, PgUp, c"上一页"),
+            (11, PgDn, c"下一页"),
+            (12, Key4, c"听力"),
+            (13, Key5, c"听写"),
+            (15, P, c"宠物"),
+        ],
+        "T900" => &[
+            (0, Exit, c"菜单"),
+            (1, Key1, c"学习"),
+            (2, Key2, c"听课文"),
+            (3, Key3, c"听写"),
+            (4, Up, c"音量+"),
+            (5, Down, c"音量-"),
+            (8, Enter, c"重读"),
+            (9, Key4, c"背单词"),
+            (10, Key5, c"测验"),
+            (11, Key6, c"发音练习"),
+            (12, Key7, c"早晚听"),
+            (13, Key8, c"家长助手"),
+            (15, B, c"选书"),
+        ],
+        _ => &[],
+    }
 }
 
 /// Default joypad button to BBK key mapping (A4980)
@@ -1620,28 +1687,10 @@ unsafe fn apply_joypad_remapping_for_model(model: &BbkModel) {
         JOYK[9] = BbkKey::Space; // X -> SPACE
         JOYK[12] = BbkKey::Input; // L2 -> 输入法
         JOYK[13] = BbkKey::Zy; // R2 -> 中英
-    } else if model.id == model::MODEL_T800.id {
-        // T800: B opens the menu, directions are volume and page turns, A
-        // confirms; the remaining buttons carry the study keys.
-        JOYK[1] = BbkKey::Key2; // Y -> 跟读
-        JOYK[2] = BbkKey::Key3; // SELECT -> 辅导
-        JOYK[3] = BbkKey::B; // START -> 换书
-        JOYK[9] = BbkKey::Key1; // X -> 学习
-        JOYK[12] = BbkKey::Key4; // L2 -> 听力
-        JOYK[13] = BbkKey::Key5; // R2 -> 听写
-        JOYK[15] = BbkKey::P; // R3 -> 宠物
-    } else if model.id == model::MODEL_T900.id {
-        // T900: B opens the panel menu, Up/Down are volume, A repeats; the
-        // face buttons carry the study keys.
-        JOYK[1] = BbkKey::Key1; // Y -> 学习
-        JOYK[2] = BbkKey::Key2; // SELECT -> 听课文
-        JOYK[3] = BbkKey::Key3; // START -> 听写
-        JOYK[9] = BbkKey::Key4; // X -> 背单词
-        JOYK[10] = BbkKey::Key5; // L -> 测验
-        JOYK[11] = BbkKey::Key6; // R -> 发音练习
-        JOYK[12] = BbkKey::Key7; // L2 -> 早晚听
-        JOYK[13] = BbkKey::Key8; // R2 -> 家长助手
-        JOYK[15] = BbkKey::B; // R3 -> 选书
+    } else {
+        for &(i, key, _) in pointread_buttons(model) {
+            JOYK[i] = key;
+        }
     }
 }
 
@@ -1663,6 +1712,16 @@ static mut RESAMPLER: Option<PcmResampler> = None;
 /// Sample each panel contact. The firmware handles held directions.
 unsafe fn update_panel_pad(machine: &mut Machine, down: impl Fn(u32) -> bool) -> i32 {
     let mut pressed = -1;
+    if machine.model().is_pointread() {
+        for &(i, key, _) in pointread_buttons(machine.model()) {
+            let active = down(i as u32);
+            machine.set_pointread_pad(i as u8, key, active);
+            if active {
+                pressed = i as i32;
+            }
+        }
+        return pressed;
+    }
     for i in [0, 4, 5, 6, 7, 8] {
         let key = JOYK[i];
         if down(i as u32) {
@@ -1709,6 +1768,7 @@ pub extern "C" fn retro_run() {
                 #[cfg(not(target_os = "emscripten"))]
                 let pointer_key = PRESENTATION
                     .as_ref()
+                    .filter(|_| !machine.model().is_pointread())
                     .and_then(|presentation| presentation.poll_pointer(INPUT_STATE_CB));
                 #[cfg(not(target_os = "emscripten"))]
                 let pointer_key = {
@@ -1735,14 +1795,18 @@ pub extern "C" fn retro_run() {
                         const POINTER: u32 = 6;
                         let pressed = input_cb(0, POINTER, 0, 2) != 0;
                         let (point, board) = if pressed {
-                            let axis = |id| (input_cb(0, POINTER, 0, id) as i32 + 32768) as usize;
+                            let axis = |id| input_cb(0, POINTER, 0, id);
                             let (x, y) = (axis(0), axis(1));
                             #[cfg(not(target_os = "emscripten"))]
                             let point = PRESENTATION.as_ref().and_then(|p| p.panel_point(x, y));
                             #[cfg(target_os = "emscripten")]
                             let point = Some((
-                                x * machine.model().lcd_width as usize / 65536,
-                                y * machine.model().lcd_height as usize / 65536,
+                                (i32::from(x) + 32768) as usize
+                                    * machine.model().lcd_width as usize
+                                    / 65536,
+                                (i32::from(y) + 32768) as usize
+                                    * machine.model().lcd_height as usize
+                                    / 65536,
                             ));
                             // Outside the screen on a point-reading board, the
                             // pointer is the pen on the two book pages.
@@ -1751,14 +1815,28 @@ pub extern "C" fn retro_run() {
                                 && machine.model().is_pointread()
                                 && !POINTER_HELD
                             {
-                                PRESENTATION.as_ref().and_then(|p| p.point_board(x, y))
+                                PRESENTATION.as_ref().and_then(|p| {
+                                    if let Some(code) = p.panel_key(x, y) {
+                                        machine.set_pointread_pointer(Some(code));
+                                        None
+                                    } else {
+                                        p.point_board(x, y)
+                                    }
+                                })
                             } else {
                                 None
                             };
                             #[cfg(target_os = "emscripten")]
                             let board = None;
-                            (point, board)
+                            if machine.pointread_pointer().is_some() {
+                                (None, None)
+                            } else {
+                                (point, board)
+                            }
                         } else {
+                            if POINTER_HELD {
+                                machine.set_pointread_pointer(None);
+                            }
                             (None, None)
                         };
                         machine.set_touch(point);
@@ -1838,7 +1916,7 @@ pub extern "C" fn retro_run() {
                     let pointer_code = POINTER_KEY;
                     #[cfg(target_os = "emscripten")]
                     let pointer_code: Option<u8> = None;
-                    pointer_code.or_else(|| {
+                    pointer_code.or(machine.pointread_pointer()).or_else(|| {
                         (JOYPAD_PRESSED >= 0)
                             .then(|| machine.key_code(JOYK[JOYPAD_PRESSED as usize]))
                             .flatten()
@@ -2166,6 +2244,25 @@ pub extern "C" fn retro_get_memory_size(id: u32) -> usize {
             }
         }
     })
+}
+
+#[test]
+#[ignore = "requires BBKEMU_SYSTEM_DIR with both point-reading firmwares"]
+fn pointread_pad_polls_study_keys_once_per_press() {
+    let root = std::path::PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());
+    for t800 in [true, false] {
+        let (mut m, button, code) = if t800 {
+            (Machine::boot_t800(&root, None).unwrap(), 13, 8)
+        } else {
+            (Machine::boot_t900(&root, None).unwrap(), 2, 10)
+        };
+        for _ in 0..12 {
+            let pressed = unsafe { update_panel_pad(&mut m, |i| i == button) };
+            assert_eq!(pressed, button as i32);
+        }
+        let queue = &m.board_9588().unwrap().hle.as_ref().unwrap().key_queue;
+        assert_eq!(queue.iter().copied().collect::<Vec<_>>(), [code]);
+    }
 }
 
 #[cfg(test)]

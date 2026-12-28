@@ -682,7 +682,11 @@ impl App {
         if let Some(code) = skin.hit_test_code(x as usize, y as usize) {
             log::debug!("virtual key press: code {code}");
             if let Some(machine) = &mut self.machine {
-                machine.key_down_code(code);
+                if self.model.is_pointread() {
+                    machine.set_pointread_pointer(Some(code));
+                } else {
+                    machine.key_down_code(code);
+                }
             }
             self.pressed_code = Some(code);
             self.mouse_code = Some(code);
@@ -705,6 +709,7 @@ impl App {
         if let Some(machine) = &mut self.machine {
             machine.set_touch(None);
             match code {
+                Some(_) if self.model.is_pointread() => machine.set_pointread_pointer(None),
                 Some(code) => machine.key_up_code(code),
                 None if !machine.is_jz47x0() => machine.key_up(),
                 None => {}
@@ -870,7 +875,14 @@ impl ApplicationHandler for App {
                     }
                 }
             }
-            WindowEvent::Focused(false) if self.dragging_panel => {
+            WindowEvent::Focused(false) if self.dragging_panel || self.model.is_pointread() => {
+                if self.model.is_pointread() {
+                    self.pressed_code = None;
+                    self.mouse_code = None;
+                    if let Some(machine) = &mut self.machine {
+                        machine.release_pointread_inputs();
+                    }
+                }
                 self.dragging_panel = false;
                 self.release_key(None);
             }
