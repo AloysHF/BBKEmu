@@ -37,6 +37,7 @@ const RETRO_ENVIRONMENT_SET_KEYBOARD_CALLBACK: u32 = 12;
 const RETRO_ENVIRONMENT_GET_VARIABLE: u32 = 15;
 const RETRO_ENVIRONMENT_SET_VARIABLES: u32 = 16;
 const RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE: u32 = 17;
+const RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME: u32 = 18;
 #[cfg(not(target_os = "emscripten"))]
 const RETRO_ENVIRONMENT_GET_LOG_INTERFACE: u32 = 27;
 const RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY: u32 = 31;
@@ -842,6 +843,16 @@ pub extern "C" fn retro_set_environment(cb: RetroEnvironmentT) {
             env_cb(
                 RETRO_ENVIRONMENT_SET_VARIABLES,
                 CORE_OPTION_VARIABLES.as_ptr() as *mut c_void,
+            );
+
+            // All models can boot their firmware without a `.gam` card, and
+            // the A100 has no game-card slot at all. RetroArch decides whether
+            // a core can start without content from this call, not from the
+            // `supports_no_game` field in the core info file.
+            let supports_no_game = true;
+            env_cb(
+                RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME,
+                &supports_no_game as *const bool as *mut c_void,
             );
         }
     });
@@ -2074,14 +2085,22 @@ mod save_state_tests {
 mod a100_load_tests {
     use super::*;
     use std::ffi::CString;
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     use std::sync::OnceLock;
 
     static SYSTEM_DIR: OnceLock<CString> = OnceLock::new();
     static SAVE_DIR: OnceLock<CString> = OnceLock::new();
+    static SUPPORT_NO_GAME_CALLS: AtomicU32 = AtomicU32::new(0);
+    static SUPPORT_NO_GAME_VALUE: AtomicBool = AtomicBool::new(false);
 
     unsafe extern "C" fn env_cb(cmd: u32, data: *mut c_void) -> bool {
         match cmd {
             RETRO_ENVIRONMENT_SET_PIXEL_FORMAT | RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS => true,
+            RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME => {
+                SUPPORT_NO_GAME_VALUE.store(*(data as *const bool), Ordering::SeqCst);
+                SUPPORT_NO_GAME_CALLS.fetch_add(1, Ordering::SeqCst);
+                true
+            }
             RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY => {
                 let Some(dir) = SYSTEM_DIR.get() else {
                     return false;
@@ -2111,6 +2130,20 @@ mod a100_load_tests {
             }
             _ => false,
         }
+    }
+
+    #[test]
+    #[allow(static_mut_refs)]
+    fn declares_contentless_support_in_retro_set_environment() {
+        retro_set_environment(Some(env_cb));
+        assert!(
+            SUPPORT_NO_GAME_CALLS.load(Ordering::SeqCst) > 0,
+            "retro_set_environment must notify the frontend about contentless support"
+        );
+        assert!(
+            SUPPORT_NO_GAME_VALUE.load(Ordering::SeqCst),
+            "the core must opt in to running without content"
+        );
     }
 
     #[test]

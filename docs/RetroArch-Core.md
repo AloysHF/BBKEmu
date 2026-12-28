@@ -39,6 +39,13 @@ in `system/bbkemu/5980/`. Select **5980** before loading content.
 Start the core without content for [dictionary mode](Standalone-Emulator.md#the-5980-dictionary)
 or load a `.gam` file. Reload the core after changing the model.
 
+## Controls
+
+Every model can be started without content: the core advertises
+`RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME`, so **Load Core > BBKEmu** boots the
+selected model's firmware directly (useful for the dictionary and newer
+systems, and required by the A100).
+
 ## Mobile Platforms
 
 The same libretro core architecture is available on mobile platforms, with
