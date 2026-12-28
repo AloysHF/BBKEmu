@@ -243,6 +243,19 @@ pub const MODEL_717: BbkModel = BbkModel {
     panel_shades: [0x003E_4E43, 0x0010_1410, 0, 0],
 };
 
+/// BBK BA739. A blue-rimmed monochrome flip-top dictionary with a measured
+/// shell and no emulated board.
+pub const MODEL_739: BbkModel = BbkModel {
+    id: "739",
+    name: "BA739",
+    lcd_width: 159,
+    lcd_height: 96,
+    bank_sys_d: 0,
+    entry_point: 0,
+    // Sampled from the unpowered glass in res/739.png.
+    panel_shades: [0x00A5_B9B1, 0x0010_1410, 0, 0],
+};
+
 /// BBK 6988 with a landscape four-shade panel.
 pub const MODEL_6988: BbkModel = BbkModel {
     id: "6988",
@@ -358,7 +371,17 @@ impl BbkModel {
     pub fn is_shell_only(&self) -> bool {
         matches!(
             self.id,
-            "3288" | "3289" | "3680" | "3980" | "3988" | "4668" | "4680" | "5988" | "6980" | "717"
+            "3288"
+                | "3289"
+                | "3680"
+                | "3980"
+                | "3988"
+                | "4668"
+                | "4680"
+                | "5988"
+                | "6980"
+                | "717"
+                | "739"
         )
     }
 
@@ -398,6 +421,7 @@ pub fn from_id(id: &str) -> Option<&'static BbkModel> {
         "6980" => Some(&MODEL_6980),
         "6988" => Some(&MODEL_6988),
         "717" => Some(&MODEL_717),
+        "739" => Some(&MODEL_739),
         "9188" => Some(&MODEL_9188),
         "9288" => Some(&MODEL_9288),
         "9288S" | "9288s" => Some(&MODEL_9288S),
