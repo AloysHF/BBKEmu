@@ -25,6 +25,7 @@ pub enum Accelerator {
     PortraitRow,
     LandscapeRow,
     AudioWait,
+    CalibrationWait,
 }
 
 fn buffer(addr: u32, len: usize) -> Option<Range<usize>> {
@@ -164,6 +165,15 @@ impl Machine {
         let ram = &mut self.bus.ram;
         let pc = self.cpu.pc;
         let clocks = match op {
+            Accelerator::CalibrationWait => {
+                // Each corner polls the same pen flag with interrupts enabled.
+                // Resume before entering the firmware's critical section.
+                if self.cpu.cp0.status() & 0x407 != 0x401 || ram[0x89_61c0] != 0 {
+                    return None;
+                }
+                self.cpu.cp0.waiting = true;
+                return Some(0);
+            }
             Accelerator::AudioWait => {
                 // The T800 loops on a byte set by the playback interrupt.
                 // Wake at the same load so the guest rechecks the flag.

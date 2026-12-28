@@ -1159,6 +1159,66 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires BBKEMU_SYSTEM_DIR with both point-reading firmwares"]
+    fn pointread_first_boot_accepts_four_corners_and_plays_audio() {
+        let root = std::path::PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());
+        for t800 in [true, false] {
+            let model = if t800 {
+                &crate::model::MODEL_T800
+            } else {
+                &crate::model::MODEL_T900
+            };
+            let mut fw = crate::firmware::load_pointread(&root, model, None).unwrap();
+            fw.sysinfo = None;
+            let mut machine = if t800 {
+                Machine::new_t800(fw)
+            } else {
+                Machine::new_t900(fw)
+            }
+            .unwrap();
+            let (right, bottom) = if t800 { (230, 310) } else { (310, 230) };
+            let mut pcm = Vec::new();
+            let mut voiced = false;
+            for i in 0..400 {
+                if i == 50 {
+                    assert!(
+                        machine.cpu.instructions < 50_000_000,
+                        "busy calibration wait on {}",
+                        model.id
+                    );
+                }
+                for (j, (x, y)) in [(10, 10), (right, 10), (right, bottom), (10, bottom)]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let at = 50 + j * 32;
+                    if i == at || i == at + 8 {
+                        let (x, y) = if t800 {
+                            (3940 - x * 3700 / 240, 50 + y * 3260 / 320)
+                        } else {
+                            (302 + y * 3250 / 220, 3907 - x * 3200 / 300)
+                        };
+                        machine.set_touch(x, y, i == at);
+                    }
+                }
+                machine.run_frame();
+                pcm.clear();
+                machine.take_audio(&mut pcm);
+                voiced |= pcm.iter().any(|v| v.unsigned_abs() > 100);
+            }
+            let settings = machine.hle.as_ref().unwrap().sysinfo.as_ref().unwrap();
+            let (offset, tag) = if t800 {
+                (0x550, b"EEBBK_T800")
+            } else {
+                (0x490, b"EEBBK_T900")
+            };
+            assert_eq!(&settings[offset..offset + 10], tag);
+            assert!(voiced, "silent after calibration on {}", model.id);
+            assert!(machine.cpu.faults.is_empty());
+        }
+    }
+
+    #[test]
     #[ignore = "requires BBKEMU_SYSTEM_DIR with the T800 firmware"]
     fn t800_real_firmware_boots_and_animates_the_splash() {
         let root = std::path::PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());

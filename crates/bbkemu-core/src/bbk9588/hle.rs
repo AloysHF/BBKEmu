@@ -49,6 +49,10 @@ pub const T800_HOOKS: &[(u32, Hook)] = &[
     (0x8000_5fdc, Hook::Printf),
     (0x8000_6f68, Hook::Accelerate(Accelerator::Fill)),
     (0x8000_6fbc, Hook::Accelerate(Accelerator::Copy)),
+    (0x8001_1404, Hook::Accelerate(Accelerator::CalibrationWait)),
+    (0x8001_16f8, Hook::Accelerate(Accelerator::CalibrationWait)),
+    (0x8001_19c4, Hook::Accelerate(Accelerator::CalibrationWait)),
+    (0x8001_1c98, Hook::Accelerate(Accelerator::CalibrationWait)),
     (0x8005_c098, Hook::LoadAvi),
     (0x8005_c1d8, Hook::LoadFlash),
     (0x800e_6e60, Hook::OverlayGetKey),
@@ -601,6 +605,30 @@ impl Machine {
             .binary_search_by_key(&pc, |&(address, _)| address)
             .ok()?;
         match self.hooks[index].1 {
+            Hook::Udelay
+                if (1000..=50_000).contains(&self.cpu.gpr[4])
+                    && self.soc.borrow().touch_down
+                    && self.cpu.cp0.status() & 0x407 == 0x401 =>
+            {
+                // Leave the delay at its entry point across ADC interrupts.
+                // The caller-saved argument counts the remaining microseconds.
+                if self.cpu.cp0.interrupt_pending() {
+                    return None;
+                }
+                let remaining = self.cpu.gpr[4];
+                let available = budget.min(self.cpu.cp0.cycles_to_compare());
+                let used = (available / 336).min(u64::from(remaining)) as u32;
+                if used == remaining {
+                    self.cpu.return_from_hook();
+                } else {
+                    self.cpu.gpr[4] = remaining - used;
+                }
+                Some(if used == 0 {
+                    available.saturating_sub(1)
+                } else {
+                    u64::from(used) * 336 - 1
+                })
+            }
             Hook::Accelerate(op) => self.accelerate(op),
             hook => Some(self.call_hook(hook)),
         }
@@ -711,6 +739,12 @@ impl Machine {
                 let ok = match state.sysinfo.as_ref() {
                     Some(settings) if settings.len() >= 2048 => {
                         self.write_guest_bytes(buffer, &settings[..2048])
+                    }
+                    None if self.soc.borrow().board == super::soc::Board::ModelT900 => {
+                        // An uninitialized settings block otherwise boots muted.
+                        let mut defaults = [0; 2048];
+                        defaults[0x1b4] = 9;
+                        self.write_guest_bytes(buffer, &defaults)
                     }
                     _ => false,
                 };

@@ -383,6 +383,7 @@ The 9388 and 9588 boot from NAND. The 9688 starts the recovery kernel.
 The T800 and T900 run their linked RTOS kernel on the same XBurst core with a
 keypad expander or matrix and a colour touch panel; NAND, settings and overlay
 loads are serviced by host traps and written to copy-on-write volumes.
+Without `sysinfo.bin`, tap the four corner crosses to calibrate the LCD.
 The T800 bezel shortcuts open phonetics, the dictionary and a knowledge game.
 The T900 firmware can start AVI lessons and IWF animations with audio.
 For scheduled listening, keep the emulator running after switching off the
