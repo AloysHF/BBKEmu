@@ -385,6 +385,7 @@ keypad expander or matrix and a colour touch panel; NAND, settings and overlay
 loads are serviced by host traps and written to copy-on-write volumes.
 Without `sysinfo.bin`, tap the four corner crosses to calibrate the LCD.
 The T800 bezel shortcuts open phonetics, the dictionary and a knowledge game.
+Desktop playback uses a shorter 40 ms buffer for T900 22,050 Hz mono speech.
 The T900 firmware can start AVI lessons and IWF animations with audio.
 For scheduled listening, keep the emulator running after switching off the
 virtual device. Interactive sessions initialize the clock to UTC+8.

@@ -25,7 +25,7 @@ pub struct AudioOutput {
 impl AudioOutput {
     /// Open the default output device. Errors are reported as text so the
     /// caller can fall back to running silently.
-    pub fn start() -> Result<Self, String> {
+    pub fn start(t900: bool) -> Result<Self, String> {
         let host = cpal::default_host();
         let device = host
             .default_output_device()
@@ -39,13 +39,13 @@ impl AudioOutput {
         // lock collision must never silence a whole device buffer.
         let (sender, receiver) = sync_channel(8);
         let stream = match sample_format {
-            SampleFormat::F32 => build::<f32>(&device, config, receiver)?,
-            SampleFormat::F64 => build::<f64>(&device, config, receiver)?,
-            SampleFormat::I16 => build::<i16>(&device, config, receiver)?,
-            SampleFormat::I32 => build::<i32>(&device, config, receiver)?,
-            SampleFormat::I8 => build::<i8>(&device, config, receiver)?,
-            SampleFormat::U8 => build::<u8>(&device, config, receiver)?,
-            SampleFormat::U16 => build::<u16>(&device, config, receiver)?,
+            SampleFormat::F32 => build::<f32>(&device, config, receiver, t900)?,
+            SampleFormat::F64 => build::<f64>(&device, config, receiver, t900)?,
+            SampleFormat::I16 => build::<i16>(&device, config, receiver, t900)?,
+            SampleFormat::I32 => build::<i32>(&device, config, receiver, t900)?,
+            SampleFormat::I8 => build::<i8>(&device, config, receiver, t900)?,
+            SampleFormat::U8 => build::<u8>(&device, config, receiver, t900)?,
+            SampleFormat::U16 => build::<u16>(&device, config, receiver, t900)?,
             other => return Err(format!("unsupported sample format {other:?}")),
         };
         stream.play().map_err(|error| error.to_string())?;
@@ -65,24 +65,37 @@ impl AudioOutput {
     }
 }
 
+fn queue_output(player: &mut PcmResampler, t900: bool, samples: &[i16], rate: u32, channels: u8) {
+    // T900 lesson speech arrives in small mono blocks. Stereo animation
+    // and video batches need more headroom for uneven decode times.
+    let delay = if t900 && (rate, channels) == (22050, 1) {
+        40
+    } else {
+        120
+    };
+    player.set_start_delay(delay);
+    player.push(samples, rate, channels);
+}
+
 fn build<T>(
     device: &Device,
     config: StreamConfig,
     receiver: Receiver<Chunk>,
+    t900: bool,
 ) -> Result<Stream, String>
 where
     T: SizedSample + FromSample<f32>,
 {
     let out_rate = config.sample_rate;
     let out_channels = config.channels as usize;
-    let mut player = PcmResampler::with_delay(120);
+    let mut player = PcmResampler::new();
     let error_callback = |error: Error| log::warn!("Audio output error: {error}");
     device
         .build_output_stream(
             config,
             move |data: &mut [T], _: &OutputCallbackInfo| {
                 while let Ok((samples, rate, channels)) = receiver.try_recv() {
-                    player.push(&samples, rate, channels);
+                    queue_output(&mut player, t900, &samples, rate, channels);
                 }
                 fill(data, out_channels, out_rate, &mut player);
             },
@@ -176,4 +189,39 @@ where
         |error| log::warn!("Microphone error: {error}"),
         None,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn speech_starts_early_and_keeps_playing_across_dma_blocks() {
+        for (t900, rate, channels, ms) in [
+            (true, 22050, 1, 40),
+            (true, 22050, 2, 120),
+            (true, 44100, 2, 120),
+            (false, 22050, 1, 120),
+        ] {
+            let mut player = PcmResampler::new();
+            for tick in 0..ms / 10 + 10 {
+                if tick % 2 == 0 {
+                    queue_output(
+                        &mut player,
+                        t900,
+                        &vec![8192; rate as usize / 50 * channels as usize],
+                        rate,
+                        channels,
+                    );
+                }
+                let mut frames = [[0.; 2]; 480];
+                player.pull(48000, &mut frames);
+                if tick * 10 < ms {
+                    assert!(frames.iter().all(|p| p[0] == 0.));
+                } else {
+                    assert!(frames[1..].iter().all(|p| p[0] == 0.25));
+                }
+            }
+        }
+    }
 }

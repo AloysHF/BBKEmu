@@ -39,6 +39,11 @@ impl PcmResampler {
         }
     }
 
+    /// Set the pre-roll for the next empty queue without delaying live samples.
+    pub fn set_start_delay(&mut self, delay_ms: u32) {
+        self.delay_ms = delay_ms;
+    }
+
     /// Queue one chunk of interleaved 16-bit PCM. A change of rate or channel
     /// count starts a fresh stream so stale frames are not reinterpreted.
     pub fn push(&mut self, samples: &[i16], rate: u32, channels: u8) {

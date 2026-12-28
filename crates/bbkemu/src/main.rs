@@ -815,7 +815,7 @@ impl ApplicationHandler for App {
         };
         window.request_redraw();
         if self.machine.is_some() && self.model.is_pointread() && self.audio.is_none() {
-            match audio::AudioOutput::start() {
+            match audio::AudioOutput::start(self.model.id == "T900") {
                 Ok(output) => {
                     log::info!("Audio output started");
                     self.audio = Some(output);
