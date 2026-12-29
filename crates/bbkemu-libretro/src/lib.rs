@@ -3,6 +3,7 @@
 #[cfg(feature = "libnx")]
 mod newlib;
 // Used by newlib.rs, and tested on the host
+mod microphone;
 #[cfg_attr(not(feature = "libnx"), allow(dead_code))]
 mod switch_dirent;
 #[cfg(all(
@@ -16,6 +17,7 @@ use std::os::raw::{c_char, c_void};
 use std::panic;
 use std::path::{Path, PathBuf};
 
+use bbkemu_core::audio::PcmResampler;
 use bbkemu_core::input::BbkKey;
 use bbkemu_core::lcd::{Frame, LcdOrientation};
 use bbkemu_core::{bbk7980, firmware, model, BbkModel, Emulator, Machine};
@@ -266,7 +268,7 @@ struct RetroVariable {
 unsafe impl Sync for RetroVariable {}
 
 const MODEL_OPTION: &CStr =
-    c"BBK Model; 4980|4988|5980|6988|7980|9588|9388|9188|9288|9288S|9288T|9688|A100";
+    c"BBK Model; 4980|4988|5980|6988|7980|9588|9388|9188|9288|9288S|9288T|9688|A100|T800|T900";
 
 /// Core options in the libretro `Label; choice1|choice2` format.
 ///
@@ -283,6 +285,10 @@ static CORE_OPTION_VARIABLES: &[RetroVariable] = &[
     RetroVariable {
         key: c"bbkemu_device_shell".as_ptr(),
         value: c"Device Shell (Full Keyboard); enabled|disabled".as_ptr(),
+    },
+    RetroVariable {
+        key: c"bbkemu_microphone".as_ptr(),
+        value: c"Point-reading Microphone; disabled|enabled".as_ptr(),
     },
     RetroVariable {
         key: c"bbkemu_lcd_color".as_ptr(),
@@ -712,6 +718,14 @@ fn blit_panel(frame: &Frame, shades: [u32; 4], out: &mut [u16]) -> (usize, usize
 /// timer rate, key repeat). The 7980 board has none of those knobs, so the
 /// options are ignored there instead of pretending to take effect.
 fn apply_core_options(machine: &mut Machine) {
+    unsafe {
+        MIC_ENABLED = machine.model().is_pointread()
+            && get_variable_value(ENVIRONMENT_CB, "bbkemu_microphone").as_deref()
+                == Some("enabled");
+        if !MIC_ENABLED {
+            MICROPHONE = None;
+        }
+    }
     let Some(emu) = machine.emulator_mut() else {
         return;
     };
@@ -797,6 +811,7 @@ pub extern "C" fn retro_deinit() {
         persist_battery_save();
         persist_flash_image();
         unsafe {
+            MICROPHONE = None;
             EMULATOR = None;
             BATTERY_SAVE_PATH = None;
             FLASH_IMAGE_PATH = None;
@@ -1150,7 +1165,7 @@ pub unsafe extern "C" fn retro_load_game(info: *const RetroGameInfo) -> bool {
         #[cfg(not(target_os = "emscripten"))]
         let bbk_model = selected_model();
         let is_7980 = bbk_model.id == model::MODEL_7980.id;
-        let is_jz47x0 = matches!(bbk_model.id, "9588" | "9388" | "9688");
+        let is_jz47x0 = matches!(bbk_model.id, "9588" | "9388" | "9688" | "T800" | "T900");
         let is_a100 = bbk_model.id == model::MODEL_A100.id;
 
         let content_path = if info.is_null() || (*info).path.is_null() {
@@ -1162,11 +1177,11 @@ pub unsafe extern "C" fn retro_load_game(info: *const RetroGameInfo) -> bool {
             }
         };
 
-        if is_a100 && content_path.is_some() {
-            return fail(
-                "BBKEmu: the A100 runs its own firmware and has no game-card slot.\n\
-                 Start the core without content.",
-            );
+        if (is_a100 || bbk_model.is_pointread()) && content_path.is_some() {
+            return fail(&format!(
+                "BBKEmu: the {} runs its own firmware and has no game-card slot.\nStart the core without content.",
+                bbk_model.id
+            ));
         }
 
         let mut content = match content_path.as_deref() {
@@ -1271,6 +1286,24 @@ pub unsafe extern "C" fn retro_load_game(info: *const RetroGameInfo) -> bool {
                         board
                     }
                     Err(e) => return fail(&e),
+                }
+            } else if matches!(bbk_model.id, "T800" | "T900") {
+                let root = match firmware_root() {
+                    Some(dir) => dir,
+                    None => return fail("Missing system directory"),
+                };
+                let save = get_save_directory();
+                let booted = if bbk_model.id == "T800" {
+                    Machine::boot_t800(&root, save.as_deref())
+                } else {
+                    Machine::boot_t900(&root, save.as_deref())
+                };
+                match booted {
+                    Ok(mut board) => {
+                        board.sync_pointread_clock();
+                        board
+                    }
+                    Err(e) => return fail(&format!("BBKEmu: {e}")),
                 }
             } else if is_jz47x0 {
                 // The NAND image is the whole system: a content file is the
@@ -1432,6 +1465,29 @@ pub unsafe extern "C" fn retro_load_game(info: *const RetroGameInfo) -> bool {
         ];
 
         if let Some(env_cb) = ENVIRONMENT_CB {
+            let buttons = pointread_buttons(bbk_model);
+            let mut descriptors = Vec::new();
+            let inputs = if buttons.is_empty() {
+                &inputs[..]
+            } else {
+                for &(id, _, label) in buttons {
+                    descriptors.push(RetroInputDescriptor {
+                        port: 0,
+                        device: RETRO_DEVICE_JOYPAD,
+                        index: 0,
+                        id: id as u32,
+                        description: label.as_ptr(),
+                    });
+                }
+                descriptors.push(RetroInputDescriptor {
+                    port: 0,
+                    device: 0,
+                    index: 0,
+                    id: 0,
+                    description: std::ptr::null(),
+                });
+                &descriptors[..]
+            };
             env_cb(
                 RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS,
                 inputs.as_ptr() as *mut c_void,
@@ -1530,9 +1586,59 @@ pub extern "C" fn retro_unload_game() {
             BATTERY_SAVE_PATH = None;
             FLASH_IMAGE_PATH = None;
             // A subsequent load may switch between dictionary and game flash layouts.
+            MICROPHONE = None;
             EMULATOR = None;
+            JOYPAD_PRESSED = -1;
+            JOYPAD_REPEAT = 0;
+            POINTER_HELD = false;
+            #[cfg(not(target_os = "emscripten"))]
+            {
+                POINTER_KEY = None;
+            }
+            POINTREAD_PCM = Vec::new();
+            RESAMPLER = None;
         }
     });
+}
+
+/// RetroPad ids, semantic keys and frontend labels for the study panels.
+fn pointread_buttons(model: &BbkModel) -> &'static [(usize, BbkKey, &'static CStr)] {
+    use BbkKey::*;
+    match model.id {
+        "T800" => &[
+            (0, Exit, c"菜单"),
+            (1, Key2, c"跟读"),
+            (2, Key3, c"辅导"),
+            (3, B, c"换书"),
+            (4, Up, c"音量+"),
+            (5, Down, c"音量-"),
+            (6, Left, c"上一页"),
+            (7, Right, c"下一页"),
+            (8, Enter, c"确定"),
+            (9, Key1, c"学习"),
+            (10, PgUp, c"上一页"),
+            (11, PgDn, c"下一页"),
+            (12, Key4, c"听力"),
+            (13, Key5, c"听写"),
+            (15, P, c"宠物"),
+        ],
+        "T900" => &[
+            (0, Exit, c"菜单"),
+            (1, Key1, c"学习"),
+            (2, Key2, c"听课文"),
+            (3, Key3, c"听写"),
+            (4, Up, c"音量+"),
+            (5, Down, c"音量-"),
+            (8, Enter, c"重读"),
+            (9, Key4, c"背单词"),
+            (10, Key5, c"测验"),
+            (11, Key6, c"发音练习"),
+            (12, Key7, c"早晚听"),
+            (13, Key8, c"家长助手"),
+            (15, B, c"选书"),
+        ],
+        _ => &[],
+    }
 }
 
 /// Default joypad button to BBK key mapping (A4980)
@@ -1581,6 +1687,10 @@ unsafe fn apply_joypad_remapping_for_model(model: &BbkModel) {
         JOYK[9] = BbkKey::Space; // X -> SPACE
         JOYK[12] = BbkKey::Input; // L2 -> 输入法
         JOYK[13] = BbkKey::Zy; // R2 -> 中英
+    } else {
+        for &(i, key, _) in pointread_buttons(model) {
+            JOYK[i] = key;
+        }
     }
 }
 
@@ -1589,10 +1699,29 @@ static mut JOYPAD_PRESSED: i32 = -1;
 static mut JOYPAD_REPEAT: i32 = 0;
 #[cfg(not(target_os = "emscripten"))]
 static mut POINTER_KEY: Option<u8> = None;
+/// Whether the libretro pointer was down on the previous frame, so a board
+/// click is reported once per press instead of every frame it is held.
+static mut POINTER_HELD: bool = false;
+/// Scratch buffer for PCM captured from a point-reading board.
+static mut POINTREAD_PCM: Vec<i16> = Vec::new();
+static mut MICROPHONE: Option<microphone::Input> = None;
+static mut MIC_ENABLED: bool = false;
+/// Resampler from the board's codec rate to the 44.1 kHz the core reports.
+static mut RESAMPLER: Option<PcmResampler> = None;
 
 /// Sample each panel contact. The firmware handles held directions.
 fn update_panel_pad(machine: &mut Machine, down: impl Fn(u32) -> bool) -> i32 {
     let mut pressed = -1;
+    if machine.model().is_pointread() {
+        for &(i, key, _) in pointread_buttons(machine.model()) {
+            let active = down(i as u32);
+            machine.set_pointread_pad(i as u8, key, active);
+            if active {
+                pressed = i as i32;
+            }
+        }
+        return pressed;
+    }
     for i in [0, 4, 5, 6, 7, 8] {
         let key = DEFAULT_JOYK[i];
         if down(i as u32) {
@@ -1639,6 +1768,7 @@ pub extern "C" fn retro_run() {
                 #[cfg(not(target_os = "emscripten"))]
                 let pointer_key = PRESENTATION
                     .as_ref()
+                    .filter(|_| !machine.model().is_pointread())
                     .and_then(|presentation| presentation.poll_pointer(INPUT_STATE_CB));
                 #[cfg(not(target_os = "emscripten"))]
                 let pointer_key = {
@@ -1663,21 +1793,57 @@ pub extern "C" fn retro_run() {
                 if let Some(input_cb) = INPUT_STATE_CB {
                     if machine.model().has_touch() {
                         const POINTER: u32 = 6;
-                        let point = if input_cb(0, POINTER, 0, 2) != 0 {
-                            let x = input_cb(0, POINTER, 0, 0);
-                            let y = input_cb(0, POINTER, 0, 1);
+                        let pressed = input_cb(0, POINTER, 0, 2) != 0;
+                        let (point, board) = if pressed {
+                            let axis = |id| input_cb(0, POINTER, 0, id);
+                            let (x, y) = (axis(0), axis(1));
                             #[cfg(not(target_os = "emscripten"))]
                             let point = PRESENTATION.as_ref().and_then(|p| p.panel_point(x, y));
                             #[cfg(target_os = "emscripten")]
                             let point = Some((
-                                x * machine.model().lcd_width as usize / 65536,
-                                y * machine.model().lcd_height as usize / 65536,
+                                (i32::from(x) + 32768) as usize
+                                    * machine.model().lcd_width as usize
+                                    / 65536,
+                                (i32::from(y) + 32768) as usize
+                                    * machine.model().lcd_height as usize
+                                    / 65536,
                             ));
-                            point
+                            // Outside the screen on a point-reading board, the
+                            // pointer is the pen on the two book pages.
+                            #[cfg(not(target_os = "emscripten"))]
+                            let board = if point.is_none()
+                                && machine.model().is_pointread()
+                                && !POINTER_HELD
+                            {
+                                PRESENTATION.as_ref().and_then(|p| {
+                                    if let Some(code) = p.panel_key(x, y) {
+                                        machine.set_pointread_pointer(Some(code));
+                                        None
+                                    } else {
+                                        p.point_board(x, y)
+                                    }
+                                })
+                            } else {
+                                None
+                            };
+                            #[cfg(target_os = "emscripten")]
+                            let board = None;
+                            if machine.pointread_pointer().is_some() {
+                                (None, None)
+                            } else {
+                                (point, board)
+                            }
                         } else {
-                            None
+                            if POINTER_HELD {
+                                machine.set_pointread_pointer(None);
+                            }
+                            (None, None)
                         };
                         machine.set_touch(point);
+                        if let Some((bx, by)) = board {
+                            machine.point_board(bx, by);
+                        }
+                        POINTER_HELD = pressed;
                     }
                     if pointer_active {
                         // The shell pointer currently owns the key press.
@@ -1726,6 +1892,20 @@ pub extern "C" fn retro_run() {
                         }
                     }
                 }
+                if MIC_ENABLED && machine.microphone_active() {
+                    if MICROPHONE.is_none() {
+                        MICROPHONE = microphone::Input::open(ENVIRONMENT_CB);
+                        if MICROPHONE.is_none() {
+                            log::warn!("Frontend microphone unavailable");
+                            MIC_ENABLED = false;
+                        }
+                    }
+                    if let Some(input) = MICROPHONE.as_mut() {
+                        input.poll(machine);
+                    }
+                } else {
+                    MICROPHONE = None;
+                }
                 // 3. Run emulation frame
                 machine.run_frame();
 
@@ -1736,7 +1916,7 @@ pub extern "C" fn retro_run() {
                     let pointer_code = POINTER_KEY;
                     #[cfg(target_os = "emscripten")]
                     let pointer_code: Option<u8> = None;
-                    pointer_code.or_else(|| {
+                    pointer_code.or(machine.pointread_pointer()).or_else(|| {
                         (JOYPAD_PRESSED >= 0)
                             .then(|| machine.key_code(JOYK[JOYPAD_PRESSED as usize]))
                             .flatten()
@@ -1805,19 +1985,46 @@ pub extern "C" fn retro_run() {
                     }
                 }
 
-                // 6. Send one frame of signed 16-bit stereo audio. Only the
+                // 6. Send one frame of signed 16-bit stereo audio. The
                 // A-series has a sound chip wired up; the 7980's PSG is not
                 // emulated yet, so it stays silent rather than emitting noise.
-                if let (Some(batch_cb), Some(emu)) = (AUDIO_BATCH_CB, machine.emulator_mut()) {
-                    let mut mono = [0.0f32; AUDIO_FRAMES_PER_VIDEO_FRAME];
-                    emu.audio.mix_samples(&mut mono);
-                    let mut stereo = [0i16; AUDIO_FRAMES_PER_VIDEO_FRAME * 2];
-                    for (frame, sample) in mono.iter().enumerate() {
-                        let value = (sample.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
-                        stereo[frame * 2] = value;
-                        stereo[frame * 2 + 1] = value;
+                // The point-reading boards capture the PCM they stream to
+                // their codec, resampled here to the rate the core reports.
+                #[allow(static_mut_refs)]
+                let mut pointread_pcm = std::mem::take(&mut POINTREAD_PCM);
+                let pointread_format = machine.take_audio(&mut pointread_pcm);
+                if let Some(batch_cb) = AUDIO_BATCH_CB {
+                    if let Some((rate, channels)) = pointread_format {
+                        #[allow(static_mut_refs)]
+                        let resampler =
+                            RESAMPLER.get_or_insert_with(|| PcmResampler::with_delay(20));
+                        resampler.push(&pointread_pcm, rate, channels);
+                        let mut frames = [[0.0f32; 2]; AUDIO_FRAMES_PER_VIDEO_FRAME];
+                        resampler.pull(AUDIO_SAMPLE_RATE as u32, &mut frames);
+                        let mut stereo = [0i16; AUDIO_FRAMES_PER_VIDEO_FRAME * 2];
+                        for (index, frame) in frames.iter().enumerate() {
+                            stereo[index * 2] =
+                                (frame[0].clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+                            stereo[index * 2 + 1] =
+                                (frame[1].clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+                        }
+                        batch_cb(stereo.as_ptr(), AUDIO_FRAMES_PER_VIDEO_FRAME);
+                    } else if let Some(emu) = machine.emulator_mut() {
+                        let mut mono = [0.0f32; AUDIO_FRAMES_PER_VIDEO_FRAME];
+                        emu.audio.mix_samples(&mut mono);
+                        let mut stereo = [0i16; AUDIO_FRAMES_PER_VIDEO_FRAME * 2];
+                        for (frame, sample) in mono.iter().enumerate() {
+                            let value = (sample.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+                            stereo[frame * 2] = value;
+                            stereo[frame * 2 + 1] = value;
+                        }
+                        batch_cb(stereo.as_ptr(), AUDIO_FRAMES_PER_VIDEO_FRAME);
                     }
-                    batch_cb(stereo.as_ptr(), AUDIO_FRAMES_PER_VIDEO_FRAME);
+                }
+                #[allow(static_mut_refs)]
+                {
+                    pointread_pcm.clear();
+                    POINTREAD_PCM = pointread_pcm;
                 }
             }
         }
@@ -2039,6 +2246,25 @@ pub extern "C" fn retro_get_memory_size(id: u32) -> usize {
     })
 }
 
+#[test]
+#[ignore = "requires BBKEMU_SYSTEM_DIR with both point-reading firmwares"]
+fn pointread_pad_polls_study_keys_once_per_press() {
+    let root = std::path::PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());
+    for t800 in [true, false] {
+        let (mut m, button, code) = if t800 {
+            (Machine::boot_t800(&root, None).unwrap(), 13, 8)
+        } else {
+            (Machine::boot_t900(&root, None).unwrap(), 2, 10)
+        };
+        for _ in 0..12 {
+            let pressed = update_panel_pad(&mut m, |i| i == button);
+            assert_eq!(pressed, button as i32);
+        }
+        let queue = &m.board_9588().unwrap().hle.as_ref().unwrap().key_queue;
+        assert_eq!(queue.iter().copied().collect::<Vec<_>>(), [code]);
+    }
+}
+
 #[cfg(test)]
 mod save_state_tests {
     use super::*;
@@ -2233,6 +2459,28 @@ mod joypad_tests {
 #[cfg(test)]
 mod model_scan_tests {
     use super::*;
+
+    #[test]
+    fn retroarch_lists_pointread_firmware() {
+        let info = include_str!("../bbkemu_libretro.info");
+        let paths: Vec<_> = info
+            .lines()
+            .filter(|line| line.starts_with("firmware") && line.contains("_path = "))
+            .collect();
+        assert!(info
+            .lines()
+            .any(|line| line == format!("firmware_count = {}", paths.len())));
+        for model in ["T800", "T900"] {
+            for file in [
+                firmware::POINTREAD_KERNEL,
+                firmware::POINTREAD_MPLAYER,
+                firmware::POINTREAD_ENGINE,
+            ] {
+                let path = format!("\"bbkemu/{model}/{file}\"");
+                assert!(paths.iter().any(|line| line.ends_with(&path)), "{path}");
+            }
+        }
+    }
 
     #[test]
     fn android_profile_matches_model_choices_and_firmware_folders() {

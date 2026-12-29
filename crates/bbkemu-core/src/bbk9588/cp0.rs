@@ -153,6 +153,7 @@ impl Cp0 {
 
     /// Advance the CP0 Count register by one CPU cycle and latch the timer
     /// interrupt (IP7) on a compare match.
+    #[inline]
     pub fn tick(&mut self) {
         let count = self.read(reg::COUNT).wrapping_add(1);
         self.write(reg::COUNT, count);
@@ -165,6 +166,22 @@ impl Cp0 {
         match self.read(reg::COMPARE).wrapping_sub(self.read(reg::COUNT)) {
             0 => 1 << 32,
             distance => u64::from(distance),
+        }
+    }
+
+    /// Advance Count by `clocks`, latching the timer interrupt if the
+    /// Compare value is crossed.
+    pub fn advance_by(&mut self, clocks: u32) {
+        if clocks == 0 {
+            return;
+        }
+        let count = self.read(reg::COUNT);
+        let compare = self.read(reg::COMPARE);
+        let distance = compare.wrapping_sub(count);
+        let next = count.wrapping_add(clocks);
+        self.regs[reg::COUNT as usize] = next;
+        if distance == 0 || u64::from(clocks) >= u64::from(distance) {
+            self.set_irq(15);
         }
     }
 
@@ -217,6 +234,7 @@ impl Cp0 {
     }
 
     /// Determine whether a maskable interrupt is pending and enabled.
+    #[inline]
     pub fn interrupt_pending(&self) -> bool {
         let cause = self.cause();
         let status = self.status();
@@ -228,6 +246,7 @@ impl Cp0 {
     /// True when a WAIT instruction should currently block the CPU. With
     /// Config7.WII set, WAIT ignores Status.IE but still respects the interrupt
     /// mask: an enabled pending interrupt wakes the core.
+    #[inline]
     pub fn wait_blocks(&self) -> bool {
         if !self.waiting {
             return false;

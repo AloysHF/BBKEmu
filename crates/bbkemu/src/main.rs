@@ -1,5 +1,8 @@
 //! BBKEmu standalone frontend
 
+mod audio;
+mod books;
+
 use std::fs;
 use std::io::ErrorKind;
 use std::num::NonZeroU32;
@@ -52,14 +55,26 @@ struct Cli {
     #[arg(short, long)]
     fullscreen: bool,
 
-    /// Firmware models: 4980, 4988, 5980, 6988, 7980, 9188, 9288, 9288S, 9288T, 9388, 9588, 9688, A100.
+    /// Firmware models: 4980, 4988, 5980, 6988, 7980, 9188, 9288, 9288S, 9288T, 9388, 9588, 9688, A100, T800, T900.
     /// Shell previews: 3288, 3289, 3680, 3980, 3988, 4668, 4680, 5988, 6980.
     #[arg(short, long, default_value = "4980")]
     model: String,
 
-    /// Save S1C33 NAND block changes in this directory
+    /// Save NAND and point-reading disk/settings changes in this directory
     #[arg(long, value_name = "DIR")]
     nand_save: Option<PathBuf>,
+
+    /// Import a file to drive A in the point-reading save overlay and exit
+    #[arg(long, requires="nand_save",conflicts_with_all=["game","list_books","frames","screenshot","export_retrodroid"])]
+    import_book: Option<PathBuf>,
+
+    /// List files at the root of the point-reading book volume and exit
+    #[arg(long,conflicts_with_all=["game","frames","screenshot","export_retrodroid"])]
+    list_books: bool,
+
+    /// Allow the T800/T900 firmware to record from the default microphone
+    #[arg(long)]
+    microphone: bool,
 
     /// Enable debug logging
     #[arg(short, long)]
@@ -154,6 +169,14 @@ fn main() -> Result<()> {
             cli.model
         )
     })?;
+    if cli.list_books || cli.import_book.is_some() {
+        return books::run(
+            &cli.system_dir,
+            cli.nand_save.as_deref(),
+            bbk_model,
+            cli.import_book.as_deref(),
+        );
+    }
     if let Some(out) = &cli.export_retrodroid {
         firmware::export_retrodroid(&cli.system_dir, bbk_model, out).map_err(anyhow::Error::msg)?;
         log::info!("Exported firmware to {}", out.join(bbk_model.id).display());
@@ -177,6 +200,7 @@ fn main() -> Result<()> {
     let is_7980 = bbk_model.id == model::MODEL_7980.id;
     let is_a100 = bbk_model.id == model::MODEL_A100.id;
     let is_jz47x0 = bbk_model.id == model::MODEL_9588.id || bbk_model.id == model::MODEL_9388.id;
+    let is_pointread = bbk_model.id == model::MODEL_T800.id || bbk_model.id == model::MODEL_T900.id;
 
     log::info!("Creating emulator...");
     let (mut machine, save_path, flash_path) = if is_a100 {
@@ -228,6 +252,21 @@ fn main() -> Result<()> {
         let (board, path) = Machine::boot_s1c33(bbk_model, image, cli.nand_save.as_deref())
             .map_err(anyhow::Error::msg)?;
         (board, PathBuf::new(), path)
+    } else if is_pointread {
+        if cli.game.is_some() {
+            anyhow::bail!(
+                "the {} runs its own firmware and has no game-card slot; \
+                 run it without a GAME argument",
+                bbk_model.name
+            );
+        }
+        let board = if bbk_model.id == model::MODEL_T800.id {
+            Machine::boot_t800(&cli.system_dir, cli.nand_save.as_deref())
+        } else {
+            Machine::boot_t900(&cli.system_dir, cli.nand_save.as_deref())
+        }
+        .map_err(|error| anyhow::anyhow!("{}: {error}", bbk_model.name))?;
+        (board, PathBuf::new(), None)
     } else if is_jz47x0 {
         if cli.game.is_some() {
             anyhow::bail!(
@@ -389,6 +428,7 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
+    machine.sync_pointread_clock();
     if machine.emulator().is_some() {
         log::info!("Save file: {}", save_path.display());
     }
@@ -464,8 +504,10 @@ struct App {
     model: &'static BbkModel,
     skin: Option<DeviceSkin>,
     skin_buffer: Vec<u32>,
+    skin_resize: Option<std::thread::JoinHandle<Result<DeviceSkin>>>,
     pressed_code: Option<u8>,
     mouse_code: Option<u8>,
+    dragging_panel: bool,
     cursor_position: Option<(f64, f64)>,
     scale: u32,
     fullscreen: bool,
@@ -473,9 +515,16 @@ struct App {
     context: Option<Context<Rc<Window>>>,
     surface: Option<Surface<Rc<Window>, Rc<Window>>>,
     next_frame: Instant,
+    pointread_frame: Option<Frame>,
     save_path: PathBuf,
     /// Flash image to write back on exit; only set in dictionary mode.
     flash_path: Option<PathBuf>,
+    /// Host audio output, started for the point-reading boards.
+    audio: Option<audio::AudioOutput>,
+    microphone_enabled: bool,
+    microphone: Option<audio::Microphone>,
+    /// Scratch buffer the board appends captured PCM to.
+    audio_buffer: Vec<i16>,
 }
 
 impl App {
@@ -492,8 +541,10 @@ impl App {
             model,
             skin,
             skin_buffer: Vec::new(),
+            skin_resize: None,
             pressed_code: None,
             mouse_code: None,
+            dragging_panel: false,
             cursor_position: None,
             scale: cli.scale,
             fullscreen: cli.fullscreen,
@@ -501,8 +552,13 @@ impl App {
             context: None,
             surface: None,
             next_frame: Instant::now(),
+            pointread_frame: None,
             save_path,
             flash_path,
+            audio: None,
+            microphone_enabled: cli.microphone,
+            microphone: None,
+            audio_buffer: Vec::new(),
         }
     }
 
@@ -528,19 +584,43 @@ impl App {
 
         let mut buffer = surface.buffer_mut().map_err(|error| error.to_string())?;
         if let Some(skin) = &self.skin {
-            if let Some(machine) = &mut self.machine {
-                skin.render_into_code(&machine.frame(), self.pressed_code, &mut self.skin_buffer);
+            let fresh;
+            let frame = if let Some(machine) = &mut self.machine {
+                let frame = if let Some(frame) = &self.pointread_frame {
+                    frame
+                } else {
+                    fresh = machine.frame();
+                    &fresh
+                };
+                Some(frame)
             } else {
-                skin.render_preview(self.pressed_code, &mut self.skin_buffer);
-            }
+                None
+            };
             let skin_width = skin.width();
             let skin_height = skin.height();
-            for y in 0..height as usize {
-                let source_y = y * skin_height / height as usize;
-                for x in 0..width as usize {
-                    let source_x = x * skin_width / width as usize;
-                    buffer[y * width as usize + x] =
-                        self.skin_buffer[source_y * skin_width + source_x];
+            if (width as usize, height as usize) == (skin_width, skin_height) {
+                skin.render_to_surface(frame, self.pressed_code, &mut buffer);
+            } else {
+                // Keep the previous shell interactive while one resample is in flight.
+                if self.model.is_pointread()
+                    && self.skin_resize.is_none()
+                    && size.width != 0
+                    && size.height != 0
+                {
+                    let model = self.model;
+                    self.skin_resize = Some(std::thread::spawn(move || {
+                        DeviceSkin::pointread_at_size(model, width as usize, height as usize)
+                    }));
+                }
+                self.skin_buffer.resize(skin_width * skin_height, 0);
+                skin.render_to_surface(frame, self.pressed_code, &mut self.skin_buffer);
+                for y in 0..height as usize {
+                    let source_y = y * skin_height / height as usize;
+                    for x in 0..width as usize {
+                        let source_x = x * skin_width / width as usize;
+                        buffer[y * width as usize + x] =
+                            self.skin_buffer[source_y * skin_width + source_x];
+                    }
                 }
             }
         } else if let Some(machine) = &mut self.machine {
@@ -603,9 +683,13 @@ impl App {
                 }),
             };
             if point.is_some() {
+                self.dragging_panel = self.model.is_pointread();
                 machine.set_touch(point);
                 return;
             }
+        }
+        if self.dragging_panel {
+            return;
         }
         let Some(skin) = &self.skin else {
             return;
@@ -613,10 +697,23 @@ impl App {
         if let Some(code) = skin.hit_test_code(x as usize, y as usize) {
             log::debug!("virtual key press: code {code}");
             if let Some(machine) = &mut self.machine {
-                machine.key_down_code(code);
+                if self.model.is_pointread() {
+                    machine.set_pointread_pointer(Some(code));
+                } else {
+                    machine.key_down_code(code);
+                }
             }
             self.pressed_code = Some(code);
             self.mouse_code = Some(code);
+            return;
+        }
+        // Not the screen and not a key: the two book pages are the
+        // electromagnetic point board.
+        if let Some((bx, by)) = skin.point_board(x as usize, y as usize) {
+            log::debug!("point board click: cell ({bx}, {by})");
+            if let Some(machine) = &mut self.machine {
+                machine.point_board(bx, by);
+            }
         }
     }
 
@@ -627,6 +724,7 @@ impl App {
         if let Some(machine) = &mut self.machine {
             machine.set_touch(None);
             match code {
+                Some(_) if self.model.is_pointread() => machine.set_pointread_pointer(None),
                 Some(code) => machine.key_up_code(code),
                 None if !machine.is_jz47x0() => machine.key_up(),
                 None => {}
@@ -753,6 +851,15 @@ impl ApplicationHandler for App {
             }
         };
         window.request_redraw();
+        if self.machine.is_some() && self.model.is_pointread() && self.audio.is_none() {
+            match audio::AudioOutput::start(self.model.id == "T900") {
+                Ok(output) => {
+                    log::info!("Audio output started");
+                    self.audio = Some(output);
+                }
+                Err(error) => log::warn!("Audio output unavailable: {error}"),
+            }
+        }
         self.window = Some(window);
         self.context = Some(context);
         self.surface = Some(surface);
@@ -778,7 +885,21 @@ impl ApplicationHandler for App {
                 // Convert from window pixels to skin coordinates on press.
                 if self.skin.is_some() || self.model.has_touch() {
                     self.cursor_position = Some((position.x, position.y));
+                    if self.dragging_panel {
+                        self.press_at(position.x, position.y);
+                    }
                 }
+            }
+            WindowEvent::Focused(false) if self.dragging_panel || self.model.is_pointread() => {
+                if self.model.is_pointread() {
+                    self.pressed_code = None;
+                    self.mouse_code = None;
+                    if let Some(machine) = &mut self.machine {
+                        machine.release_pointread_inputs();
+                    }
+                }
+                self.dragging_panel = false;
+                self.release_key(None);
             }
             WindowEvent::MouseInput {
                 state,
@@ -795,6 +916,7 @@ impl ApplicationHandler for App {
                         }
                     }
                     ElementState::Released => {
+                        self.dragging_panel = false;
                         let code = self.mouse_code.take();
                         self.release_key(code);
                     }
@@ -864,7 +986,9 @@ impl ApplicationHandler for App {
             }
             _ => {}
         }
-        if self.machine.is_none() && previous_key != self.pressed_code {
+        if (self.machine.is_none() || self.model.is_pointread())
+            && previous_key != self.pressed_code
+        {
             if let Some(window) = &self.window {
                 window.request_redraw();
             }
@@ -872,16 +996,94 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if self
+            .skin_resize
+            .as_ref()
+            .is_some_and(|job| job.is_finished())
+        {
+            let result = self.skin_resize.take().unwrap().join();
+            if let Some(window) = &self.window {
+                match result {
+                    Ok(Ok(skin)) => {
+                        let size = window.inner_size();
+                        // A newer resize may have superseded this result.
+                        if (skin.width(), skin.height())
+                            == (size.width as usize, size.height as usize)
+                        {
+                            log::debug!(
+                                "Updated {} shell at {}x{}",
+                                self.model.id,
+                                size.width,
+                                size.height
+                            );
+                            self.skin = Some(skin);
+                            self.skin_buffer = Vec::new();
+                        }
+                        window.request_redraw();
+                    }
+                    Ok(Err(error)) => log::warn!("Failed to resize shell: {error}"),
+                    Err(_) => log::warn!("Shell resize worker panicked"),
+                }
+            }
+        }
         let Some(machine) = &mut self.machine else {
             return;
         };
         let now = Instant::now();
         if now >= self.next_frame {
-            machine.run_frame();
-            if let Some(window) = &self.window {
-                window.request_redraw();
+            if self.microphone_enabled && machine.microphone_active() {
+                if self.microphone.is_none() {
+                    match audio::Microphone::start() {
+                        Ok(input) => self.microphone = Some(input),
+                        Err(e) => {
+                            log::warn!("Cannot start microphone: {e}");
+                            self.microphone_enabled = false;
+                        }
+                    }
+                }
+                if let Some(input) = &self.microphone {
+                    input.drain(machine);
+                }
+            } else {
+                self.microphone = None;
             }
-            self.next_frame = now + Duration::from_micros(16_667);
+            machine.run_frame();
+            if let Some(output) = &self.audio {
+                self.audio_buffer.clear();
+                if let Some((rate, channels)) = machine.take_audio(&mut self.audio_buffer) {
+                    output.push(&self.audio_buffer, rate, channels);
+                }
+            }
+            // A lesson often keeps the same LCD for several audio blocks.
+            // Avoid rebuilding and presenting the full shell on those frames.
+            let changed = if self.model.is_pointread() && self.skin.is_some() {
+                let frame = machine.frame();
+                let changed = self
+                    .pointread_frame
+                    .as_ref()
+                    .is_none_or(|old| old.pixels != frame.pixels);
+                if changed {
+                    self.pointread_frame = Some(frame);
+                }
+                changed
+            } else {
+                true
+            };
+            if changed {
+                if let Some(window) = &self.window {
+                    window.request_redraw();
+                }
+            }
+            let period = Duration::from_nanos(16_666_667);
+            // Keep the audio clock moving across late redraws. Discard
+            // accumulated debt after a long pause or a window drag.
+            if self.model.is_pointread()
+                && now.duration_since(self.next_frame) < Duration::from_millis(150)
+            {
+                self.next_frame += period;
+            } else {
+                self.next_frame = now + period;
+            }
         }
         event_loop.set_control_flow(ControlFlow::WaitUntil(self.next_frame));
     }

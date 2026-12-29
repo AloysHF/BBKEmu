@@ -11,6 +11,7 @@ pub mod cp0;
 pub mod cpu;
 pub mod dmac;
 pub mod ecc;
+pub mod hle;
 pub mod lcd;
 pub mod machine;
 pub mod msc;

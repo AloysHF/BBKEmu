@@ -32,6 +32,8 @@ mod bbk9388;
 mod bbk9588;
 mod bbk9688;
 mod bbk_a100;
+mod bbk_t800;
+mod bbk_t900;
 mod font;
 mod kit;
 
@@ -1212,9 +1214,134 @@ pub(super) struct NewShell {
     pub(super) device: Rect,
     pub(super) glass: Rect,
     pub(super) colour: bool,
-    /// Original model photograph (PNG) used as the shell backdrop, if any.
+    /// Original model photograph (PNG) used as the shell backdrop.
     pub(super) photo: Option<&'static [u8]>,
+    /// Source-space rectangle of the two-page touch board, if the model has one.
+    pub(super) board: Option<Rect>,
     pub(super) draw: fn(&mut Canvas) -> Vec<KeyRegion>,
+}
+
+// Interpolate between printed boundaries in the original photograph. The
+// last knot is the exclusive edge of the grid. Clamp within each page.
+fn axis(pixel: usize, knots: &[(usize, usize)]) -> u32 {
+    for pair in knots.windows(2) {
+        let (start, cell) = pair[0];
+        let (end, next) = pair[1];
+        if pixel < end {
+            return (cell + pixel.saturating_sub(start) * (next - cell) / (end - start)) as u32;
+        }
+    }
+    (knots[knots.len() - 1].1 - 1) as u32
+}
+
+pub(super) fn board_cell(model: &str, x: usize, y: usize) -> Option<(u32, u32)> {
+    let (col, row) = match model {
+        // The left page pairs a two-cell phoneme with a three-cell word.
+        // The firmware selects a row before testing the printed hit boxes.
+        "T800" if x < 674 => (
+            axis(
+                x,
+                &[
+                    (136, 0),
+                    (195, 2),
+                    (255, 5),
+                    (264, 6),
+                    (325, 8),
+                    (386, 11),
+                    (396, 12),
+                    (456, 14),
+                    (516, 17),
+                    (524, 18),
+                    (580, 20),
+                    (639, 23),
+                    (674, 27),
+                ],
+            ),
+            axis(
+                y,
+                &[
+                    (97, 0),
+                    (126, 4),
+                    (134, 5),
+                    (173, 8),
+                    (187, 10),
+                    (227, 13),
+                    (241, 15),
+                    (281, 18),
+                    (295, 20),
+                    (335, 23),
+                    (349, 25),
+                    (390, 28),
+                    (410, 30),
+                    (450, 34),
+                    (465, 35),
+                    (509, 39),
+                    (519, 40),
+                    (562, 44),
+                    (573, 45),
+                    (615, 49),
+                    (626, 50),
+                    (670, 54),
+                    (679, 55),
+                    (723, 59),
+                    (734, 60),
+                    (777, 64),
+                    (788, 65),
+                    (830, 68),
+                    (891, 72),
+                ],
+            ),
+        ),
+        "T800" if x >= 775 => (
+            axis(x, &[(775, 27), (815, 31), (1239, 51), (1305, 54)]),
+            axis(
+                y,
+                &[
+                    (95, 0),
+                    (138, 5),
+                    (299, 20),
+                    (491, 37),
+                    (544, 43),
+                    (578, 47),
+                    (598, 50),
+                    (796, 70),
+                    (870, 72),
+                ],
+            ),
+        ),
+        "T900" if x < 603 => (
+            axis(x, &[(102, 0), (596, 26), (603, 27)]),
+            axis(
+                y,
+                &[
+                    (86, 0),
+                    (315, 21),
+                    (539, 42),
+                    (595, 47),
+                    (754, 62),
+                    (860, 72),
+                ],
+            ),
+        ),
+        "T900" if x >= 702 => (
+            axis(x, &[(702, 27), (758, 31), (1158, 51), (1216, 54)]),
+            axis(
+                y,
+                &[
+                    (78, 0),
+                    (131, 5),
+                    (280, 19),
+                    (510, 39),
+                    (611, 49),
+                    (825, 69),
+                    (875, 72),
+                ],
+            ),
+        ),
+        // The plastic hinge is not a page.
+        _ => return None,
+    };
+    Some((col, row))
 }
 
 macro_rules! new_shells {
@@ -1228,6 +1355,7 @@ macro_rules! new_shells {
                     glass: $module::GLASS,
                     colour: $module::COLOUR,
                     photo: None,
+                    board: None,
                     draw: $module::draw,
                 }),)*
                 "A100" => Some(NewShell {
@@ -1236,7 +1364,26 @@ macro_rules! new_shells {
                     glass: bbk_a100::GLASS,
                     colour: bbk_a100::COLOUR,
                     photo: bbk_a100::PHOTO,
+                    board: None,
                     draw: bbk_a100::draw,
+                }),
+                "T800" => Some(NewShell {
+                    source: bbk_t800::SOURCE,
+                    device: bbk_t800::DEVICE,
+                    glass: bbk_t800::GLASS,
+                    colour: bbk_t800::COLOUR,
+                    photo: bbk_t800::PHOTO,
+                    board: bbk_t800::BOARD,
+                    draw: bbk_t800::draw,
+                }),
+                "T900" => Some(NewShell {
+                    source: bbk_t900::SOURCE,
+                    device: bbk_t900::DEVICE,
+                    glass: bbk_t900::GLASS,
+                    colour: bbk_t900::COLOUR,
+                    photo: bbk_t900::PHOTO,
+                    board: bbk_t900::BOARD,
+                    draw: bbk_t900::draw,
                 }),
                 _ => None,
             }

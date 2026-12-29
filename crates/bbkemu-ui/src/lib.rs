@@ -1,9 +1,11 @@
 //! Code-drawn BBK device shells with a live LCD overlay.
 //!
-//! The skin is rendered entirely from raster primitives and embedded glyph
-//! data — no image assets are loaded at runtime. A frontend copies its static
-//! shell pixels, overlays the current panel framebuffer into the screen
-//! rectangle, and optionally dims the key that is currently pressed.
+//! Most shells are rendered from raster primitives and embedded glyph data;
+//! the T800 and T900 shells embed their original product photograph (decoded
+//! once at skin construction) with clickable regions measured on it. A
+//! frontend copies its static shell pixels, overlays the current panel
+//! framebuffer into the screen rectangle, and optionally dims the key that is
+//! currently pressed.
 //!
 //! Every supported model gets its own shell, drawn in the pixel space of its
 //! own reference photo: the monochrome A4980 and A4988, the four-shade 7980
@@ -22,7 +24,7 @@ pub const DEFAULT_DEVICE_SCALE: u32 = 4;
 
 /// Largest device shell at the default scale. Frontends that allocate one
 /// buffer for any model use this upper bound.
-pub const MAX_DEVICE_SIZE: (usize, usize) = (619, 600);
+pub const MAX_DEVICE_SIZE: (usize, usize) = (982, 600);
 
 #[derive(Clone, Copy, Debug)]
 struct Rect {
@@ -164,6 +166,9 @@ pub fn panel_geometry(model: &BbkModel) -> Geometry {
     if model.id == "9188" {
         return Geometry::shades(320, 240, 4);
     }
+    if model.is_pointread() {
+        return Geometry::rgb565(model.lcd_width.into(), model.lcd_height.into());
+    }
     if model.is_s1c33() {
         return Geometry::rgb565(model.lcd_width.into(), model.lcd_height.into());
     }
@@ -263,6 +268,9 @@ pub struct DeviceSkin {
     spec: SkinSpec,
     panel: Geometry,
     keys: Vec<KeyRegion>,
+    /// Source-space rectangle of the two-page touch board, on models that
+    /// have one (T800/T900).
+    board: Option<Rect>,
 }
 
 impl DeviceSkin {
@@ -270,7 +278,8 @@ impl DeviceSkin {
     /// the LCD window: 4 produces a 600px-tall device image by default).
     pub fn code(model: &'static BbkModel, display_scale: u32) -> Result<Self> {
         if let Some(shell) = code_skin::new_shell(model.id) {
-            return Self::shell_measured(model, shell, display_scale);
+            let (width, height) = device_size(model, display_scale)?;
+            return Self::shell_measured(model, shell, width, height);
         }
         if model.id == MODEL_9588.id {
             return Self::shell_9588(display_scale);
@@ -301,29 +310,29 @@ impl DeviceSkin {
             spec,
             panel: panel_geometry(model),
             keys,
+            board: None,
         })
     }
 
-    /// Render one of the reference-measured shells at `display_scale`.
+    /// Resample the original photograph directly to the window's physical pixels.
+    pub fn pointread_at_size(
+        model: &'static BbkModel,
+        width: usize,
+        height: usize,
+    ) -> Result<Self> {
+        anyhow::ensure!(model.is_pointread(), "expected a point-reading model");
+        anyhow::ensure!(width > 0 && height > 0, "empty shell size");
+        let shell = code_skin::new_shell(model.id).context("missing point-reading shell")?;
+        Self::shell_measured(model, shell, width, height)
+    }
+
     fn shell_measured(
         model: &'static BbkModel,
         shell: code_skin::NewShell,
-        display_scale: u32,
+        width: usize,
+        height: usize,
     ) -> Result<Self> {
-        anyhow::ensure!(
-            display_scale > 0,
-            "device skin scale must be greater than zero"
-        );
         let spec = spec(model);
-        let height = (display_scale as usize)
-            .checked_mul(HEIGHT_PER_SCALE)
-            .context("device skin height overflow")?;
-        let width = spec
-            .device
-            .width
-            .checked_mul(height)
-            .context("device skin width overflow")?
-            / spec.device.height;
         let mut canvas = match shell.photo {
             Some(bytes) => code_skin::Canvas::from_photo(
                 bytes,
@@ -356,6 +365,7 @@ impl DeviceSkin {
             spec,
             panel: panel_geometry(model),
             keys,
+            board: shell.board,
         })
     }
 
@@ -406,6 +416,7 @@ impl DeviceSkin {
             spec,
             panel: panel_geometry_9588(),
             keys,
+            board: None,
         })
     }
 
@@ -448,6 +459,7 @@ impl DeviceSkin {
             spec,
             panel: panel_geometry_9388(),
             keys,
+            board: None,
         })
     }
 
@@ -489,7 +501,13 @@ impl DeviceSkin {
     }
 
     fn composite(&self, lcd: Option<&Frame>, pressed: Option<u8>, output: &mut Vec<u32>) {
-        output.clone_from(&self.pixels);
+        output.resize(self.pixels.len(), 0);
+        self.render_to_surface(lcd, pressed, output);
+    }
+
+    /// Composite directly onto a surface with the same dimensions as this skin.
+    pub fn render_to_surface(&self, lcd: Option<&Frame>, pressed: Option<u8>, output: &mut [u32]) {
+        output.copy_from_slice(&self.pixels);
         if let Some(lcd) = lcd {
             self.render_lcd(output, lcd);
         }
@@ -522,6 +540,23 @@ impl DeviceSkin {
     /// Map a click to a physical key code.
     pub fn hit_test_code(&self, x: usize, y: usize) -> Option<u8> {
         self.region_at(x, y).map(|region| region.code)
+    }
+
+    /// Map a click on the two-page book panel to a cell of the 54x72
+    /// electromagnetic board. Returns `None` outside the book panel.
+    pub fn point_board(&self, x: usize, y: usize) -> Option<(u32, u32)> {
+        let board = self.board?;
+        if x >= self.width || y >= self.height {
+            return None;
+        }
+        let source_x =
+            (x * self.spec.device.width + self.width / 2) / self.width + self.spec.device.x;
+        let source_y =
+            (y * self.spec.device.height + self.height / 2) / self.height + self.spec.device.y;
+        if !board.contains(source_x, source_y) {
+            return None;
+        }
+        code_skin::board_cell(self.model_id, source_x, source_y)
     }
 
     fn region_at(&self, x: usize, y: usize) -> Option<&KeyRegion> {
@@ -1003,9 +1038,9 @@ mod tests {
 
     /// Models whose shells are measured from the newer reference art and
     /// registered in `BbkModel`.
-    const NEW_MODEL_IDS: [&str; 17] = [
+    const NEW_MODEL_IDS: [&str; 19] = [
         "A100", "3288", "3289", "3680", "3980", "3988", "4668", "4680", "5980", "5988", "6980",
-        "6988", "9188", "9288", "9288S", "9288T", "9688",
+        "6988", "9188", "9288", "9288S", "9288T", "9688", "T800", "T900",
     ];
 
     fn new_models() -> Vec<&'static BbkModel> {
@@ -1135,6 +1170,303 @@ mod tests {
                 "{} screen is clickable",
                 model.id
             );
+        }
+    }
+
+    #[test]
+    fn t800_bezel_targets_are_distinct_from_the_touch_screen() {
+        use bbkemu_core::bbk9588::hle::{T800_DICTIONARY, T800_GAME, T800_PHONETICS};
+        for scale in [1, 4] {
+            let skin = DeviceSkin::code(&bbkemu_core::model::MODEL_T800, scale).unwrap();
+            let d = skin.spec.device;
+            for (x, y, code) in [
+                (1505, 292, 0),
+                (1457, 324, 13),
+                (1520, 335, 12),
+                (1425, 568, T800_PHONETICS),
+                (1468, 568, T800_DICTIONARY),
+                (1512, 568, T800_GAME),
+                (1455, 639, 0),
+                (1503, 668, 10),
+                (1420, 717, 2),
+                (1457, 760, 2),
+                (1424, 797, 5),
+                (1491, 797, 6),
+                (1457, 828, 0x9d),
+                (1430, 880, 4),
+                (1495, 880, 3),
+                (1421, 266, 4),
+                (1528, 204, 3),
+            ] {
+                let x = (x - d.x) * skin.width() / d.width;
+                let y = (y - d.y) * skin.height() / d.height;
+                assert_eq!(skin.panel_point(x, y), None);
+                assert_eq!(skin.hit_test_code(x, y), Some(code), "{scale}x ({x},{y})");
+            }
+        }
+    }
+
+    #[test]
+    fn pointread_window_preserves_photo_detail_and_input_alignment() {
+        use bbkemu_core::model::{MODEL_T800, MODEL_T900};
+        for (model, kx, ky, code) in [(&MODEL_T800, 1505, 293, 0), (&MODEL_T900, 1338, 842, 10)] {
+            let d = spec(model).device;
+            let native = DeviceSkin::pointread_at_size(model, d.width, d.height).unwrap();
+            let bytes = code_skin::new_shell(model.id).unwrap().photo.unwrap();
+            let photo = image::load_from_memory(bytes).unwrap().to_rgba8();
+            // Printed text must survive a return to native size without an intermediate downscale.
+            for y in 300..360 {
+                for x in 250..450 {
+                    let [r, g, b, alpha] = photo.get_pixel((x + d.x) as u32, (y + d.y) as u32).0;
+                    let a = u32::from(alpha);
+                    let blend = |v: u8, bg: u32| ((u32::from(v) * a + bg * (255 - a)) / 255) as u8;
+                    let expected = [0, blend(r, 0xef), blend(g, 0xf1), blend(b, 0xf4)];
+                    assert_eq!(native.pixels[y * d.width + x], u32::from_be_bytes(expected));
+                }
+            }
+            let skin = DeviceSkin::pointread_at_size(model, 1920, 1080).unwrap();
+            let at = |x, y| ((x - d.x) * 1920 / d.width, (y - d.y) * 1080 / d.height);
+            let (x, y) = at(kx, ky);
+            assert_eq!(skin.hit_test_code(x, y), Some(code));
+            let board = skin.board.unwrap();
+            let (x, y) = at(board.x + board.width / 20, board.y + board.height / 20);
+            assert_eq!(skin.point_board(x, y), Some((0, 0)));
+            let s = skin.spec.screen;
+            let (x, y) = at(s.x + s.width / 2, s.y + s.height / 2);
+            assert!(skin.panel_point(x, y).is_some());
+            let mut surface = vec![0; 1920 * 1080];
+            let frame = Frame::blank(skin.panel());
+            skin.render_to_surface(Some(&frame), Some(code), &mut surface);
+            assert_eq!(surface[y * 1920 + x], 0);
+        }
+    }
+
+    #[test]
+    fn every_point_board_cell_is_reachable_even_at_minimum_scale() {
+        use bbkemu_core::model::{MODEL_T800, MODEL_T900};
+        for model in [&MODEL_T800, &MODEL_T900] {
+            let skin = DeviceSkin::code(model, 1).unwrap();
+            let mut seen = [[false; 54]; 72];
+            for y in 0..skin.height() {
+                for x in 0..skin.width() {
+                    if let Some((col, row)) = skin.point_board(x, y) {
+                        seen[row as usize][col as usize] = true;
+                    }
+                }
+            }
+            for (y, row) in seen.iter().enumerate() {
+                assert!(row.iter().all(|v| *v), "{} row {y}: {row:?}", model.id);
+            }
+        }
+    }
+
+    #[test]
+    fn printed_panel_regions_and_gap_follow_the_photos() {
+        use bbkemu_core::model::{MODEL_T800, MODEL_T900};
+        for model in [&MODEL_T800, &MODEL_T900] {
+            for scale in [1, 4] {
+                let skin = DeviceSkin::code(model, scale).unwrap();
+                let d = skin.spec.device;
+                let at = |x: usize, y: usize| {
+                    skin.point_board(
+                        (x - d.x) * skin.width() / d.width,
+                        (y - d.y) * skin.height() / d.height,
+                    )
+                };
+                let check = |x, y, x0, x1, y0, y1| {
+                    let (col, row) = at(x, y).unwrap();
+                    assert!(
+                        (x0..=x1).contains(&col) && (y0..=y1).contains(&row),
+                        "{} {scale}x ({x},{y}) got ({col},{row})",
+                        model.id
+                    );
+                };
+                if model.id == "T800" {
+                    for (line, y) in [155, 210, 264, 318, 372, 489, 543, 596, 650, 703, 757, 810]
+                        .into_iter()
+                        .enumerate()
+                    {
+                        let row = if line < 5 {
+                            5 + line * 5
+                        } else {
+                            35 + (line - 5) * 5
+                        } as u32;
+                        for col in 0..4 {
+                            let start = col as u32 * 6;
+                            for (delta, lo, hi) in [(0, 0, 1), (50, 2, 4)] {
+                                check(
+                                    167 + 128 * col + delta,
+                                    y,
+                                    start + lo,
+                                    start + hi,
+                                    row,
+                                    row + 2,
+                                );
+                            }
+                        }
+                    }
+                    for zone in [
+                        (190, 100, 0, 5, 0, 3),
+                        (352, 106, 6, 12, 0, 3),
+                        (195, 430, 0, 6, 30, 33),
+                        (374, 430, 7, 14, 30, 33),
+                        (882, 106, 29, 38, 0, 3),
+                        (1240, 103, 48, 53, 0, 4),
+                        (891, 234, 31, 38, 7, 19),
+                        (1064, 218, 39, 46, 8, 18),
+                        (1222, 242, 47, 53, 10, 21),
+                        (1010, 380, 37, 44, 21, 34),
+                        (1190, 392, 45, 52, 25, 30),
+                        (871, 482, 31, 36, 28, 41),
+                        (1260, 527, 50, 53, 37, 43),
+                        (886, 565, 30, 39, 43, 46),
+                        (1068, 573, 41, 44, 44, 46),
+                        (1175, 573, 46, 49, 44, 46),
+                    ] {
+                        let (x, y, l, r, t, b) = zone;
+                        check(x, y, l, r, t, b);
+                    }
+                    assert_eq!(at(724, 420), None);
+                } else {
+                    for (x, y, l, r, t, b) in [
+                        (114, 157, 0, 2, 6, 9),
+                        (221, 242, 3, 10, 10, 20),
+                        (371, 111, 11, 17, 0, 4),
+                        (513, 155, 18, 25, 4, 19),
+                        (127, 334, 0, 4, 21, 24),
+                        (201, 440, 1, 8, 25, 40),
+                        (338, 428, 9, 15, 23, 36),
+                        (459, 359, 16, 20, 21, 29),
+                        (524, 503, 16, 25, 35, 41),
+                        (152, 573, 0, 6, 43, 47),
+                        (390, 563, 8, 22, 42, 46),
+                        (150, 785, 0, 6, 52, 67),
+                        (309, 717, 8, 15, 47, 61),
+                        (492, 723, 16, 24, 47, 61),
+                        (273, 826, 7, 11, 66, 71),
+                        (958, 96, 36, 46, 0, 3),
+                        (800, 174, 29, 36, 4, 18),
+                        (963, 201, 39, 43, 5, 18),
+                        (1183, 197, 51, 53, 0, 17),
+                        (1081, 358, 45, 49, 19, 31),
+                        (822, 361, 32, 36, 19, 36),
+                        (817, 553, 31, 36, 39, 46),
+                        (925, 567, 37, 40, 39, 47),
+                        (1007, 568, 42, 44, 39, 46),
+                        (1089, 570, 46, 48, 39, 46),
+                        (1173, 567, 50, 53, 39, 46),
+                    ] {
+                        check(x, y, l, r, t, b);
+                    }
+                    assert_eq!(at(650, 420), None);
+                }
+                let (x, y, dx, dy, top) = if model.id == "T800" {
+                    (836, 615, 42, 52, 50)
+                } else {
+                    (777, 635, 40, 54, 49)
+                };
+                for (col, row, l, r, t, b) in [
+                    (10, 0, 51, 53, 0, 8),
+                    (10, 1, 51, 53, 0, 8),
+                    (10, 2, 49, 53, 10, 18),
+                    (10, 3, 49, 53, 10, 18),
+                    (0, 3, 31, 34, 14, 18),
+                    (2, 3, 35, 40, 15, 18),
+                    (5, 3, 41, 42, 15, 18),
+                    (6, 3, 43, 44, 15, 18),
+                    (7, 3, 45, 46, 15, 18),
+                    (8, 3, 47, 48, 15, 18),
+                ] {
+                    check(x + dx * col, y + dy * row, l, r, top + t, top + b);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn printed_dictionary_keys_hit_their_own_cells_at_both_scales() {
+        use bbkemu_core::model::{MODEL_T800, MODEL_T900};
+        for (model, x0, y0, dx, dy, first_row) in [
+            (&MODEL_T800, 836, 615, 42, 52, 50),
+            (&MODEL_T900, 777, 635, 40, 54, 49),
+        ] {
+            for scale in [1, 4] {
+                let skin = DeviceSkin::code(model, scale).unwrap();
+                let d = skin.spec.device;
+                let at = |x: usize, y: usize| {
+                    skin.point_board(
+                        (x - d.x) * skin.width() / d.width,
+                        (y - d.y) * skin.height() / d.height,
+                    )
+                    .unwrap()
+                };
+                for row in 0..3 {
+                    for col in 0..if row == 2 { 9 } else { 10 } {
+                        let (x, y) = at(x0 + dx * col, y0 + dy * row);
+                        assert_eq!(
+                            (x - 31) / 2,
+                            col as u32,
+                            "{} scale {scale} row {row}",
+                            model.id
+                        );
+                        let top = first_row + 5 * row as u32;
+                        assert!(
+                            (top..top + 4).contains(&y),
+                            "{} row {row} got {y}",
+                            model.id
+                        );
+                    }
+                }
+                let (x, y) = at(x0 + dx * 3, y0 + dy * 3);
+                assert!((35..=40).contains(&x) && (first_row + 15..first_row + 19).contains(&y));
+            }
+        }
+    }
+
+    /// The book pages of the point-reading shells map to the 54x72 board: the
+    /// first and last cells sit at the page corners, and clicks on the screen
+    /// or outside the pages are not board clicks.
+    #[test]
+    fn point_board_clicks_land_on_the_book_pages() {
+        use bbkemu_core::model::{MODEL_T800, MODEL_T900};
+        for model in [&MODEL_T800, &MODEL_T900] {
+            for scale in [1, 4] {
+                let skin = DeviceSkin::code(model, scale).expect("skin must render");
+                let device = skin.spec.device;
+                let board = skin.board.expect("point-reading shell has a board");
+                let at = |sx: usize, sy: usize| {
+                    let x = (sx - device.x) * skin.width() / device.width;
+                    let y = (sy - device.y) * skin.height() / device.height;
+                    skin.point_board(x, y)
+                };
+                assert_eq!(
+                    at(board.x + board.width / 20, board.y + board.height / 20),
+                    Some((0, 0)),
+                    "{} scale {scale} first cell",
+                    model.id
+                );
+                assert_eq!(
+                    at(board.x + board.width - 4, board.y + board.height - 4),
+                    Some((53, 71)),
+                    "{} scale {scale} last cell",
+                    model.id
+                );
+                assert_eq!(
+                    skin.point_board(skin.width() - 1, 0),
+                    None,
+                    "{} scale {scale} outside the pages",
+                    model.id
+                );
+                let screen = skin.spec.screen;
+                let x = skin.scale_x(screen.x + screen.width / 2);
+                let y = skin.scale_y(screen.y + screen.height / 2);
+                assert_eq!(
+                    skin.point_board(x, y),
+                    None,
+                    "{} scale {scale} screen is not a board cell",
+                    model.id
+                );
+            }
         }
     }
 }

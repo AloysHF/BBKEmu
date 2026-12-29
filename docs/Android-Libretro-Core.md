@@ -78,6 +78,7 @@ RetroDroid copies the listed files from `BIOS/bbk/<model>/` to
 | 9288, 9288S, 9288T, 9388, 9588 | The model's own `nand.bin` |
 | 9688 | JZ4740 `C100.bin`, `9688.nand` |
 | A100 | `A100.ROM` (8 MiB), `FLASH.ROM` (2 MiB), `RAM.ROM` (32 KiB) |
+| T800, T900 | `sec0_kernel.bin`, `sec1_mplayer.bin`, `sec2_engine.bin`, optional `sysinfo.bin` and `disk_*.img` |
 
 For the 6988, 9188 and 9688, first install the original
 [recovery files](9x88.md) under your desktop system directory.
