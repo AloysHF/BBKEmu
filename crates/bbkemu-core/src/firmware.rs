@@ -27,6 +27,7 @@
 //!     ├── 9288/nand.bin
 //!     ├── 9288S/nand.bin
 //!     ├── 9288T/nand.bin
+//!     ├── 9288T/系统恢复目录/系统/  (optional V1.5 files)
 //!     ├── 9588/
 //!     │   └── nand.bin     (the whole system)
 //!     ├── 9388/
@@ -192,8 +193,22 @@ pub fn export_retrodroid(root: &Path, model: &BbkModel, output: &Path) -> Result
     Ok(())
 }
 
-/// The 6988 ships as a system tree. Other Epson boards use raw NAND.
+/// The 6988 uses a system tree. The 9288T can pair its boot blocks with a recovery tree.
 pub fn load_s1c33(root: &Path, model: &BbkModel) -> Result<Vec<u8>, String> {
+    if model.id == "9288T" {
+        let dir = firmware_dir(root, model).ok_or("Missing bbkemu/9288T firmware directory")?;
+        if let Some(tree) = exact_child(&dir, "系统恢复目录") {
+            let system = exact_child(&tree, "系统").ok_or("Missing 9288T 系统恢复目录/系统")?;
+            for folder in ["程序", "数据"] {
+                exact_child(&system, folder)
+                    .filter(|path| path.is_dir())
+                    .ok_or_else(|| format!("Missing 9288T 系统恢复目录/系统/{folder}"))?;
+            }
+            let nand = exact_child(&dir, "nand.bin").ok_or("Missing bbkemu/9288T/nand.bin")?;
+            return crate::recovery::build_9288t(&tree, &nand)
+                .map_err(|e| format!("9288T recovery: {e}"));
+        }
+    }
     if model.id != "6988" {
         return read_image(root, model, "nand.bin");
     }
@@ -530,6 +545,26 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn raw_9288t_remains_available_without_recovery_files() {
+        let model = &crate::model::MODEL_9288T;
+        let root = temp_dir("9288t");
+        let dir = root.join(CORE_DIR).join(model.id);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("nand.bin");
+        std::fs::write(&path, b"original").unwrap();
+        assert_eq!(load_s1c33(&root, model).unwrap(), b"original");
+        let system = dir.join("系统恢复目录/系统");
+        std::fs::create_dir_all(system.join("程序")).unwrap();
+        assert!(load_s1c33(&root, model).unwrap_err().contains("数据"));
+        std::fs::create_dir_all(system.join("数据")).unwrap();
+        assert!(load_s1c33(&root, model)
+            .unwrap_err()
+            .contains("programmer NAND"));
+        assert_eq!(std::fs::read(path).unwrap(), b"original");
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

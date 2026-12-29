@@ -9,7 +9,7 @@ use std::{
 #[derive(Clone, Copy)]
 enum Storage {
     Flat,
-    Epson,
+    Epson(&'static [u8; 19]),
     Jz4740,
 }
 
@@ -109,7 +109,7 @@ impl Volume {
     fn write_nand(&mut self, mut pos: usize, mut bytes: &[u8]) {
         const STRIDE: usize = Volume::STRIDE;
         let first_block = match self.layout.storage {
-            Storage::Epson => 40,
+            Storage::Epson(_) => EPSON_BOOT_BLOCKS,
             Storage::Jz4740 => FIRST_BLOCK_9688,
             Storage::Flat => unreachable!(),
         };
@@ -119,7 +119,7 @@ impl Volume {
             let n = bytes.len().min(2048 - off);
             let start = (page + first_block * 64) * STRIDE;
             let data = &mut self.image[start..start + STRIDE];
-            if matches!(self.layout.storage, Storage::Epson) {
+            if matches!(self.layout.storage, Storage::Epson(_)) {
                 // Each 512-byte sector has two copies of the block tag
                 // with an even parity bit in the least significant position.
                 let block = (page / 64) as u16;
@@ -161,7 +161,7 @@ impl Volume {
         }
         let mut items = fs::read_dir(path)?.collect::<io::Result<Vec<_>>>()?;
         // Exclude unrelated files before assigning aliases and hashing the volume.
-        if cluster == 0 && matches!(self.layout.storage, Storage::Epson) {
+        if cluster == 0 && matches!(self.layout.storage, Storage::Epson(_)) {
             items.retain(|item| item.file_name() == "系统");
         }
         items.sort_by_key(|i| i.file_name());
@@ -245,7 +245,32 @@ pub fn build(path: &Path) -> io::Result<Vec<u8>> {
     )
 }
 
+const EPSON_BOOT_BLOCKS: usize = 40;
 pub fn build_6988(path: &Path) -> io::Result<Vec<u8>> {
+    build_epson(path, b"BBK6988    FAT16   ")
+}
+
+pub fn build_9288t(path: &Path, nand: &Path) -> io::Result<Vec<u8>> {
+    let mut source = fs::File::open(nand)?;
+    if source.metadata()?.len() != SIZE_6988 as u64 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "expected a 276824064-byte programmer NAND",
+        ));
+    }
+    let mut image = build_epson(path, b"BBK9288T   FAT16   ")?;
+    // Keep the programmer boot chain and kernel. Rebuild only the user volume.
+    let (boot, volume) = image.split_at_mut(EPSON_BOOT_BLOCKS * 64 * Volume::STRIDE);
+    source.read_exact(boot)?;
+    for page in volume.as_chunks_mut::<{ Volume::STRIDE }>().0 {
+        if page[2049] == 0 {
+            crate::s1c33::fill_page_ecc(page);
+        }
+    }
+    Ok(image)
+}
+
+fn build_epson(path: &Path, label: &'static [u8; 19]) -> io::Result<Vec<u8>> {
     build_fat(
         path,
         Layout {
@@ -253,7 +278,7 @@ pub fn build_6988(path: &Path) -> io::Result<Vec<u8>> {
             sectors: 1968 * 256 - 32,
             fat: 64,
             root_sectors: 32,
-            storage: Storage::Epson,
+            storage: Storage::Epson(label),
         },
     )
 }
@@ -383,7 +408,7 @@ fn build_fat(path: &Path, layout: Layout) -> io::Result<Vec<u8>> {
         image: match storage {
             Storage::Flat => Vec::new(),
             Storage::Jz4740 => vec![255; SIZE_9688],
-            Storage::Epson => vec![255; SIZE_6988],
+            Storage::Epson(_) => vec![255; SIZE_6988],
         },
         fat: vec![0; 512 * fat_len],
         next: 2,
@@ -427,7 +452,7 @@ fn build_fat(path: &Path, layout: Layout) -> io::Result<Vec<u8>> {
     boot[43..62].copy_from_slice(match storage {
         Storage::Flat => b"BBK9188    FAT16   ",
         Storage::Jz4740 => b"BBK9688    FAT16   ",
-        Storage::Epson => b"BBK6988    FAT16   ",
+        Storage::Epson(label) => label,
     });
     boot[510..].copy_from_slice(&[85, 170]);
     v.write(part * 512, &boot);
@@ -500,7 +525,7 @@ mod tests {
                 sectors: 480,
                 fat: 1,
                 root_sectors: 32,
-                storage: Storage::Epson,
+                storage: Storage::Epson(b"BBK6988    FAT16   "),
             },
             image: vec![255; 42 * 64 * stride],
             fat: Vec::new(),

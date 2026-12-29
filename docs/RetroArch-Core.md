@@ -136,7 +136,11 @@ Start the 9188 without content. Put `9188_OS2.abs` and `系统恢复目录/` in 
 
 The 9288 family boots from `system/bbkemu/<model>/nand.bin` without content or accepts a
 raw NAND as content. Modified blocks go to the frontend save directory when
-available. Use the pointer on the 9288S LCD for calibration. See [firmware setup](9x88.md).
+available. Use the pointer on the 9288S LCD for calibration. On the
+[9288T](9x88.md#9288t), a forwarded Shift key modifies the current key
+while held. Page Up and Page Down send the blue arrow keys. To use the
+optional V1.5 recovery tree, select 9288T and start without content.
+Opening a NAND file directly uses that image alone.
 
 Select T800 or T900 and start without content after copying the linked
 firmware files to `system/bbkemu/T800/` or `system/bbkemu/T900/`

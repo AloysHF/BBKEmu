@@ -160,6 +160,9 @@ impl Cpu {
         let imm = (ext << 6) | ((w >> 4) & 63);
         match w {
             0 => {}
+            // The 9288T resume sequence uses SLP with interrupts masked
+            // while restarting the oscillator. Approximate its settling time.
+            0x80 if b.model.id == "9288T" && self.psr & 16 == 0 => {}
             0x40 | 0x80 => self.asleep = true,
             0x200..=0x20f => {
                 for i in (0..=d).rev() {

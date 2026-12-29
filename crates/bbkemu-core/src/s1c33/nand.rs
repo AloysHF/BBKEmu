@@ -45,27 +45,7 @@ impl Nand {
                 self.cache.copy_from_slice(&self.image[off..off + PAGE]);
                 // Some file-assembled dumps omit ECC on programmed sectors.
                 if self.col >= 2048 && self.id[0] == 0xec {
-                    for sector in 0..4 {
-                        let spare = 2048 + sector * 16;
-                        if self.cache[spare + 1] != 0
-                            || self.cache[spare + 8..spare + 11] != [255; 3]
-                            || self.cache[spare + 13..spare + 16] != [255; 3]
-                        {
-                            continue;
-                        }
-                        let mut regs = [0; 0x10a];
-                        regs[0x102] = 1;
-                        let count = self.ecc_count;
-                        self.reset_ecc(&mut regs);
-                        for i in sector * 512..(sector + 1) * 512 {
-                            self.ecc(&mut regs, self.cache[i]);
-                        }
-                        self.ecc_count = count;
-                        regs[0x104..0x107].rotate_left(1);
-                        regs[0x107..0x10a].rotate_left(1);
-                        self.cache[spare + 8..spare + 11].copy_from_slice(&regs[0x107..0x10a]);
-                        self.cache[spare + 13..spare + 16].copy_from_slice(&regs[0x104..0x107]);
-                    }
+                    fill_page_ecc(&mut self.cache);
                 }
             }
             0x10 | 0x15 => {
@@ -131,19 +111,46 @@ impl Nand {
         if regs[0x102] & 1 == 0 || i >= 512 {
             return;
         }
-        let base = 0x104 + 3 * (i / 256);
-        for (bit, mask) in [0x55, 0xaa, 0x33, 0xcc, 0x0f, 0xf0].into_iter().enumerate() {
-            regs[base] ^= ((v & mask).count_ones() as u8 & 1) << (bit + 2);
-        }
-        if v.count_ones() & 1 != 0 {
-            for bit in 0..8 {
-                regs[base + 1 + bit / 4] ^= 1 << (2 * (bit % 4) + ((i >> bit) & 1))
-            }
-        }
+        update_ecc(&mut regs[0x104..0x10a], i, v);
         self.ecc_count += 1;
         if self.ecc_count == 512 {
             regs[0x101] = 1
         }
+    }
+}
+
+fn update_ecc(regs: &mut [u8], i: usize, v: u8) {
+    let base = 3 * (i / 256);
+    for (bit, mask) in [0x55, 0xaa, 0x33, 0xcc, 0x0f, 0xf0].into_iter().enumerate() {
+        regs[base] ^= ((v & mask).count_ones() as u8 & 1) << (bit + 2);
+    }
+    if v.count_ones() & 1 != 0 {
+        for bit in 0..8 {
+            regs[base + 1 + bit / 4] ^= 1 << (2 * (bit % 4) + ((i >> bit) & 1))
+        }
+    }
+}
+
+// The two 256-byte lanes are stored in reverse order in each spare record.
+pub(crate) fn fill_page_ecc(page: &mut [u8]) {
+    let (body, spares) = page.split_at_mut(2048);
+    for (sector, spare) in body
+        .as_chunks::<512>()
+        .0
+        .iter()
+        .zip(spares.as_chunks_mut::<16>().0)
+    {
+        if spare[1] != 0 || spare[8..11] != [255; 3] || spare[13..16] != [255; 3] {
+            continue;
+        }
+        let mut regs = [255; 6];
+        for (i, &value) in sector.iter().enumerate() {
+            update_ecc(&mut regs, i, value);
+        }
+        regs[..3].rotate_left(1);
+        regs[3..].rotate_left(1);
+        spare[8..11].copy_from_slice(&regs[3..]);
+        spare[13..16].copy_from_slice(&regs[..3]);
     }
 }
 

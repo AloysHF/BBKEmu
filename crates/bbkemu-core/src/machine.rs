@@ -668,6 +668,15 @@ impl Machine {
         }
     }
 
+    /// Drive the independent KEY6 modifier without replacing the matrix key.
+    pub fn set_9288t_shift(&mut self, down: bool) {
+        if let Board::Epson(board) = &mut self.board {
+            if board.model.id == "9288T" {
+                board.set_shift(down);
+            }
+        }
+    }
+
     pub fn key_down(&mut self, key: BbkKey) {
         match &mut self.board {
             Board::A(emu) => emu.key_down(key),
