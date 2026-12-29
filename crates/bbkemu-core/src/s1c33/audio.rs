@@ -43,6 +43,7 @@ const SCI_WRITE: u8 = 0x02;
 const SCI_READ: u8 = 0x03;
 
 const SCI_MODE: usize = 0x00;
+const SCI_STATUS: usize = 0x01;
 const SCI_DECODE_TIME: usize = 0x04;
 const SCI_AUDATA: usize = 0x05;
 const SCI_VOL: usize = 0x0b;
@@ -261,6 +262,8 @@ impl AudioPort {
 
     fn sci_read_register(&self, reg: u8) -> u16 {
         match usize::from(reg & 0x0f) {
+            // SS_VER is read-only. The 6988 polls for VS1003 before streaming.
+            SCI_STATUS => (self.sci_regs[SCI_STATUS] & !0x70) | 0x30,
             SCI_DECODE_TIME => {
                 if self.decoded_rate == 0 {
                     0
@@ -611,6 +614,16 @@ mod tests {
         assert!(out[..20].iter().all(|&s| (s - 0.5).abs() < 0.01));
         assert!(out[40..].iter().all(|&s| s == 0.0));
         assert_eq!(port.decoded_frames(), 4);
+    }
+
+    #[test]
+    fn sci_status_reports_the_decoder_version() {
+        let mut port = AudioPort::new();
+        for byte in [SCI_READ, 1] {
+            port.write_data_out(0x05, byte);
+        }
+        assert_eq!(port.read(DATA_IN), 0);
+        assert_eq!(port.read(DATA_IN) & 0x70, 0x30);
     }
 
     #[test]

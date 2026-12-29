@@ -127,6 +127,35 @@ type RetroVideoRefreshT =
 type RetroAudioSampleT = Option<unsafe extern "C" fn(left: i16, right: i16)>;
 type RetroAudioSampleBatchT =
     Option<unsafe extern "C" fn(data: *const i16, frames: usize) -> usize>;
+
+unsafe fn send_audio(stereo: &[i16], batch: RetroAudioSampleBatchT, single: RetroAudioSampleT) {
+    let (frames, _) = stereo.as_chunks::<2>();
+    if let Some(send) = batch {
+        send(stereo.as_ptr(), frames.len());
+    } else if let Some(send) = single {
+        for &[left, right] in frames {
+            send(left, right);
+        }
+    }
+}
+
+#[test]
+fn single_sample_frontends_receive_stereo_pairs() {
+    use std::sync::Mutex;
+    static RECEIVED: Mutex<Vec<(i16, i16)>> = Mutex::new(Vec::new());
+    unsafe extern "C" fn collect(left: i16, right: i16) {
+        RECEIVED.lock().unwrap().push((left, right));
+    }
+    unsafe extern "C" fn batch(_: *const i16, count: usize) -> usize {
+        count
+    }
+    unsafe {
+        send_audio(&[1, -2, 3, -4], None, Some(collect));
+        send_audio(&[5, 6], Some(batch), Some(collect));
+    }
+    assert_eq!(*RECEIVED.lock().unwrap(), [(1, -2), (3, -4)]);
+}
+
 type RetroInputPollT = Option<unsafe extern "C" fn()>;
 type RetroInputStateT =
     Option<unsafe extern "C" fn(port: u32, device: u32, index: u32, id: u32) -> i16>;
@@ -2001,7 +2030,9 @@ pub extern "C" fn retro_run() {
                 if pointread_format.is_none() {
                     machine.mix_audio(&mut mono);
                 }
-                if let Some(batch_cb) = AUDIO_BATCH_CB {
+                let (batch, single) = (AUDIO_BATCH_CB, AUDIO_CB);
+                if batch.is_some() || single.is_some() {
+                    let mut stereo = [0i16; AUDIO_FRAMES_PER_VIDEO_FRAME * 2];
                     if let Some((rate, channels)) = pointread_format {
                         #[allow(static_mut_refs)]
                         let resampler =
@@ -2009,23 +2040,20 @@ pub extern "C" fn retro_run() {
                         resampler.push(&pointread_pcm, rate, channels);
                         let mut frames = [[0.0f32; 2]; AUDIO_FRAMES_PER_VIDEO_FRAME];
                         resampler.pull(AUDIO_SAMPLE_RATE as u32, &mut frames);
-                        let mut stereo = [0i16; AUDIO_FRAMES_PER_VIDEO_FRAME * 2];
                         for (index, frame) in frames.iter().enumerate() {
                             stereo[index * 2] =
                                 (frame[0].clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
                             stereo[index * 2 + 1] =
                                 (frame[1].clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
                         }
-                        batch_cb(stereo.as_ptr(), AUDIO_FRAMES_PER_VIDEO_FRAME);
                     } else {
-                        let mut stereo = [0i16; AUDIO_FRAMES_PER_VIDEO_FRAME * 2];
                         for (frame, sample) in mono.iter().enumerate() {
                             let value = (sample.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
                             stereo[frame * 2] = value;
                             stereo[frame * 2 + 1] = value;
                         }
-                        batch_cb(stereo.as_ptr(), AUDIO_FRAMES_PER_VIDEO_FRAME);
                     }
+                    send_audio(&stereo, batch, single);
                 }
                 #[allow(static_mut_refs)]
                 {

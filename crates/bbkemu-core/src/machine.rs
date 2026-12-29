@@ -452,8 +452,14 @@ impl Machine {
     /// decoder ports pace the guest from their output queue.
     pub fn mix_audio(&mut self, out: &mut [f32]) {
         match &mut self.board {
-            Board::A(emu) => emu.audio.mix_samples(out),
-            Board::A100(_) | Board::B9188(_) => out.fill(0.0),
+            Board::A(emu) => {
+                emu.audio.mix_samples(out);
+                if let Some(bank) = &mut emu.audio.speech {
+                    bank.mix(&mut emu.cpu.memory_mut().speech, out);
+                }
+            }
+            Board::A100(_) => out.fill(0.0),
+            Board::B9188(board) => board.mix_audio(out),
             Board::B7980(board) => board.mix_audio(out),
             Board::Epson(board) => board.mix_audio(out),
             Board::Jz9588(board) => board.mix_audio(out),
@@ -840,6 +846,45 @@ mod tests {
     use crate::model::{MODEL_4980, MODEL_7980};
 
     #[test]
+    #[ignore = "requires A-series dictionary ROMs and speech.pcm"]
+    fn a_series_longman_plays_the_selected_word() {
+        use crate::model::{MODEL_4988, MODEL_5980};
+        use BbkKey::*;
+        let root = std::path::PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());
+        for model in [&MODEL_4980, &MODEL_4988, &MODEL_5980] {
+            let mut machine = Machine::new_emulator(model);
+            let emu = machine.emulator_mut().unwrap();
+            emu.load_firmware(crate::firmware::load(&root, model).unwrap());
+            emu.boot(None);
+            let mut run = |key: Option<BbkKey>, frames: usize| {
+                if let Some(k) = key {
+                    machine.key_down(k);
+                }
+                let mut audible = 0;
+                for i in 0..frames {
+                    if i == 2 {
+                        machine.key_up();
+                    }
+                    machine.run_frame();
+                    let mut block = [0.; 735];
+                    machine.mix_audio(&mut block);
+                    if block.iter().any(|v| v.abs() > 0.01) {
+                        audible += 1;
+                    }
+                }
+                audible
+            };
+            run(None, 45);
+            for (key, frames) in [(Enter, 180), (Enter, 40), (EcSj, 40), (A, 40), (Enter, 90)] {
+                assert_eq!(run(Some(key), frames), 0);
+            }
+            let speak = if model.id == "4988" { Key0 } else { Spk };
+            assert!(run(Some(speak), 120) > 15, "{} pronunciation", model.id);
+            assert_eq!(run(None, 30), 0, "{} audio did not stop", model.id);
+        }
+    }
+
+    #[test]
     #[ignore = "requires BBKEMU_SYSTEM_DIR and the 9688 JZ4740 recovery package"]
     fn boot_9688_reaches_desktop_without_input_and_opens_dictionary() {
         let root = std::path::PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());
@@ -1178,7 +1223,51 @@ mod tests {
     fn enabling_thunder_sound_starts_aic_playback() {
         use BbkKey::*;
         let root = std::path::PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());
-        let mut machine = Machine::new_9588(crate::firmware::load_9588(&root).unwrap()).unwrap();
+        let machine = Machine::new_9588(crate::firmware::load_9588(&root).unwrap()).unwrap();
+        check_thunder_audio(
+            machine,
+            850,
+            &[
+                (Left, 30),
+                (Left, 30),
+                (Left, 30),
+                (Enter, 80),
+                (Enter, 230),
+            ],
+        );
+    }
+
+    #[test]
+    #[ignore = "requires BBKEMU_SYSTEM_DIR and the 9388 NAND with 雷霆战机"]
+    fn enabling_thunder_sound_on_9388() {
+        use BbkKey::*;
+        let root = std::path::PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());
+        let machine = Machine::new_9388(crate::firmware::load_9388(&root).unwrap()).unwrap();
+        check_thunder_audio(machine, 750, &[(Exit, 200), (Left, 50), (Enter, 250)]);
+    }
+
+    #[test]
+    #[ignore = "requires BBKEMU_SYSTEM_DIR and 9688 V2.32"]
+    fn enabling_thunder_sound_on_9688() {
+        use BbkKey::*;
+        let root = std::path::PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());
+        let machine = Machine::boot_9688(&root, None).unwrap();
+        check_thunder_audio(
+            machine,
+            850,
+            &[
+                (Left, 50),
+                (Left, 50),
+                (Left, 50),
+                (Left, 50),
+                (Enter, 100),
+                (Enter, 250),
+            ],
+        );
+    }
+
+    fn check_thunder_audio(mut machine: Machine, boot: usize, keys: &[(BbkKey, usize)]) {
+        use BbkKey::*;
         let mut peak = 0.0f32;
         let run = |machine: &mut Machine, peak: &mut f32, key: Option<BbkKey>, frames: usize| {
             if let Some(key) = key {
@@ -1194,18 +1283,12 @@ mod tests {
             }
             machine.key_up();
         };
-        run(&mut machine, &mut peak, None, 850);
-        // 玩游戏 → 雷霆战机 payment prompt → Thunder menu.
-        for (key, frames) in [
-            (Left, 30),
-            (Left, 30),
-            (Left, 30),
-            (Enter, 80),
-            (Enter, 230),
-        ] {
+        run(&mut machine, &mut peak, None, boot);
+        for &(key, frames) in keys {
             run(&mut machine, &mut peak, Some(key), 10);
             run(&mut machine, &mut peak, None, frames - 10);
         }
+        assert_eq!(machine.board_9588().unwrap().audio_dma_samples(), 0);
         // 游戏设置 → 音效开关 → 开 → 确定. The release NAND ships with
         // Thunder's sound switch off, so nothing reaches the AIC until the
         // dialog applies it; doing so starts the menu music.
@@ -1270,11 +1353,26 @@ mod tests {
             "touching 游戏设置 must open the settings dialog"
         );
 
-        // Touch 确定.
+        // Select sound on, then confirm with the pen.
+        machine.set_touch(Some((151, 154)));
+        run(&mut machine, 15);
+        machine.set_touch(None);
+        run(&mut machine, 15);
         machine.set_touch(Some((120, 217)));
         run(&mut machine, 15);
         machine.set_touch(None);
         run(&mut machine, 15);
+        // The firmware initializes playback before returning to the menu.
+        let mut peak = 0.0_f32;
+        for _ in 0..300 {
+            machine.run_frame();
+            let mut block = [0.0; 735];
+            machine.mix_audio(&mut block);
+            for sample in block {
+                peak = peak.max(sample.abs());
+            }
+        }
+        assert!(peak > 0.01, "touch did not enable sound");
         let closed = machine.frame();
         assert_eq!(
             closed.rgb(probe.0, probe.1),

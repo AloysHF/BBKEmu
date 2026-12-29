@@ -1,7 +1,7 @@
 //! Ingenic JZ4740 AC97/I2S controller and internal codec (playback path).
 //!
-//! The 9588/9388/9688 firmware drives the internal codec in I2S mode and
-//! streams PCM through the DMA controller's AIC TX request (DRT 24). This
+//! The 9588/9688 use the internal codec and the 9388 uses an external codec.
+//! Firmware streams PCM through the DMA controller's AIC TX request (DRT 24). This
 //! model keeps the software-visible register block, the 32-entry TX FIFO,
 //! the internal codec mute/volume controls and the FIFO sample clock. Output
 //! is queued downstream of the FIFO clock so a slow or missing host backend
@@ -89,6 +89,7 @@ const BATCH_FRAMES: usize = 64;
 
 /// The AIC and internal codec.
 pub struct Aic {
+    external_rate: Option<u32>,
     aicfr: u32,
     aiccr: u32,
     accr1: u32,
@@ -128,6 +129,7 @@ impl Default for Aic {
 impl Aic {
     pub fn new() -> Self {
         Self {
+            external_rate: None,
             aicfr: AICFR_RESET,
             aiccr: 0,
             accr1: 0,
@@ -158,6 +160,7 @@ impl Aic {
     /// Hardware reset: control registers return to their reset values and
     /// the FIFO, output queue and counters are cleared.
     pub fn reset(&mut self) {
+        self.external_rate = None;
         self.aicfr = AICFR_RESET;
         self.i2sdiv = I2SDIV_RESET;
         self.cdccr1 = CDCCR1_RESET;
@@ -200,6 +203,22 @@ impl Aic {
         self.aicfr & AICFR_ENB != 0 && self.aiccr & AICCR_ERPL != 0 && self.aiccr & AICCR_ENLBF == 0
     }
 
+    // The 9388 firmware selects its external stereo codec through I2SDIV
+    // and the clock prescaler. Both 8 and 16 kHz use divider 0x52.
+    pub(super) fn select_external_rate(&mut self, divider: u32, half_clock: bool) {
+        self.external_rate = Some(match divider {
+            0x52 if half_clock => 8000,
+            0x52 => 16000,
+            0x77 => 11025,
+            0x6d => 12000,
+            0x3c => 22050,
+            0x37 => 24000,
+            0x29 => 32000,
+            0x1e => 44100,
+            _ => 48000,
+        });
+    }
+
     fn codec_muted(&self) -> bool {
         let required = CDCCR1_SW2ON | CDCCR1_EDAC;
         self.cdccr1 & required != required
@@ -208,11 +227,17 @@ impl Aic {
 
     /// Codec sample rate selected by `CDCCR2.SMPR`.
     pub fn sample_rate(&self) -> u32 {
+        if let Some(rate) = self.external_rate {
+            return rate;
+        }
         let index = ((self.cdccr2 >> CDCCR2_SMPR_SHIFT) & CDCCR2_SMPR_MASK) as usize;
         SAMPLE_RATES.get(index).copied().unwrap_or(48000)
     }
 
     fn output_bits(&self) -> u32 {
+        if self.external_rate.is_some() {
+            return 16;
+        }
         let field = ((self.aiccr >> 19) & 7) as usize;
         SAMPLE_BITS.get(field).copied().unwrap_or(16)
     }
@@ -344,7 +369,9 @@ impl Aic {
         self.output_frames += 1;
         let mono = (i32::from(left) + i32::from(right)) / 2;
         let volume = 128 + (self.cdccr2 & CDCCR2_HPVOL_MASK) * 42;
-        let scaled = if self.codec_muted() {
+        let scaled = if self.external_rate.is_some() {
+            mono as i16
+        } else if self.codec_muted() {
             0
         } else {
             (mono * volume as i32 / 255) as i16

@@ -227,6 +227,37 @@ impl Dmac {
         (raw >> lane) & super::msc::lane_mask(size)
     }
 
+    // The 9388 uses one control word for address increment, transfer size,
+    // interrupt enable and status. Bit 1 enables interrupts, not count-end.
+    fn legacy_offset(offset: u32) -> u32 {
+        match offset {
+            0xfc..=0xff => reg::DMACR + (offset & 3),
+            _ => offset,
+        }
+    }
+
+    pub fn read_9388(&self, offset: u32, size: u32) -> u32 {
+        if offset < CHANNELS as u32 * reg::CHANNEL_STRIDE && offset & 0x1c == reg::DCS {
+            let channel = &self.channels[(offset / reg::CHANNEL_STRIDE) as usize];
+            let value = channel.dcm | channel.dcs;
+            return (value >> ((offset & 3) * 8)) & super::msc::lane_mask(size);
+        }
+        self.read(Self::legacy_offset(offset), size)
+    }
+
+    pub fn write_9388(&mut self, offset: u32, size: u32, value: u32) -> bool {
+        if offset < CHANNELS as u32 * reg::CHANNEL_STRIDE && offset & 0x1c == reg::DCS {
+            let shift = (offset & 3) * 8;
+            let mask = super::msc::lane_mask(size) << shift;
+            let channel = &mut self.channels[(offset / reg::CHANNEL_STRIDE) as usize];
+            let merged = ((channel.dcm | channel.dcs) & !mask) | ((value << shift) & mask);
+            channel.dcm = merged & (dcm::TIE | 0x00ff_ff00);
+            channel.dcs = merged & (dcs::CTE | dcs::TT | dcs::AR | dcs::HLT);
+            return true;
+        }
+        self.write(Self::legacy_offset(offset), size, value)
+    }
+
     /// Apply a register write. Returns true when the write may have made a
     /// channel ready to run.
     pub fn write(&mut self, offset: u32, size: u32, value: u32) -> bool {

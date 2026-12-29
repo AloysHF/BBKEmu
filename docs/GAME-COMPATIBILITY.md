@@ -8,8 +8,10 @@ Start without a game card. The following checks used fresh, in-memory
 sessions and scripted input with local firmware. Installed applications
 and startup prompts vary by release. These checks cover early gameplay
 and exclude full playthroughs, saves and frontend presentation. Audio playback
-is checked separately by the 7980 boot tone, 9288 pronunciation and 9588
-game-music regressions.
+is checked separately by the 7980 boot tone, dictionary pronunciation on the
+4980, 4988, 5980, 6988, 9188, 9288, 9288S and 9288T, and game audio on
+9388, 9588 and 9688. The 9588
+test also checks enabling sound through the touch panel.
 
 | Model | Route from the desktop | Observed result |
 |---|---|---|

@@ -113,6 +113,7 @@ impl Emulator {
         );
 
         // Initialize memory and run OS init
+        self.audio.stop();
         self.cpu.memory_mut().init();
         self.cpu.reset();
         self.run_os_init();
@@ -239,6 +240,12 @@ impl Emulator {
         self.load_rom_8(&firmware.font);
         self.load_rom_e(&firmware.os);
         self.cpu.memory_mut().rom_4 = firmware.dictionary;
+        self.cpu.memory_mut().speech_rom = firmware.speech_rom;
+        self.audio.speech = firmware.speech_bank.and_then(|path| {
+            crate::audio::speech::Bank::open(&path)
+                .map_err(|e| log::warn!("Cannot open {}: {e}", path.display()))
+                .ok()
+        });
     }
 
     /// Load font ROM (8.BIN) - optional
@@ -294,6 +301,7 @@ impl Emulator {
             Some(image) => self.load_flash(image),
             None => self.erase_flash(),
         }
+        self.audio.stop();
         self.cpu.memory_mut().init();
         self.cpu.reset();
         self.run_os_init();
@@ -998,6 +1006,19 @@ mod firmware_tests {
         assert!(ram.windows(5).any(|w| w == b"each\0"));
         let definition = b"every single one of two or more";
         assert!(ram.windows(definition.len()).any(|w| w == definition));
+
+        // Request pronunciation and verify the actual stream from the external ROM.
+        emu.key_down(BbkKey::Spk);
+        emu.run_frame();
+        emu.key_up();
+        for _ in 0..90 {
+            emu.run_frame();
+        }
+        let mem = emu.cpu.memory();
+        let data = mem.rom_4.as_ref().unwrap();
+        assert_eq!(mem.speech.encoded.len(), 108);
+        assert_eq!(mem.speech.encoded, data[0x997fcf..0x997fcf + 108]);
+        assert_eq!(mem.read(crate::memory::registers::PB) & 4, 0);
     }
 }
 

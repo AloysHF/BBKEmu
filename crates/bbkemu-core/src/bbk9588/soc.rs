@@ -704,7 +704,9 @@ impl Soc {
     /// DMA at 29, and the timer channels share two lines (0 at 23, the rest
     /// at 21).
     fn irq_bit_for(&self, source: u32) -> u32 {
-        if self.board == Board::ModelT900 {
+        if self.board == Board::Model9388 && source == irq::DMA {
+            21
+        } else if self.board == Board::ModelT900 {
             match source {
                 irq::SADC => 18,
                 irq::DMA => 29,
@@ -1134,6 +1136,7 @@ impl Soc {
             AIC_BASE if self.board.is_pointread() => self.aic_read(offset),
             AIC_BASE => self.aic.read(offset, size),
             MSC_BASE => self.msc.read(offset, size),
+            DMAC_BASE if self.board == Board::Model9388 => self.dmac.read_9388(offset, size),
             DMAC_BASE => self.dmac.read(offset, size),
             LCD_BASE => self.lcd.read(offset, size),
             EMC_BASE => self.emc_read(offset),
@@ -1171,6 +1174,10 @@ impl Soc {
             SADC_BASE => self.sadc_write(offset, value),
             AIC_BASE if self.board.is_pointread() => self.aic_write(offset, value),
             AIC_BASE => {
+                if self.board == Board::Model9388 && offset == super::aic::reg::I2SDIV {
+                    self.aic
+                        .select_external_rate(value, self.cpccr & (1 << 29) != 0);
+                }
                 self.aic.write(offset, size, value);
                 self.sync_aic_irq();
                 if self.aic.tx_dma_requested() {
@@ -1179,7 +1186,12 @@ impl Soc {
             }
             MSC_BASE => self.msc.write(offset, size, value),
             DMAC_BASE => {
-                if self.dmac.write(offset, size, value) {
+                let ready = if self.board == Board::Model9388 {
+                    self.dmac.write_9388(offset, size, value)
+                } else {
+                    self.dmac.write(offset, size, value)
+                };
+                if ready {
                     self.service_dma();
                 }
             }
@@ -2823,6 +2835,35 @@ mod tests {
         assert_ne!(soc.irq & (1 << 18), 0, "T900 SADC is INTC bit 18");
         soc.set_irq(irq::GPIO3, true);
         assert_ne!(soc.irq & (1 << 13), 0, "port 3 is INTC bit 13");
+    }
+
+    #[test]
+    fn model_9388_refills_external_codec_and_acknowledges_dma() {
+        let mut soc = Soc::new_for(Board::Model9388);
+        soc.write_at(CPM_BASE, 0, 4, 0x6032_7220);
+        soc.write_at(AIC_BASE, 0x30, 4, 0x52);
+        assert_eq!(soc.aic.sample_rate(), 8000);
+        soc.write_at(AIC_BASE, 0, 4, 0x7717);
+        soc.write_at(AIC_BASE, 4, 4, 0x4002);
+        for (offset, value) in [
+            (0xfc, 0x301),
+            (0x2c, 24),
+            (0x20, 0x4f8000),
+            (0x24, crate::bbk9588::dmac::AIC_DR),
+            (0x28, 1),
+            (0x30, 0x802003),
+        ] {
+            soc.write_at(DMAC_BASE, offset, 4, value);
+        }
+        let job = soc.dma_jobs.pop_front().unwrap();
+        assert_eq!((job.bytes, job.sample_bytes), (4, 2));
+        soc.aic_dma_write(&[0, 64, 0, 64], 2);
+        soc.finish_dma(job);
+        assert_ne!(soc.irq & (1 << 21), 0);
+        let status = soc.read_at(DMAC_BASE, 0x30, 4);
+        assert_eq!(status, 0x80200a);
+        soc.write_at(DMAC_BASE, 0x30, 4, status & !8);
+        assert_eq!(soc.irq & (1 << 21), 0);
     }
 
     #[test]

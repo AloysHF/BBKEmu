@@ -75,7 +75,7 @@ fn matrix(key: BbkKey, model: &str) -> Option<(usize, u8)> {
         [Key4, R, F, C, Modify, Down, Key0],
         [Key3, E, D, X, Dlg, Enter, O],
         [Key2, W, S, Z, HomeMenu, Exit, P],
-        [Key1, Q, A, Search, Input, Download, PgUp],
+        [Key1, Q, A, Search, Input, Spk, PgUp],
     ];
     if key == OnOff {
         return None;
@@ -254,7 +254,7 @@ impl Machine {
     pub fn mix_audio(&mut self, out: &mut [f32]) {
         self.bus.audio.mix(out);
     }
-    /// Source frames decoded since the audio decoder last reset.
+    /// Source frames decoded since power-on.
     pub fn audio_frames(&self) -> u64 {
         self.bus.audio.decoded_frames()
     }
@@ -403,6 +403,7 @@ impl Bus {
                 let shift = self.shift_held || self.shift_once;
                 !(self.mem[a - 1] | ((power as u8) << 3) | ((shift as u8) << 4))
             }
+            0x300022 if self.model.id == "9288T" => (v & !1) | u8::from(self.audio.ready()),
             0x402c4 => {
                 !self.mem[a - 1]
                     & if self.touch.is_some() { 0xbf } else { 255 }
@@ -415,7 +416,7 @@ impl Bus {
                         & if self.model.id == "9288T" { 0xf0 } else { 0x70 })
                         & if self.touch.is_some() { 0xbf } else { 255 };
                     // The decoder's DREQ is wired to P0.3, active high.
-                    if !self.audio.ready() {
+                    if self.model.id != "9288T" && !self.audio.ready() {
                         input &= !0x08;
                     }
                     input
@@ -910,6 +911,7 @@ mod tests {
         assert_eq!(matrix(E, "6988"), Some((5, 2)));
         assert_eq!(matrix(Key0, "6988"), Some((4, 64)));
         assert_eq!(matrix(OnOff, "6988"), None);
+        assert_eq!(matrix(Spk, "6988"), Some((7, 32)));
     }
 
     #[test]
@@ -965,6 +967,22 @@ mod tests {
         assert!(!found(&m));
         press(&mut m, BbkKey::E);
         assert!(found(&m));
+        for key in [BbkKey::A, BbkKey::C, BbkKey::H, BbkKey::Enter] {
+            press(&mut m, key);
+        }
+        assert_eq!(m.audio_frames(), 0);
+        let mut peak = 0.0_f32;
+        for i in 0..130 {
+            m.set_key((i < 12).then_some(BbkKey::Spk));
+            m.run_frame();
+            let mut block = [0.0; 735];
+            m.mix_audio(&mut block);
+            for sample in block {
+                peak = peak.max(sample.abs());
+            }
+        }
+        assert!(m.audio_frames() > 8000);
+        assert!(peak > 0.01, "pronunciation stayed silent");
     }
 
     #[test]
@@ -993,6 +1011,53 @@ mod tests {
         assert_eq!(samples[4..8], [24, 16, 232, 15]);
         assert_eq!(samples[8..12], [192, 28, 56, 3]);
         assert_eq!(m.frame().geometry(), Geometry::rgb565(160, 240));
+    }
+    #[test]
+    #[ignore = "requires BBKEMU_SYSTEM_DIR and 9288S firmware with Longman"]
+    fn plays_the_9288s_touch_pronunciation() {
+        let model = &crate::model::MODEL_9288S;
+        let root = std::path::PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());
+        let mut m = Machine::new(
+            model,
+            crate::firmware::read_image(&root, model, "nand.bin").unwrap(),
+        )
+        .unwrap();
+        let mut run = |key: Option<BbkKey>, point: Option<(usize, usize)>, frames: usize| {
+            let mut peak = 0f32;
+            for i in 0..frames {
+                m.set_touch(point.filter(|_| i < 20));
+                m.set_key(key.filter(|_| i < 10));
+                m.run_frame();
+                let mut block = [0.; 735];
+                m.mix_audio(&mut block);
+                for sample in block {
+                    peak = peak.max(sample.abs());
+                }
+            }
+            (m.audio_frames(), peak)
+        };
+        run(None, None, 15);
+        for pos in [(15, 23), (143, 215), (80, 120)] {
+            run(None, Some(pos), 50);
+        }
+        run(None, None, 100);
+        run(Some(BbkKey::Enter), None, 80);
+        run(Some(BbkKey::Exit), None, 80);
+        // Close the tip, open Longman and enter A using the on-screen keyboard.
+        for pos in [
+            (121, 151),
+            (15, 35),
+            (40, 70),
+            (80, 120),
+            (80, 230),
+            (125, 128),
+            (10, 195),
+        ] {
+            run(None, Some(pos), 50);
+        }
+        assert_eq!(run(Some(BbkKey::Enter), None, 90).0, 0);
+        let (decoded, peak) = run(None, Some((58, 230)), 170);
+        assert!(decoded > 1000 && peak > 0.01);
     }
     #[test]
     #[ignore = "requires BBKEMU_SYSTEM_DIR and 9288T firmware"]
@@ -1024,6 +1089,36 @@ mod tests {
         assert_eq!(second.rgb(90, 22), Some(0));
         assert_ne!(first.rgb(90, 22), second.rgb(90, 22));
     }
+    #[test]
+    #[ignore = "requires BBKEMU_SYSTEM_DIR and the 9288T V1.5 recovery tree"]
+    fn plays_the_9288t_longman_pronunciation() {
+        use BbkKey::*;
+        let model = &crate::model::MODEL_9288T;
+        let root = std::path::PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());
+        let mut m =
+            Machine::new(model, crate::firmware::load_s1c33(&root, model).unwrap()).unwrap();
+        for _ in 0..110 {
+            m.run_frame();
+        }
+        for key in [Enter, Exit, Enter, S, Enter, Spk] {
+            let mut peak = 0f32;
+            for i in 0..if key == Spk { 180 } else { 95 } {
+                m.set_key((i < 10).then_some(key));
+                m.run_frame();
+                let mut block = [0.; 735];
+                m.mix_audio(&mut block);
+                for sample in block {
+                    peak = peak.max(sample.abs());
+                }
+            }
+            if key == Spk {
+                assert!(m.audio_frames() > 1000 && peak > 0.01);
+            } else {
+                assert_eq!(m.audio_frames(), 0);
+            }
+        }
+    }
+
     #[test]
     #[ignore = "requires BBKEMU_SYSTEM_DIR and 9288T firmware"]
     fn boot_9288t_clock_warning_accepts_input_and_exit() {

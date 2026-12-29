@@ -90,7 +90,8 @@ bbk-emu --model 5980 --system-dir /path/to/system path/to/game.gam
 On a fresh boot, leave 否 (No) selected at 要清内存吗? and press Enter.
 After initialization, press Enter to dismiss the animation. Choose
 朗文双解 or click 双解, type an English word and press Enter for its
-definition. Page Down scrolls the result.
+definition. Page Down scrolls the result. For pronunciation, install the
+[A-series speech bank](9x88.md#a-series-speech) and click 发音.
 
 ### Shell previews
 
@@ -194,6 +195,8 @@ Copy the complete [6988 system tree](9x88.md#6988) and run
 Use Enter to open the calendar and Backspace to return to the desktop.
 
 Use `--model 9188` to test [9188 OS startup](9x88.md#9188).
+On either model, open a Longman entry and click 发音 on the device shell
+to hear the word. The 6988 test uses “each” and the 9188 test uses “A”.
 
 Run `bbk-emu --model 9688 --system-dir system` with the [V2.32 recovery package](9x88.md#9688). The desktop opens without manual calibration.
 
@@ -206,7 +209,7 @@ arrows, Backspace for 跳出 and F1 for power. Hold Shift on the keyboard
 or click Shift on the panel before clicking the next key. With the V1.5
 recovery tree, press Backspace to leave the calendar, then 3 for 听说
 or 4 for 语法.
-See [firmware setup](9x88.md) for image formats and limitations.
+See [firmware setup](9x88.md) for image formats and the 9288T recovery tree.
 
 ### The 9588 and 9388 dictionaries
 
@@ -227,7 +230,7 @@ skin for each model. The 9388 boot-straps one GPIO differently so its stock
 firmware starts. On the 9588, click or drag on the LCD to use the touch
 panel. The 9388 touch panel is unavailable. Save states, cheats and the CPU/timer rate options do not
 apply to either board yet; `--lcd-only` shows the bare 240×320 panel. Their
-internal codec plays through the host audio device.
+audio plays through the host audio device. The 9388 uses an external codec.
 
 ### The T800 and T900 point-reading pens
 

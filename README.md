@@ -25,7 +25,7 @@ BBK (步步高) electronic dictionary game emulator written in Rust. Plays `.gam
 - **LCD display** — 159×96 monochrome framebuffer with ghosting effects
 - **Device display** — code-drawn A4980 shell with live LCD and clickable keys (`--lcd-only` shows the LCD alone)
 - **Keyboard input** — model-specific keyboard matrices and front-panel buttons
-- **Audio system** — A-series tone generation, 7980 dual-channel PSG, S1C33 streamed WAV decoding and JZ4740 AIC playback, mixed into one 44.1 kHz mono stream
+- **Audio system** — [A-series dictionary recordings](docs/9x88.md#a-series-speech), 7980 dual-channel PSG, S1C33 WAV decoding, 9188 dictionary PCM and JZ4740 AIC playback at 44.1 kHz, plus stereo PCM on T800 and T900
 - **GAM file support** — loads BBK game files with automatic header parsing
 - **Multiple models** — supports the BBK A4980, A4988 and 5980 dictionaries, the 7980 study machine, the A100 下载王 and the 6988, 9188, 9288, 9288S, 9288T, 9688, 9588 and 9388 dictionaries, and the T800 and T900 point-reading pens
 - **5980** — [Longman dictionary lookup](docs/Standalone-Emulator.md#the-5980-dictionary), clickable device keys and GAM cards
@@ -48,7 +48,8 @@ Emulated models require their own firmware. Missing firmware is a startup
 error. The standalone app also offers [shell previews](docs/Standalone-Emulator.md#shell-previews)
 for models without an emulated board.
 
-- **4.BIN** — Four 4 MiB dictionary banks in a single 16 MiB file, 5980 only
+- **4.BIN** — Four 4 MiB dictionary banks in a single 16 MiB file, required for 5980 and for dictionary lookup on 4980/4988
+- **A.BIN**, **C.BIN** and **speech.pcm** — [original dictionary recordings and playback setup](docs/9x88.md#a-series-speech)
 - **8.BIN** — Font ROM (2 MiB), A-series
 - **E.BIN** — OS ROM (2 MiB), A-series
 - **系统/** — complete 6988 system directory from the installation CD
@@ -236,7 +237,7 @@ setup and build instructions.
 #### Supported Features
 
 - ✅ Video output (RGB565 pixel format)
-- ✅ Audio output (A-series tones, 7980 PSG, S1C33 WAV, JZ4740 AIC)
+- ✅ Audio output (7980 PSG, S1C33 WAV, 9188 PCM, JZ4740 AIC, T800/T900 PCM)
 - ✅ Input handling (keyboard mapping)
 - ✅ Game loading (.gam files)
 - ✅ Save states
@@ -246,8 +247,10 @@ setup and build instructions.
 - ✅ SRAM support (flash memory)
 - ✅ Cheat codes support
 
-All selectable models support video and input. The A100 and 9188 have no
-audio model yet. T800 and T900 playback preserves stereo PCM. Save states,
+All selectable models support video and input. Dictionary pronunciation has been verified on the 4980, 4988, 5980, 6988, 9188, 9288, 9288S and 9288T.
+Open a word entry and use 发音 or the speaker icon. The 9288T needs the V1.5
+recovery files. A-series speech requires [additional data](docs/9x88.md#a-series-speech).
+The A100 has no audio model. T800 and T900 playback preserves stereo PCM. Save states,
 cheats and CPU/timer rate options are available on the A-series only.
 
 #### Core Options
