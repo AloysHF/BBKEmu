@@ -504,6 +504,7 @@ struct App {
     model: &'static BbkModel,
     skin: Option<DeviceSkin>,
     skin_buffer: Vec<u32>,
+    skin_resize: Option<std::thread::JoinHandle<Result<DeviceSkin>>>,
     pressed_code: Option<u8>,
     mouse_code: Option<u8>,
     dragging_panel: bool,
@@ -540,6 +541,7 @@ impl App {
             model,
             skin,
             skin_buffer: Vec::new(),
+            skin_resize: None,
             pressed_code: None,
             mouse_code: None,
             dragging_panel: false,
@@ -582,23 +584,36 @@ impl App {
 
         let mut buffer = surface.buffer_mut().map_err(|error| error.to_string())?;
         if let Some(skin) = &self.skin {
-            if let Some(machine) = &mut self.machine {
-                let fresh;
+            let fresh;
+            let frame = if let Some(machine) = &mut self.machine {
                 let frame = if let Some(frame) = &self.pointread_frame {
                     frame
                 } else {
                     fresh = machine.frame();
                     &fresh
                 };
-                skin.render_into_code(frame, self.pressed_code, &mut self.skin_buffer);
+                Some(frame)
             } else {
-                skin.render_preview(self.pressed_code, &mut self.skin_buffer);
-            }
+                None
+            };
             let skin_width = skin.width();
             let skin_height = skin.height();
             if (width as usize, height as usize) == (skin_width, skin_height) {
-                buffer.copy_from_slice(&self.skin_buffer);
+                skin.render_to_surface(frame, self.pressed_code, &mut buffer);
             } else {
+                // Keep the previous shell interactive while one resample is in flight.
+                if self.model.is_pointread()
+                    && self.skin_resize.is_none()
+                    && size.width != 0
+                    && size.height != 0
+                {
+                    let model = self.model;
+                    self.skin_resize = Some(std::thread::spawn(move || {
+                        DeviceSkin::pointread_at_size(model, width as usize, height as usize)
+                    }));
+                }
+                self.skin_buffer.resize(skin_width * skin_height, 0);
+                skin.render_to_surface(frame, self.pressed_code, &mut self.skin_buffer);
                 for y in 0..height as usize {
                     let source_y = y * skin_height / height as usize;
                     for x in 0..width as usize {
@@ -981,6 +996,36 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if self
+            .skin_resize
+            .as_ref()
+            .is_some_and(|job| job.is_finished())
+        {
+            let result = self.skin_resize.take().unwrap().join();
+            if let Some(window) = &self.window {
+                match result {
+                    Ok(Ok(skin)) => {
+                        let size = window.inner_size();
+                        // A newer resize may have superseded this result.
+                        if (skin.width(), skin.height())
+                            == (size.width as usize, size.height as usize)
+                        {
+                            log::debug!(
+                                "Updated {} shell at {}x{}",
+                                self.model.id,
+                                size.width,
+                                size.height
+                            );
+                            self.skin = Some(skin);
+                            self.skin_buffer = Vec::new();
+                        }
+                        window.request_redraw();
+                    }
+                    Ok(Err(error)) => log::warn!("Failed to resize shell: {error}"),
+                    Err(_) => log::warn!("Shell resize worker panicked"),
+                }
+            }
+        }
         let Some(machine) = &mut self.machine else {
             return;
         };

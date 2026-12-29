@@ -278,7 +278,8 @@ impl DeviceSkin {
     /// the LCD window: 4 produces a 600px-tall device image by default).
     pub fn code(model: &'static BbkModel, display_scale: u32) -> Result<Self> {
         if let Some(shell) = code_skin::new_shell(model.id) {
-            return Self::shell_measured(model, shell, display_scale);
+            let (width, height) = device_size(model, display_scale)?;
+            return Self::shell_measured(model, shell, width, height);
         }
         if model.id == MODEL_9588.id {
             return Self::shell_9588(display_scale);
@@ -313,26 +314,25 @@ impl DeviceSkin {
         })
     }
 
-    /// Render one of the reference-measured shells at `display_scale`.
+    /// Resample the original photograph directly to the window's physical pixels.
+    pub fn pointread_at_size(
+        model: &'static BbkModel,
+        width: usize,
+        height: usize,
+    ) -> Result<Self> {
+        anyhow::ensure!(model.is_pointread(), "expected a point-reading model");
+        anyhow::ensure!(width > 0 && height > 0, "empty shell size");
+        let shell = code_skin::new_shell(model.id).context("missing point-reading shell")?;
+        Self::shell_measured(model, shell, width, height)
+    }
+
     fn shell_measured(
         model: &'static BbkModel,
         shell: code_skin::NewShell,
-        display_scale: u32,
+        width: usize,
+        height: usize,
     ) -> Result<Self> {
-        anyhow::ensure!(
-            display_scale > 0,
-            "device skin scale must be greater than zero"
-        );
         let spec = spec(model);
-        let height = (display_scale as usize)
-            .checked_mul(HEIGHT_PER_SCALE)
-            .context("device skin height overflow")?;
-        let width = spec
-            .device
-            .width
-            .checked_mul(height)
-            .context("device skin width overflow")?
-            / spec.device.height;
         let mut canvas = match shell.photo {
             Some(bytes) => code_skin::Canvas::from_photo(
                 bytes,
@@ -501,7 +501,13 @@ impl DeviceSkin {
     }
 
     fn composite(&self, lcd: Option<&Frame>, pressed: Option<u8>, output: &mut Vec<u32>) {
-        output.clone_from(&self.pixels);
+        output.resize(self.pixels.len(), 0);
+        self.render_to_surface(lcd, pressed, output);
+    }
+
+    /// Composite directly onto a surface with the same dimensions as this skin.
+    pub fn render_to_surface(&self, lcd: Option<&Frame>, pressed: Option<u8>, output: &mut [u32]) {
+        output.copy_from_slice(&self.pixels);
         if let Some(lcd) = lcd {
             self.render_lcd(output, lcd);
         }
@@ -1197,6 +1203,41 @@ mod tests {
                 assert_eq!(skin.panel_point(x, y), None);
                 assert_eq!(skin.hit_test_code(x, y), Some(code), "{scale}x ({x},{y})");
             }
+        }
+    }
+
+    #[test]
+    fn pointread_window_preserves_photo_detail_and_input_alignment() {
+        use bbkemu_core::model::{MODEL_T800, MODEL_T900};
+        for (model, kx, ky, code) in [(&MODEL_T800, 1505, 293, 0), (&MODEL_T900, 1338, 842, 10)] {
+            let d = spec(model).device;
+            let native = DeviceSkin::pointread_at_size(model, d.width, d.height).unwrap();
+            let bytes = code_skin::new_shell(model.id).unwrap().photo.unwrap();
+            let photo = image::load_from_memory(bytes).unwrap().to_rgba8();
+            // Printed text must survive a return to native size without an intermediate downscale.
+            for y in 300..360 {
+                for x in 250..450 {
+                    let [r, g, b, alpha] = photo.get_pixel((x + d.x) as u32, (y + d.y) as u32).0;
+                    let a = u32::from(alpha);
+                    let blend = |v: u8, bg: u32| ((u32::from(v) * a + bg * (255 - a)) / 255) as u8;
+                    let expected = [0, blend(r, 0xef), blend(g, 0xf1), blend(b, 0xf4)];
+                    assert_eq!(native.pixels[y * d.width + x], u32::from_be_bytes(expected));
+                }
+            }
+            let skin = DeviceSkin::pointread_at_size(model, 1920, 1080).unwrap();
+            let at = |x, y| ((x - d.x) * 1920 / d.width, (y - d.y) * 1080 / d.height);
+            let (x, y) = at(kx, ky);
+            assert_eq!(skin.hit_test_code(x, y), Some(code));
+            let board = skin.board.unwrap();
+            let (x, y) = at(board.x + board.width / 20, board.y + board.height / 20);
+            assert_eq!(skin.point_board(x, y), Some((0, 0)));
+            let s = skin.spec.screen;
+            let (x, y) = at(s.x + s.width / 2, s.y + s.height / 2);
+            assert!(skin.panel_point(x, y).is_some());
+            let mut surface = vec![0; 1920 * 1080];
+            let frame = Frame::blank(skin.panel());
+            skin.render_to_surface(Some(&frame), Some(code), &mut surface);
+            assert_eq!(surface[y * 1920 + x], 0);
         }
     }
 
