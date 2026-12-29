@@ -690,7 +690,7 @@ impl App {
                 }),
             };
             if point.is_some() {
-                self.dragging_panel = self.model.is_pointread();
+                self.dragging_panel = true;
                 machine.set_touch(point);
                 return;
             }

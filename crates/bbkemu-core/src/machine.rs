@@ -601,6 +601,14 @@ impl Machine {
     pub fn set_touch(&mut self, point: Option<(usize, usize)>) {
         match &mut self.board {
             Board::Epson(b) => b.set_touch(point),
+            Board::Jz9588(b) if b.soc.borrow().board == Board9588::Model9588 => {
+                if let Some((x, y)) = point {
+                    let (x, y) = crate::bbk9588::sadc::sample_9588(x, y);
+                    b.set_touch(x, y, true);
+                } else {
+                    b.release_touch();
+                }
+            }
             Board::Jz9588(b) if b.soc.borrow().board == crate::bbk9588::soc::Board::Model9688 => {
                 b.soc.borrow_mut().touch_9688(point)
             }
@@ -867,6 +875,34 @@ mod tests {
         machine.key_up();
         run_to(&mut machine, 1280);
         assert_eq!(label(&mut machine), 848017);
+    }
+
+    #[test]
+    #[ignore = "requires BBKEMU_SYSTEM_DIR and the 9688 JZ4740 recovery package"]
+    fn touch_9688_opens_the_dictionary_from_the_desktop() {
+        let root = std::path::PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());
+        let mut machine = Machine::boot_9688(&root, None).unwrap();
+        {
+            let b = machine.board_9588_mut().unwrap();
+            b.run(950 * 1_000_000 - b.steps);
+            assert!(!b.cpu.halted);
+            assert!(b.cpu.faults.is_empty());
+        }
+        machine.set_touch(Some((120, 100)));
+        for _ in 0..15 {
+            machine.run_frame();
+        }
+        machine.set_touch(None);
+        for _ in 0..15 {
+            machine.run_frame();
+        }
+        // The dictionary opens its full on-screen keyboard.
+        let keys: usize = machine.frame().pixels[240 * 2 * 201..240 * 2 * 288]
+            .iter()
+            .map(|&p| p as usize)
+            .sum();
+        assert_eq!(keys, 3922545);
+        assert!(machine.board_9588().unwrap().cpu.faults.is_empty());
     }
 
     #[test]
@@ -1188,6 +1224,64 @@ mod tests {
         assert!(dma > 0, "DMA never fed the AIC TX FIFO");
         assert_eq!(underruns, 0, "AIC ran dry while the music played");
         assert!(peak > 0.01, "AIC output stayed silent");
+    }
+
+    #[test]
+    #[ignore = "requires BBKEMU_SYSTEM_DIR and the 9588 NAND with 雷霆战机"]
+    fn touch_opens_and_closes_the_thunder_settings_dialog() {
+        use BbkKey::*;
+        let root = std::path::PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());
+        let mut machine = Machine::new_9588(crate::firmware::load_9588(&root).unwrap()).unwrap();
+        assert!(machine.model().has_touch());
+        let run = |machine: &mut Machine, frames: usize| {
+            for _ in 0..frames {
+                machine.run_frame();
+            }
+        };
+        run(&mut machine, 850);
+        // 玩游戏 → 雷霆战机 payment prompt → Thunder menu.
+        for (key, frames) in [
+            (Left, 30),
+            (Left, 30),
+            (Left, 30),
+            (Enter, 80),
+            (Enter, 230),
+        ] {
+            machine.key_down(key);
+            run(&mut machine, 10);
+            machine.key_up();
+            run(&mut machine, frames - 10);
+        }
+        // A pixel inside the settings dialog that the menu photo never shows.
+        let probe = (30, 200);
+        let menu = machine.frame();
+        let menu_pixel = menu.rgb(probe.0, probe.1);
+        assert!(menu_pixel.is_some());
+
+        // Touch 游戏设置.
+        machine.set_touch(Some((150, 205)));
+        run(&mut machine, 15);
+        machine.set_touch(None);
+        run(&mut machine, 15);
+        let dialog = machine.frame();
+        assert_ne!(
+            dialog.rgb(probe.0, probe.1),
+            menu_pixel,
+            "touching 游戏设置 must open the settings dialog"
+        );
+
+        // Touch 确定.
+        machine.set_touch(Some((120, 217)));
+        run(&mut machine, 15);
+        machine.set_touch(None);
+        run(&mut machine, 15);
+        let closed = machine.frame();
+        assert_eq!(
+            closed.rgb(probe.0, probe.1),
+            menu_pixel,
+            "touching 确定 must close the dialog back to the menu"
+        );
+        assert!(machine.board_9588().unwrap().cpu.faults.is_empty());
     }
 
     #[test]

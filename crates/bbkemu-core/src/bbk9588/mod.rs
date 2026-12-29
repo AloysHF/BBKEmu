@@ -17,5 +17,6 @@ pub mod lcd;
 pub mod machine;
 pub mod msc;
 pub mod nand;
+pub mod sadc;
 pub mod soc;
 pub mod tlb;

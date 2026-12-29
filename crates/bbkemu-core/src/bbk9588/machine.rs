@@ -839,6 +839,11 @@ impl Machine {
         self.soc.borrow_mut().set_touch(x, y, down);
     }
 
+    /// Release the pen at its last raw position.
+    pub fn release_touch(&mut self) {
+        self.soc.borrow_mut().release_touch();
+    }
+
     /// Sample rate and channel count of the captured audio stream.
     pub fn audio_format(&self) -> (u32, u8) {
         (self.audio_rate, self.audio_channels)
