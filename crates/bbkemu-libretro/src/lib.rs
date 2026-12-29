@@ -1177,11 +1177,11 @@ pub unsafe extern "C" fn retro_load_game(info: *const RetroGameInfo) -> bool {
             }
         };
 
-        if is_a100 && content_path.is_some() {
-            return fail(
-                "BBKEmu: the A100 runs its own firmware and has no game-card slot.\n\
-                 Start the core without content.",
-            );
+        if (is_a100 || bbk_model.is_pointread()) && content_path.is_some() {
+            return fail(&format!(
+                "BBKEmu: the {} runs its own firmware and has no game-card slot.\nStart the core without content.",
+                bbk_model.id
+            ));
         }
 
         let mut content = match content_path.as_deref() {
@@ -1710,7 +1710,7 @@ static mut MIC_ENABLED: bool = false;
 static mut RESAMPLER: Option<PcmResampler> = None;
 
 /// Sample each panel contact. The firmware handles held directions.
-unsafe fn update_panel_pad(machine: &mut Machine, down: impl Fn(u32) -> bool) -> i32 {
+fn update_panel_pad(machine: &mut Machine, down: impl Fn(u32) -> bool) -> i32 {
     let mut pressed = -1;
     if machine.model().is_pointread() {
         for &(i, key, _) in pointread_buttons(machine.model()) {
@@ -1723,7 +1723,7 @@ unsafe fn update_panel_pad(machine: &mut Machine, down: impl Fn(u32) -> bool) ->
         return pressed;
     }
     for i in [0, 4, 5, 6, 7, 8] {
-        let key = JOYK[i];
+        let key = DEFAULT_JOYK[i];
         if down(i as u32) {
             pressed = i as i32;
             machine.key_down(key);
@@ -2257,7 +2257,7 @@ fn pointread_pad_polls_study_keys_once_per_press() {
             (Machine::boot_t900(&root, None).unwrap(), 2, 10)
         };
         for _ in 0..12 {
-            let pressed = unsafe { update_panel_pad(&mut m, |i| i == button) };
+            let pressed = update_panel_pad(&mut m, |i| i == button);
             assert_eq!(pressed, button as i32);
         }
         let queue = &m.board_9588().unwrap().hle.as_ref().unwrap().key_queue;
@@ -2459,6 +2459,28 @@ mod joypad_tests {
 #[cfg(test)]
 mod model_scan_tests {
     use super::*;
+
+    #[test]
+    fn retroarch_lists_pointread_firmware() {
+        let info = include_str!("../bbkemu_libretro.info");
+        let paths: Vec<_> = info
+            .lines()
+            .filter(|line| line.starts_with("firmware") && line.contains("_path = "))
+            .collect();
+        assert!(info
+            .lines()
+            .any(|line| line == format!("firmware_count = {}", paths.len())));
+        for model in ["T800", "T900"] {
+            for file in [
+                firmware::POINTREAD_KERNEL,
+                firmware::POINTREAD_MPLAYER,
+                firmware::POINTREAD_ENGINE,
+            ] {
+                let path = format!("\"bbkemu/{model}/{file}\"");
+                assert!(paths.iter().any(|line| line.ends_with(&path)), "{path}");
+            }
+        }
+    }
 
     #[test]
     fn android_profile_matches_model_choices_and_firmware_folders() {

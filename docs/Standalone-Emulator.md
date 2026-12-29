@@ -237,10 +237,11 @@ and `sysinfo.bin` are optional. Changed sectors and settings are written to
 `<save>/bbkemu/<model>/` when `--nand-save` is given, leaving the original
 files untouched. The window shows the device shell drawn over the product
 photo, with the control-strip keys clickable: click the LCD for touch, the
-two book pages for the point-reading pen, and the 开关 key for power. The
-keyboard's F1 is power, Enter/Space confirm, arrows and Page Up/Down turn
-pages and change volume, Esc/Backspace/M return to the menu, P is the T800
-pet, B changes the book and digits 1–8 are the study keys. Drag on the LCD
+two book pages for the point-reading pen, and the 开关 key for power. F1
+controls power, Up/Down adjust volume, Backspace or M opens the menu
+and Esc closes the emulator. Enter or Space confirms on T800 and repeats
+on T900. B changes books and digits 1–8 select study functions. On T800,
+Left/Right or Page Up/Down turn pages and P opens the pet. Drag on the LCD
 to draw a stroke. For the T900 dictionary, press 面板, tap 英汉词典 on
 the right page and use the printed keyboard.
 

@@ -455,7 +455,7 @@ mod tests {
 
         use bbkemu_core::model::{
             MODEL_4980, MODEL_4988, MODEL_5980, MODEL_7980, MODEL_9188, MODEL_9288, MODEL_9288S,
-            MODEL_9288T, MODEL_9388, MODEL_9588, MODEL_9688, MODEL_A100,
+            MODEL_9288T, MODEL_9388, MODEL_9588, MODEL_9688, MODEL_A100, MODEL_T800, MODEL_T900,
         };
         let models = [
             &MODEL_4980,
@@ -470,6 +470,8 @@ mod tests {
             &MODEL_9588,
             &MODEL_9688,
             &MODEL_A100,
+            &MODEL_T800,
+            &MODEL_T900,
         ];
         for model in models {
             let skin = DeviceSkin::code(model, DEFAULT_DEVICE_SCALE)
