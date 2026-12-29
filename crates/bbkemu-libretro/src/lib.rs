@@ -1033,6 +1033,10 @@ unsafe extern "C" fn keyboard_callback(
     _key_modifiers: u16,
 ) {
     if let Some(ref mut machine) = EMULATOR {
+        if machine.model().id == "9288T" && matches!(keycode, RETROK_LSHIFT | RETROK_RSHIFT) {
+            machine.set_9288t_shift(down);
+            return;
+        }
         if machine.is_jz47x0() {
             if let Some(key) = map_keyboard_to_bbk_key(keycode) {
                 machine.set_panel_keyboard(key, down);

@@ -922,6 +922,18 @@ impl ApplicationHandler for App {
                     }
                 }
             }
+            WindowEvent::ModifiersChanged(modifiers) if self.model.id == "9288T" => {
+                if let Some(machine) = &mut self.machine {
+                    machine.set_9288t_shift(modifiers.state().shift_key());
+                }
+            }
+            WindowEvent::Focused(false) if self.model.id == "9288T" => {
+                if let Some(machine) = &mut self.machine {
+                    machine.set_9288t_shift(false);
+                }
+                self.mouse_code = None;
+                self.release_key(self.pressed_code);
+            }
             WindowEvent::KeyboardInput { event, .. } => {
                 let PhysicalKey::Code(code) = event.physical_key else {
                     return;

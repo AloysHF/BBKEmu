@@ -66,6 +66,7 @@ pub enum BbkKey {
     Right = 0x39,
     PgUp = 0x3A,
     PgDn = 0x3B,
+    Font = 0x3C,
 }
 
 impl BbkKey {
@@ -78,7 +79,7 @@ impl BbkKey {
             0x18..=0x1F => Some(unsafe { std::mem::transmute::<u8, BbkKey>(code) }),
             0x20..=0x27 => Some(unsafe { std::mem::transmute::<u8, BbkKey>(code) }),
             0x28..=0x2F => Some(unsafe { std::mem::transmute::<u8, BbkKey>(code) }),
-            0x30..=0x3B => Some(unsafe { std::mem::transmute::<u8, BbkKey>(code) }),
+            0x30..=0x3C => Some(unsafe { std::mem::transmute::<u8, BbkKey>(code) }),
             _ => None,
         }
     }
@@ -145,6 +146,7 @@ impl BbkKey {
             Self::Right => "RIGHT",
             Self::PgUp => "PGUP",
             Self::PgDn => "PGDN",
+            Self::Font => "FONT",
             Self::Space => "SPACE",
         }
     }

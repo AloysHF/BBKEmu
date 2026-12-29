@@ -46,7 +46,7 @@ const TOP_KEY: Cap = Cap::new(0x00D7_D9E2, 0x00C6_C8D2, 0x007E_828C, 0x0059_6573
 const BOTTOM_KEY: Cap = Cap::new(0x00BC_CCE0, 0x00A8_BCD4, 0x0040_5068, 0x0023_3250);
 
 const TOP_KEYS: [(&str, BbkKey); 6] = [
-    ("开始", BbkKey::Spk),
+    ("开始", BbkKey::Dlg),
     ("翻译", BbkKey::Search),
     ("朗文", BbkKey::HomeMenu),
     ("考场", BbkKey::EcSw),
@@ -177,7 +177,7 @@ fn key(
     if y == 770 {
         // Round domed command key: dark outer ring, bright inner rim and a
         // gently shaded face, with a bold near-black legend. The keys are
-        // ~54px circles on an 87px pitch in the reference.
+        // ~54px circles with a wider gap before the power button.
         let r = 27;
         canvas.ellipse(x, y, r + 2, r + 2, 0x00B4_B6BE);
         canvas.ellipse(x, y, r + 1, r + 1, 0x00F0_F1F4);
@@ -527,9 +527,9 @@ pub(super) fn draw(canvas: &mut Canvas) -> Vec<KeyRegion> {
             canvas,
             &mut keys,
             *code,
-            512 + index as i32 * 87,
+            [501, 585, 667, 749, 831, 947][index],
             770,
-            86,
+            62,
             62,
             -1,
             &TOP_KEY,
@@ -594,7 +594,7 @@ pub(super) fn draw(canvas: &mut Canvas) -> Vec<KeyRegion> {
     key(
         canvas,
         &mut keys,
-        BbkKey::Dlg,
+        BbkKey::Spk,
         1043,
         883,
         84,
@@ -609,7 +609,7 @@ pub(super) fn draw(canvas: &mut Canvas) -> Vec<KeyRegion> {
     key(
         canvas,
         &mut keys,
-        BbkKey::Zy,
+        BbkKey::Modify,
         88,
         950,
         84,
@@ -674,7 +674,7 @@ pub(super) fn draw(canvas: &mut Canvas) -> Vec<KeyRegion> {
     key(
         canvas,
         &mut keys,
-        BbkKey::Up,
+        BbkKey::PgUp,
         1043,
         1022,
         84,
@@ -691,7 +691,7 @@ pub(super) fn draw(canvas: &mut Canvas) -> Vec<KeyRegion> {
     key(
         canvas,
         &mut keys,
-        BbkKey::Modify,
+        BbkKey::Zy,
         131,
         1089,
         171,
@@ -704,7 +704,7 @@ pub(super) fn draw(canvas: &mut Canvas) -> Vec<KeyRegion> {
     key(
         canvas,
         &mut keys,
-        BbkKey::Zy,
+        BbkKey::Font,
         261,
         1089,
         84,
@@ -754,7 +754,7 @@ pub(super) fn draw(canvas: &mut Canvas) -> Vec<KeyRegion> {
     key(
         canvas,
         &mut keys,
-        BbkKey::Down,
+        BbkKey::PgDn,
         1043,
         1089,
         84,

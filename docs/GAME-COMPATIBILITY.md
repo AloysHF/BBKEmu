@@ -18,7 +18,7 @@ and exclude full playthroughs, saves, audio and frontend presentation.
 | 9188 | 8 → Right → Enter for 五子棋 | Played stones and received computer replies |
 | 9288 | 9 → Right → Enter for 五子棋 | Played stones and received computer replies |
 | 9288S | Calibrate, dismiss the time prompt and tap 娱乐 → 五子棋 | Played stones and received computer replies |
-| 9288T | Dismiss the time and missing application prompts, then press 9 | Empty entertainment page on the tested programmer image. Game execution unverified |
+| 9288T | With the [V1.5 recovery tree](9x88.md#9288t), leave the calendar and press 9 | Entertainment icons appear. The bare programmer dump has an empty tab. Game execution unverified |
 | 9388, 9588, 9688 | Select 玩游戏 → 雷霆战机 | Steered and fired during the first mission. [Drawing and timing](9x88.md#9388-9588-and-9688-game-timing) |
 
 The T800 and T900 boot to their reading desktop on the tested firmware

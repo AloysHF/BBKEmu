@@ -34,7 +34,7 @@ BBK (步步高) electronic dictionary game emulator written in Rust. Plays `.gam
 - **9688** — JZ4740 recovery boot and a 240×320 colour touch panel. The V2.32 recovery package boots directly to the desktop and supports four-way steering in firmware games. See [firmware setup](docs/9x88.md#9688).
 - **6988** — S1C33 firmware, 240×160 grayscale LCD, keyboard and Longman dictionary lookup. See [CD setup](docs/9x88.md#6988).
 - **9188** — big-endian MIPS and MIPS16, four-shade LCD and FAT16 recovery data. Press 8 on the V1.12 desktop to open Entertainment. See [firmware setup](docs/9x88.md#9188).
-- **9288 / 9288S / 9288T** — S1C33L05, landscape and portrait grayscale LCDs, keyboard and touch input, NAND boot. See [firmware setup](docs/9x88.md).
+- **9288 / 9288S / 9288T** — S1C33L05, landscape and portrait grayscale LCDs, keyboard and touch input, NAND boot. The [9288T panel](docs/9x88.md#9288t) supports Shift combinations, separate page and arrow keys, LCD adjustments and power cycling. Empty tabs on a programmer dump need the [9288T recovery files](docs/9x88.md#9288t).
 - **9588 / 9388 dictionary** — JZ4740 (MIPS32) core, 528 MiB NAND image, 240×320 RGB565 colour panel, seven-key shell, booting the stock firmware through BootROM and U-Boot; each model has its own measured device skin
 - **T800 / T900 point-reading pens** — XBurst (MIPS32) board at 336 MHz, portrait 240×320 and landscape 320×240 colour touch panels, keypad expander and key matrix, copy-on-write book volumes, photo-backed shells with clickable keys and book pages, calibrated 54×72 grids for both models, touch strokes, optional microphone input, buffered speech playback, T900 volume control and scheduled wake-up, automatic settings and pet saves, accelerated bitmap drawing and IPU frame conversion. See [firmware setup](docs/9x88.md#t800--t900).
 - **RetroArch integration** — libretro core for use with RetroArch frontend
@@ -88,6 +88,7 @@ system/
     ├── 9288/nand.bin
     ├── 9288S/nand.bin
     ├── 9288T/nand.bin
+    ├── 9288T/系统恢复目录/系统/  (optional V1.5 applications and data)
     ├── 9688/底层升级4740/C100.bin
     ├── 9688/系统数据/
     ├── 9588/

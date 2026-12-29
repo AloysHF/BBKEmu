@@ -7,6 +7,7 @@ use crate::{
     lcd::{Frame, Geometry},
 };
 use cpu::Cpu;
+pub(crate) use nand::fill_page_ecc;
 use nand::Nand;
 
 const SDRAM: u32 = 0x02000000;
@@ -33,6 +34,9 @@ struct Bus {
     serial: u16,
     bit: u8,
     key: Option<BbkKey>,
+    shift_held: bool,
+    shift_once: bool,
+    contrast: u8,
     latch: usize,
     phase: [u64; 10],
     dma_busy: bool,
@@ -51,14 +55,14 @@ fn matrix(key: BbkKey, model: &str) -> Option<(usize, u8)> {
         [Key7, I, K, Up, Down, Left, Right],
     ];
     const COMPACT: [[BbkKey; 7]; 8] = [
-        [Dlg, Modify, Space, OnOff, Help, J, Key8],
+        [Download, Modify, Space, OnOff, Insert, J, Key8],
         [Key1, Q, OnOff, OnOff, Del, K, Key9],
-        [Key2, W, A, Input, Insert, L, Key0],
-        [Key3, E, S, Z, HomeMenu, PgUp, Spk],
+        [Key2, W, A, Font, Input, L, Key0],
+        [Key3, E, S, Z, Help, PgUp, Spk],
         [Key4, R, D, X, Exit, N, I],
         [Key5, T, F, C, Enter, M, O],
         [Key6, Y, G, V, Left, Up, P],
-        [Key7, U, H, B, Down, PgDn, Ce],
+        [Key7, U, H, B, Down, PgDn, EcSj],
     ];
     const LONGMAN: [[BbkKey; 7]; 8] = [
         [OnOff, I, K, OnOff, M, Key8, Key9],
@@ -75,7 +79,7 @@ fn matrix(key: BbkKey, model: &str) -> Option<(usize, u8)> {
     }
     if model == "9288T" {
         // P0.7 carries the extra eighth column on the T board.
-        if let Some(row) = [EcSj, Search, EcSw, Download, OnOff, OnOff, OnOff, Right]
+        if let Some(row) = [Dlg, Search, HomeMenu, EcSw, Ce, OnOff, OnOff, Right]
             .iter()
             .position(|&v| v == key)
         {
@@ -121,6 +125,9 @@ impl Machine {
             serial: 0,
             bit: 0,
             key: None,
+            shift_held: false,
+            shift_once: false,
+            contrast: 48,
             latch: 4,
             phase: [0; 10],
             dma_busy: false,
@@ -209,7 +216,31 @@ impl Machine {
             self.bus.touch = point;
         }
     }
+    pub fn set_shift(&mut self, down: bool) {
+        self.bus.shift_held = down;
+    }
     pub fn set_key(&mut self, key: Option<BbkKey>) {
+        if self.model.id == "9288T" {
+            // A single pointer can tap Shift before tapping the modified key.
+            if key == Some(BbkKey::Zy) {
+                if self.bus.key != key {
+                    self.bus.shift_once = !self.bus.shift_once;
+                }
+                self.bus.key = key;
+                return;
+            }
+            if key.is_none() && self.bus.key.is_some_and(|k| k != BbkKey::Zy) {
+                self.bus.shift_once = false;
+            }
+            if self.bus.standby() {
+                if key == Some(BbkKey::OnOff) && self.bus.key != key {
+                    // The standby vector table handles the power pin on IRQ 21.
+                    self.bus.mem[IO + 0x280] |= 0x20;
+                }
+                self.bus.key = key;
+                return;
+            }
+        }
         if key.is_some() && self.bus.key.is_none() {
             self.bus.mem[IO + 0x287] |= 4
         }
@@ -218,6 +249,11 @@ impl Machine {
     pub fn frame(&self) -> Frame {
         let geometry = Geometry::rgb565(self.model.lcd_width.into(), self.model.lcd_height.into());
         let mem = &self.bus.mem;
+        if self.bus.standby() {
+            return Frame::new(geometry, vec![255; geometry.bytes()]);
+        }
+        let lit = self.model.id == "9288T" && mem[IO + 0x2d9] & 8 != 0;
+        let bright = mem[IO + 0x2d1] & 4 != 0;
         let mode = mem[LCD + 0x200];
         let bits = 1usize << (mode & 3);
         let mask = (1usize << bits) - 1;
@@ -229,7 +265,17 @@ impl Machine {
             } else {
                 mem[LCD + 0x401 + pixel * 4] as u16
             };
+            // Approximate LCD bias around the factory setting (level 6).
+            let gray = (gray as i16 + (48 - i16::from(self.bus.contrast)) * 3).clamp(0, 255) as u16;
             let rgb = ((gray >> 3) * 0x801) | (gray >> 2) << 5;
+            // Approximate the two backlight levels with a cool LCD tint.
+            let rgb = if lit {
+                let red = gray * if bright { 6 } else { 5 } / 8;
+                let green = gray * if bright { 8 } else { 7 } / 8;
+                ((red >> 3) << 11) | ((green >> 2) << 5) | (gray >> 3)
+            } else {
+                rgb
+            };
             pixels.extend(rgb.to_le_bytes());
         }
         Frame::new(geometry, pixels)
@@ -291,6 +337,11 @@ impl Bus {
         }
         Ok(())
     }
+    fn standby(&self) -> bool {
+        self.model.id == "9288T"
+            && self.mem[IO + 0x270] & 0x20 != 0
+            && self.mem[IO + 0x277] & 4 == 0
+    }
     fn columns(&self) -> u8 {
         if self.model.id == "9288S" {
             return match self.key {
@@ -333,6 +384,12 @@ impl Bus {
                 x
             }
             0x402c1 => 0x1f & !self.mem[a - 1] & !(self.columns() & 15),
+            // KEY6.3 is power and KEY6.4 is Shift, both active low.
+            0x402c4 if self.model.id == "9288T" => {
+                let power = self.key == Some(BbkKey::OnOff);
+                let shift = self.shift_held || self.shift_once;
+                !(self.mem[a - 1] | ((power as u8) << 3) | ((shift as u8) << 4))
+            }
             0x402c4 => {
                 !self.mem[a - 1]
                     & if self.touch.is_some() { 0xbf } else { 255 }
@@ -380,6 +437,18 @@ impl Bus {
                     self.nand.ecc(&mut self.mem[EXT..], v)
                 }
                 self.nand.write(pins, v)
+            }
+            // The 9288T shifts the contrast byte MSB first on falling clock
+            // edges (bit 2), then pulses the latch (bit 1).
+            0x300f42 if self.model.id == "9288T" => {
+                let old = self.mem[a];
+                if old & 4 != 0 && v & 4 == 0 {
+                    self.serial = (self.serial << 1) | u16::from(v >> 3 & 1);
+                }
+                if old & 2 == 0 && v & 2 != 0 {
+                    self.contrast = self.serial as u8;
+                }
+                self.mem[a] = v;
             }
             0x300020 if self.model.id == "9288S" => {
                 let old = self.mem[a];
@@ -566,6 +635,7 @@ impl Bus {
     fn irq(&self) -> Option<(u32, u32)> {
         let io = &self.mem[IO..];
         for (reg, mask, vector, priority) in [
+            (0, 32, 21, 5),
             (2, 4, 30, 12),
             (2, 8, 31, 12),
             (2, 64, 34, 13),
@@ -594,6 +664,211 @@ impl Bus {
 mod tests {
     use super::*;
     use crate::model::MODEL_9288;
+
+    #[test]
+    #[ignore = "requires 9288T programmer NAND and V1.5 recovery files"]
+    fn boot_9288t_recovery_opens_listening_and_grammar() {
+        use BbkKey::*;
+        let root = std::path::PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());
+        let model = &crate::model::MODEL_9288T;
+        let image = crate::firmware::load_s1c33(&root, model).unwrap();
+        let mut m = Machine::new(model, image).unwrap();
+        for _ in 0..120 {
+            m.run_frame();
+        }
+        let tap = |m: &mut Machine, k| {
+            m.set_key(Some(k));
+            for _ in 0..10 {
+                m.run_frame();
+            }
+            m.set_key(None);
+            for _ in 0..115 {
+                m.run_frame();
+            }
+        };
+        // Compare the actual V1.5 title glyphs, ignoring the cursor and clock.
+        let region =
+            |m: &Machine, x_range: std::ops::Range<usize>, y_range: std::ops::Range<usize>| {
+                let f = m.frame();
+                let mut hash = 0x811c9dc5u32;
+                for y in y_range {
+                    for x in x_range.clone() {
+                        let dark = f.rgb(x, y).unwrap() < 0x8000;
+                        hash = (hash ^ u32::from(dark)).wrapping_mul(16777619);
+                    }
+                }
+                hash
+            };
+        for k in [Enter, Enter, Exit, Key3, B, Enter] {
+            tap(&mut m, k);
+        }
+        assert_eq!(region(&m, 20..100, 0..16), 0xad553b6a, "情景会话");
+        assert_eq!(
+            region(&m, 2..68, 20..35),
+            0xd01f26b8,
+            "first line of 理发店"
+        );
+        for k in [Exit, Exit, Insert, Key4, B] {
+            tap(&mut m, k);
+        }
+        assert_eq!(region(&m, 20..100, 0..16), 0xc346f590, "初中英语语法解题");
+        for k in [Enter, Enter] {
+            tap(&mut m, k);
+        }
+        assert_eq!(region(&m, 20..100, 0..16), 0xf7c41516, "初中英语");
+    }
+    #[test]
+    #[ignore = "requires BBKEMU_SYSTEM_DIR and 9288T firmware"]
+    fn boot_9288t_panel_scan_codes() {
+        use BbkKey::*;
+        let root = std::path::PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());
+        let model = &crate::model::MODEL_9288T;
+        let image = crate::firmware::read_image(&root, model, "nand.bin").unwrap();
+        let mut m = Machine::new(model, image).unwrap();
+        for _ in 0..100 {
+            m.run_frame();
+        }
+        // These are the firmware's translated codes in physical keycap order.
+        let panel: &[(&[BbkKey], &[u8])] = &[
+            (
+                &[Dlg, Search, HomeMenu, EcSw, Ce],
+                &[0x3b, 0x74, 0x75, 0x76, 0x79],
+            ),
+            (
+                &[
+                    Download, Key1, Key2, Key3, Key4, Key5, Key6, Key7, Key8, Key9, Key0, Spk,
+                ],
+                &[0x71, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 0x40],
+            ),
+            (
+                &[Modify, Q, W, E, R, T, Y, U, I, O, P, EcSj],
+                &[
+                    0x73, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x72,
+                ],
+            ),
+            (
+                &[Space, A, S, D, F, G, H, J, K, L, PgUp],
+                &[
+                    0x39, 0x1e, 0x1f, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x68,
+                ],
+            ),
+            (
+                &[Font, Z, X, C, V, B, N, M, Up, PgDn],
+                &[0x70, 0x2c, 0x2d, 0x2e, 0x2f, 0x30, 0x31, 0x32, 0x67, 0x6d],
+            ),
+            (
+                &[Insert, Del, Input, Help, Exit, Enter, Left, Down, Right],
+                &[0x3f, 0x6f, 0x78, 0x57, 1, 0x1c, 0x69, 0x6c, 0x6a],
+            ),
+        ];
+        for &(keys, codes) in panel {
+            assert_eq!(keys.len(), codes.len());
+            for (&key, &code) in keys.iter().zip(codes) {
+                m.set_key(Some(key));
+                assert_ne!(m.bus.read_port(0x402c4) & 16, 0);
+                for _ in 0..12 {
+                    m.run_frame();
+                }
+                // The scan ISR publishes a one-based index into the kernel table.
+                let scan = m.bus.ram[0x28c9f6] as usize;
+                assert_eq!(m.bus.ram[0x1a86f8 + scan], code, "{key:?} scan {scan}");
+                m.set_key(None);
+                for _ in 0..24 {
+                    m.run_frame();
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires BBKEMU_SYSTEM_DIR and 9288T firmware"]
+    fn boot_9288t_shift_light_and_power() {
+        use BbkKey::*;
+        let root = std::path::PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());
+        let model = &crate::model::MODEL_9288T;
+        let image = crate::firmware::read_image(&root, model, "nand.bin").unwrap();
+        let mut m = Machine::new(model, image).unwrap();
+        for _ in 0..100 {
+            m.run_frame();
+        }
+        let tap = |m: &mut Machine, k| {
+            m.set_key(Some(k));
+            for _ in 0..12 {
+                m.run_frame();
+            }
+            m.set_key(None);
+            for _ in 0..24 {
+                m.run_frame();
+            }
+        };
+        tap(&mut m, Enter);
+        tap(&mut m, Enter);
+        tap(&mut m, Modify);
+        assert_eq!(m.bus.contrast, 48);
+        tap(&mut m, Right);
+        assert_eq!(m.bus.contrast, 55);
+        tap(&mut m, Exit);
+        assert_eq!(m.bus.contrast, 48);
+        for (panel, keyboard) in [(8, 0), (8, 4), (0, 0)] {
+            tap(&mut m, Ce);
+            assert_eq!(m.bus.mem[IO + 0x2d9] & 8, panel);
+            assert_eq!(m.bus.mem[IO + 0x2d1] & 4, keyboard);
+        }
+        tap(&mut m, OnOff);
+        assert!(m.bus.standby());
+        assert_eq!(m.bus.ram[0x28c9f6], 65);
+        tap(&mut m, Right);
+        assert!(m.bus.standby());
+        tap(&mut m, OnOff);
+        for _ in 0..120 {
+            m.run_frame();
+        }
+        assert!(!m.bus.standby());
+        assert_eq!(m.frame().rgb(13, 22), Some(0));
+        tap(&mut m, Right);
+        assert_eq!(m.frame().rgb(90, 22), Some(0));
+        tap(&mut m, G);
+        tap(&mut m, Zy);
+        assert_eq!(m.bus.read_port(0x402c4) & 16, 0);
+        tap(&mut m, A);
+        assert_ne!(m.bus.read_port(0x402c4) & 16, 0);
+        let upper = m.frame();
+        tap(&mut m, Del);
+        tap(&mut m, A);
+        let lower = m.frame();
+        tap(&mut m, Del);
+        m.set_shift(true);
+        tap(&mut m, A);
+        let held = m.frame();
+        m.set_shift(false);
+        let glyph = |f: &Frame| {
+            (23..34)
+                .flat_map(|y| (56..64).map(move |x| f.rgb(x, y)))
+                .collect::<Vec<_>>()
+        };
+        assert_ne!(glyph(&upper), glyph(&lower));
+        assert_eq!(glyph(&upper), glyph(&held));
+    }
+    #[test]
+    fn recovery_ecc_preserves_tags_and_existing_codes() {
+        let mut page = [255; nand::PAGE];
+        page[0] = 0xfe;
+        page[256 + 255] = 0x7f;
+        let spare = &mut page[2048..2064];
+        spare[1] = 0;
+        spare[6..8].copy_from_slice(&[3, 0]);
+        spare[11..13].copy_from_slice(&[3, 0]);
+        fill_page_ecc(&mut page);
+        assert_eq!(
+            &page[2054..2064],
+            &[3, 0, 0x55, 0x55, 0x57, 3, 0, 0xaa, 0xaa, 0xab]
+        );
+        assert!(page[2064..].iter().all(|&x| x == 255));
+        let saved = page[2048..].to_vec();
+        page[0] = 0;
+        fill_page_ecc(&mut page);
+        assert_eq!(&page[2048..], saved);
+    }
 
     #[test]
     fn longman_keyboard_contacts() {
@@ -724,7 +999,7 @@ mod tests {
         let model = &crate::model::MODEL_9288T;
         let root = std::path::PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());
         let image = crate::firmware::read_image(&root, model, "nand.bin").unwrap();
-        let mut press = |m: &mut Machine, key| {
+        let press = |m: &mut Machine, key| {
             m.set_key(Some(key));
             for _ in 0..12 {
                 m.run_frame()

@@ -223,7 +223,12 @@ pub fn position(key: crate::input::BbkKey) -> Option<u8> {
         BbkKey::Space => SPACE,
         BbkKey::PgUp => PAGE_UP,
         BbkKey::PgDn => PAGE_DOWN,
-        BbkKey::EcSj | BbkKey::Download | BbkKey::Search | BbkKey::Insert | BbkKey::Modify => {
+        BbkKey::Font
+        | BbkKey::EcSj
+        | BbkKey::Download
+        | BbkKey::Search
+        | BbkKey::Insert
+        | BbkKey::Modify => {
             return None;
         }
     })

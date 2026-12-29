@@ -1062,6 +1062,60 @@ mod tests {
     }
 
     #[test]
+    fn dictionary_9288t_photo_key_centres_are_distinct() {
+        use BbkKey::*;
+        let rows: &[(usize, &[usize], &[BbkKey])] = &[
+            (
+                770,
+                &[501, 585, 667, 749, 831, 947],
+                &[Dlg, Search, HomeMenu, EcSw, Ce, OnOff],
+            ),
+            (
+                883,
+                &[88, 175, 262, 349, 436, 523, 610, 697, 784, 870, 957, 1043],
+                &[
+                    Download, Key1, Key2, Key3, Key4, Key5, Key6, Key7, Key8, Key9, Key0, Spk,
+                ],
+            ),
+            (
+                950,
+                &[88, 175, 262, 349, 436, 523, 610, 697, 784, 870, 957, 1043],
+                &[Modify, Q, W, E, R, T, Y, U, I, O, P, EcSj],
+            ),
+            (
+                1022,
+                &[131, 261, 348, 435, 522, 609, 696, 783, 870, 957, 1043],
+                &[Space, A, S, D, F, G, H, J, K, L, PgUp],
+            ),
+            (
+                1089,
+                &[131, 261, 347, 434, 521, 609, 696, 783, 870, 957, 1043],
+                &[Zy, Font, Z, X, C, V, B, N, M, Up, PgDn],
+            ),
+            (
+                1161,
+                &[87, 174, 260, 348, 480, 697, 871, 957, 1043],
+                &[Insert, Del, Input, Help, Exit, Enter, Left, Down, Right],
+            ),
+        ];
+        for scale in [1, 4] {
+            let skin = DeviceSkin::code(&bbkemu_core::model::MODEL_9288T, scale).unwrap();
+            let mut seen = std::collections::HashSet::new();
+            for &(y, xs, keys) in rows {
+                assert_eq!(xs.len(), keys.len());
+                for (&x, &key) in xs.iter().zip(keys) {
+                    let code = skin
+                        .hit_test_code(skin.scale_x(x), skin.scale_y(y))
+                        .unwrap();
+                    assert_eq!(BbkKey::from_code(code), Some(key), "{x},{y} at {scale}x");
+                    assert!(seen.insert(code));
+                }
+            }
+            assert_eq!(seen.len(), 61);
+        }
+    }
+
+    #[test]
     fn dictionary_9288t_exit_and_input_send_exit_and_enter() {
         let skin = DeviceSkin::code(&bbkemu_core::model::MODEL_9288T, 2).unwrap();
         for (x, key) in [(480, BbkKey::Exit), (697, BbkKey::Enter)] {

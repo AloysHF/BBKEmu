@@ -42,6 +42,7 @@ from a fixed, case-sensitive location below the system directory:
     ├── 9288/nand.bin
     ├── 9288S/nand.bin
     ├── 9288T/nand.bin
+    ├── 9288T/系统恢复目录/系统/  (optional V1.5 applications and data)
     ├── 9688/底层升级4740/C100.bin
     ├── 9688/系统数据/
     ├── 9588/
@@ -199,6 +200,11 @@ Run `bbk-emu --model 9688 --system-dir system` with the [V2.32 recovery package]
 
 Run `bbk-emu --model 9288 --system-dir system --nand-save saves`.
 Use Enter to acknowledge the clock prompt and the arrow keys to navigate.
+For the [9288T](9x88.md#9288t), use Page Up and Page Down for the blue
+arrows, Backspace for 跳出 and F1 for power. Hold Shift on the keyboard
+or click Shift on the panel before clicking the next key. With the V1.5
+recovery tree, press Backspace to leave the calendar, then 3 for 听说
+or 4 for 语法.
 See [firmware setup](9x88.md) for image formats and limitations.
 
 ### The 9588 and 9388 dictionaries
