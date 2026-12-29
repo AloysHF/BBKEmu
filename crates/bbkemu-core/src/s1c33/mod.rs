@@ -719,6 +719,39 @@ mod tests {
         assert_ne!(first.rgb(90, 22), second.rgb(90, 22));
     }
     #[test]
+    #[ignore = "requires BBKEMU_SYSTEM_DIR and 9288T firmware"]
+    fn boot_9288t_clock_warning_accepts_input_and_exit() {
+        let model = &crate::model::MODEL_9288T;
+        let root = std::path::PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());
+        let image = crate::firmware::read_image(&root, model, "nand.bin").unwrap();
+        let mut press = |m: &mut Machine, key| {
+            m.set_key(Some(key));
+            for _ in 0..12 {
+                m.run_frame()
+            }
+            m.set_key(None);
+            for _ in 0..24 {
+                m.run_frame()
+            }
+            m.frame()
+        };
+        let boot = |image: &[u8]| {
+            let mut m = Machine::new(model, image.to_vec()).unwrap();
+            for _ in 0..100 {
+                m.run_frame()
+            }
+            m
+        };
+        // The clock warning covers the middle of the desktop at (120, 70).
+        let mut m = boot(&image);
+        assert_eq!(m.frame().rgb(120, 70), Some(0));
+        let after_input = press(&mut m, BbkKey::Enter);
+        assert_ne!(after_input.rgb(120, 70), Some(0));
+        let mut m = boot(&image);
+        let after_exit = press(&mut m, BbkKey::Exit);
+        assert_ne!(after_exit.rgb(120, 70), Some(0));
+    }
+    #[test]
     fn rejects_a_partial_dump() {
         assert!(Machine::new(&MODEL_9288, vec![0; 240]).is_err());
     }

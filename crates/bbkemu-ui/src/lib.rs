@@ -1062,6 +1062,17 @@ mod tests {
     }
 
     #[test]
+    fn dictionary_9288t_exit_and_input_send_exit_and_enter() {
+        let skin = DeviceSkin::code(&bbkemu_core::model::MODEL_9288T, 2).unwrap();
+        for (x, key) in [(480, BbkKey::Exit), (697, BbkKey::Enter)] {
+            assert_eq!(
+                skin.hit_test(skin.scale_x(x), skin.scale_y(1161)),
+                Some(key)
+            );
+        }
+    }
+
+    #[test]
     fn new_models_render_distinct_measured_shells() {
         let models = new_models();
         let skins: Vec<DeviceSkin> = models

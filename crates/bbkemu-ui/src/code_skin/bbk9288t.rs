@@ -792,7 +792,7 @@ pub(super) fn draw(canvas: &mut Canvas) -> Vec<KeyRegion> {
     key(
         canvas,
         &mut keys,
-        BbkKey::PgUp,
+        BbkKey::Exit,
         480,
         1161,
         170,
@@ -805,7 +805,7 @@ pub(super) fn draw(canvas: &mut Canvas) -> Vec<KeyRegion> {
     key(
         canvas,
         &mut keys,
-        BbkKey::PgDn,
+        BbkKey::Enter,
         697,
         1161,
         258,
