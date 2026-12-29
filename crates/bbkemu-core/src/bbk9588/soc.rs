@@ -14,6 +14,8 @@ use super::bus::Device;
 use super::dmac::{DmaJob, Dmac};
 use super::lcd::Lcd;
 use super::msc::Msc;
+pub use super::sadc;
+use super::sadc::Sadc;
 
 /// Board-specific pin levels and peripheral register layouts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,39 +107,6 @@ pub const UART_BASE: u32 = 0x1003_0000;
 /// Board-specific panel/status block. It is not the JZ4740 LCD controller:
 /// the firmware uses it as a ready/frame handshake around scanout.
 pub const PANEL_BASE: u32 = 0x1004_3000;
-
-/// SADC (battery + touch) register offsets.
-pub mod sadc {
-    pub const ENABLE: u32 = 0x00;
-    pub const CONFIG: u32 = 0x04;
-    pub const CONTROL: u32 = 0x08;
-    pub const STATE: u32 = 0x0c;
-    pub const SAME: u32 = 0x10;
-    pub const WAIT: u32 = 0x14;
-    pub const TOUCH: u32 = 0x18;
-    pub const BATTERY: u32 = 0x1c;
-    /// Battery channel enable and its "data ready" status.
-    pub const ENABLE_PBAT: u32 = 0x02;
-    pub const STATE_DRDY: u32 = 0x02;
-    /// Battery sample the firmware treats as a healthy pack.
-    pub const BATTERY_RAW: u32 = 0x0e68;
-    /// Default conversion configuration register value.
-    pub const CONFIG_RESET: u32 = 0x0002_002c;
-    /// Touch channels and pen status bits.
-    pub const ENABLE_TCH: u32 = 0x04;
-    pub const STATE_PEND: u32 = 0x10;
-    pub const STATE_PENU: u32 = 0x08;
-    /// Pen-down raw coordinates, matching the panel's calibrated centre.
-    pub const TOUCH_X: u32 = 0x0e74;
-    pub const TOUCH_Y: u32 = 0x0dde;
-
-    pub(crate) fn sample_9688(x: usize, y: usize) -> (u32, u32) {
-        (
-            3884 - x.min(239) as u32 * 154 / 10,
-            132 + y.min(319) as u32 * 118 / 10,
-        )
-    }
-}
 
 /// Physical front-panel keys shared by the two shells.
 ///
@@ -232,10 +201,6 @@ pub const PANEL_READY: u32 = 0x0000_0080;
 /// CPU cycles between panel frames (~60 Hz at the 84 MHz core clock).
 pub const PANEL_FRAME_CYCLES: u64 = 1_400_000;
 
-const TOUCH_SAMPLE_CYCLES: u64 = 200_000;
-
-/// Cycles an SADC conversion takes (~1 ms at the 84 MHz core clock).
-pub const SADC_CONVERSION_CYCLES: u64 = 84_000;
 pub const SADC_BASE: u32 = 0x1007_0000;
 
 /// Cycles per RTC second. The part counts a 32.768 kHz crystal, but the model
@@ -494,23 +459,8 @@ pub struct Soc {
     cycles: u64,
     #[cfg(test)]
     pub(super) advances: u64,
-    /// SADC (battery/touch) registers and pending conversion.
-    sadc_enable: u32,
-    sadc_config: u32,
-    sadc_control: u32,
-    sadc_status: u32,
-    sadc_battery: u32,
-    sadc_same: u32,
-    sadc_wait: u32,
-    /// Channel bits still waiting for a conversion to finish.
-    sadc_pending: u32,
-    sadc_countdown: u64,
-    /// Touch sample pushed to the firmware as (x, y) raw codes.
-    sadc_touch: [u32; 2],
-    sadc_touch_head: usize,
-    sadc_touch_count: usize,
-    /// Whether the panel currently reports a finger down.
-    pub touch_down: bool,
+    /// SADC: battery channel and touchscreen FIFO.
+    pub sadc: Sadc,
     /// Multimedia card controller.
     pub msc: Msc,
     /// DMA controller.
@@ -584,19 +534,7 @@ impl Soc {
             cycles: 0,
             #[cfg(test)]
             advances: 0,
-            sadc_enable: 0,
-            sadc_config: sadc::CONFIG_RESET,
-            sadc_control: 0,
-            sadc_status: 0,
-            sadc_battery: 0,
-            sadc_same: 0,
-            sadc_wait: 0,
-            sadc_pending: 0,
-            sadc_countdown: 0,
-            sadc_touch: [0; 2],
-            sadc_touch_head: 0,
-            sadc_touch_count: 0,
-            touch_down: false,
+            sadc: Sadc::new(),
             msc: Msc::new(),
             dmac: Dmac::new(),
             lcd: Lcd::new(),
@@ -625,11 +563,8 @@ impl Soc {
             return 1;
         }
         let mut limit = self.panel_frame_countdown.min(self.lcd.cycles_to_frame());
-        if self.sadc_pending != 0 {
-            limit = limit.min(self.sadc_countdown);
-        }
-        if self.touch_down && self.board == Board::Model9688 {
-            limit = limit.min(TOUCH_SAMPLE_CYCLES - self.cycles % TOUCH_SAMPLE_CYCLES);
+        if let Some(cycles) = self.sadc.cycles_to_event() {
+            limit = limit.min(cycles);
         }
         if self.rtc_control & rtc::CONTROL_RTCE != 0 {
             limit = limit.min(RTC_CYCLES_PER_SECOND - self.rtc_fraction);
@@ -655,29 +590,8 @@ impl Soc {
             self.advances += 1;
         }
         self.cycles = self.cycles.wrapping_add(cycles);
-        if self.touch_down
-            && self.board == Board::Model9688
-            && self.cycles.is_multiple_of(TOUCH_SAMPLE_CYCLES)
-            && self.sadc_control & 4 == 0
-        {
-            self.sadc_status |= 4;
-            self.sadc_touch_count = 2;
-            self.sadc_touch_head = 0;
-            self.set_irq(irq::SADC, true);
-        }
-        if self.sadc_pending != 0 {
-            if self.sadc_countdown <= cycles {
-                self.sadc_countdown = 0;
-                if self.sadc_pending & sadc::ENABLE_PBAT != 0 {
-                    self.sadc_battery = sadc::BATTERY_RAW & 0x0fff;
-                    self.sadc_status |= sadc::STATE_DRDY;
-                }
-                self.sadc_pending = 0;
-                self.sadc_enable = 0;
-            } else {
-                self.sadc_countdown -= cycles;
-            }
-        }
+        self.sadc.advance(cycles);
+        self.sync_sadc_irq();
         if self.panel_frame_countdown <= cycles {
             self.panel_frame_done = true;
             self.panel_frame_countdown = PANEL_FRAME_CYCLES;
@@ -852,7 +766,11 @@ impl Soc {
             GPIO_BASE => self.gpio_read(offset),
             UART_BASE => self.uart_read(offset),
             PANEL_BASE => self.panel_read(offset),
-            SADC_BASE => self.sadc_read(offset),
+            SADC_BASE => {
+                let value = self.sadc.read(offset);
+                self.sync_sadc_irq();
+                value
+            }
             MSC_BASE => self.msc.read(offset, size),
             DMAC_BASE => self.dmac.read(offset, size),
             LCD_BASE => self.lcd.read(offset, size),
@@ -876,7 +794,10 @@ impl Soc {
             GPIO_BASE => self.gpio_write(offset, size, value),
             UART_BASE => self.uart_write(offset, size, value),
             PANEL_BASE => self.panel_write(offset, value),
-            SADC_BASE => self.sadc_write(offset, value),
+            SADC_BASE => {
+                self.sadc.write(offset, value);
+                self.sync_sadc_irq();
+            }
             MSC_BASE => self.msc.write(offset, size, value),
             DMAC_BASE => {
                 if self.dmac.write(offset, size, value) {
@@ -1324,65 +1245,8 @@ impl Soc {
         }
     }
 
-    /// SADC: a battery channel the firmware polls for pack voltage and a
-    /// two-sample touch FIFO. Conversions complete after a short delay, like
-    /// the real 1 ms ADC cycle.
-    fn sadc_read(&mut self, offset: u32) -> u32 {
-        match offset {
-            sadc::ENABLE => self.sadc_enable,
-            sadc::CONFIG => self.sadc_config,
-            sadc::CONTROL => self.sadc_control,
-            sadc::STATE => {
-                let mut status = self.sadc_status;
-                if self.board != Board::Model9688 && self.touch_down {
-                    status |= sadc::STATE_PEND;
-                }
-                status
-            }
-            sadc::SAME => self.sadc_same,
-            sadc::WAIT => self.sadc_wait,
-            sadc::TOUCH => self.sadc_touch_pop(),
-            sadc::BATTERY => self.sadc_battery,
-            _ => 0,
-        }
-    }
-
-    fn sadc_write(&mut self, offset: u32, value: u32) {
-        match offset {
-            sadc::ENABLE => {
-                self.sadc_enable = value & 0x07;
-                self.sadc_pending |= self.sadc_enable;
-                if self.sadc_pending != 0 && self.sadc_countdown == 0 {
-                    self.sadc_countdown = SADC_CONVERSION_CYCLES;
-                }
-            }
-            sadc::CONFIG => self.sadc_config = value,
-            sadc::CONTROL => self.sadc_control = value & 0x1f,
-            sadc::STATE => {
-                self.sadc_status &= !(value & 0x1f);
-                if self.board == Board::Model9688 {
-                    self.set_irq(irq::SADC, false);
-                }
-            }
-            sadc::SAME => self.sadc_same = value,
-            sadc::WAIT => self.sadc_wait = value,
-            sadc::TOUCH => {
-                self.sadc_touch_count = 0;
-                self.sadc_touch_head = 0;
-            }
-            sadc::BATTERY => self.sadc_battery = 0,
-            _ => {}
-        }
-    }
-
-    fn sadc_touch_pop(&mut self) -> u32 {
-        if self.sadc_touch_count == 0 {
-            return 0;
-        }
-        let value = self.sadc_touch[self.sadc_touch_head % 2];
-        self.sadc_touch_head += 1;
-        self.sadc_touch_count -= 1;
-        value
+    fn sync_sadc_irq(&mut self) {
+        self.set_irq(irq::SADC, self.sadc.irq_pending());
     }
 
     /// Only the 9388 power switch is active high.
@@ -1426,35 +1290,42 @@ impl Soc {
 
     /// Report a pen position (raw SADC codes) or a pen-up event.
     pub fn set_touch(&mut self, x: u32, y: u32, down: bool) {
-        self.touch_down = down;
-        if down {
-            self.sadc_touch = [x & 0x0fff, y & 0x0fff];
-            self.sadc_touch_head = 0;
-            self.sadc_touch_count = 2;
-            self.sadc_status |= sadc::STATE_PEND | sadc::STATE_PENU;
-            self.set_irq(irq::SADC, true);
-        } else {
-            self.sadc_touch_count = 0;
-            self.sadc_status &= !(sadc::STATE_PEND | sadc::STATE_PENU);
+        self.sadc
+            .set_touch((x & 0x0fff) as u16, (y & 0x0fff) as u16, down);
+        self.drive_pen_gpio(down);
+        self.sync_sadc_irq();
+    }
+
+    /// Release the pen at its last reported position.
+    pub fn release_touch(&mut self) {
+        self.sadc.release();
+        self.drive_pen_gpio(false);
+        self.sync_sadc_irq();
+    }
+
+    fn drive_pen_gpio(&mut self, down: bool) {
+        if self.board == Board::Model9588 {
+            // The pen also drives PC27 low while it touches the panel.
+            let pen = 1 << 27;
+            if down {
+                self.gpio_pin[2] &= !pen;
+            } else {
+                self.gpio_pin[2] |= pen;
+            }
         }
     }
 
-    /// Pack X/Y and a pressure pair in the two SADC FIFO words.
+    /// Report a pen position in panel pixels on the 9688.
     pub fn touch_9688(&mut self, point: Option<(usize, usize)>) {
-        let down = point.is_some();
-        if let Some((x, y)) = point {
-            let (x, y) = sadc::sample_9688(x, y);
-            self.sadc_touch = [x | (y << 16), 1024 | (2048 << 16)];
+        match point {
+            Some((x, y)) => {
+                let (x, y) = sadc::sample_9688(x, y);
+                self.sadc.set_touch(x as u16, y as u16, true);
+            }
+            None if self.sadc.touch_down() => self.sadc.release(),
+            None => {}
         }
-        if self.touch_down != down {
-            self.touch_down = down;
-            self.sadc_status = if down {
-                sadc::STATE_PEND
-            } else {
-                sadc::STATE_PENU
-            };
-            self.set_irq(irq::SADC, true);
-        }
+        self.sync_sadc_irq();
     }
 
     fn emc_read(&mut self, offset: u32) -> u32 {
@@ -1750,15 +1621,64 @@ mod tests {
     #[test]
     fn model_9688_touch_latches_coordinates_and_pressure_until_pen_up() {
         let mut soc = Soc::new_for(Board::Model9688);
+        let read = |soc: &mut Soc, offset| soc.read_at(SADC_BASE, offset, 4);
+        let write = |soc: &mut Soc, offset, value| soc.write_at(SADC_BASE, offset, 4, value);
+        // The kernel enables touch conversions and the Z1/Z2 pressure format.
+        write(&mut soc, sadc::ENABLE, sadc::ENABLE_TCH);
+        write(&mut soc, sadc::CONFIG, 0x0004_502c);
+        write(&mut soc, sadc::SAME, 0x14);
+        write(&mut soc, sadc::WAIT, 0x3e8);
         soc.touch_9688(Some((10, 10)));
-        assert_eq!(soc.sadc_read(sadc::STATE), sadc::STATE_PEND);
-        soc.sadc_write(sadc::STATE, sadc::STATE_PEND);
-        soc.advance(200_000);
-        assert_eq!(soc.sadc_read(sadc::STATE), 4);
-        assert_eq!(soc.sadc_read(sadc::TOUCH), 3730 | (250 << 16));
-        assert_eq!(soc.sadc_read(sadc::TOUCH), 1024 | (2048 << 16));
+        assert_eq!(read(&mut soc, sadc::STATE), sadc::STATE_PEND);
+        write(&mut soc, sadc::STATE, sadc::STATE_PEND);
+        assert_eq!(read(&mut soc, sadc::STATE), 0);
+        // Same-point conversions use ADSAME (20 ticks -> 1 ms at 84 MHz).
+        soc.advance(84_000);
+        assert_eq!(read(&mut soc, sadc::STATE), sadc::STATE_DTCH);
+        let xy = 3730 | 0x8000 | ((250 | 0x8000) << 16);
+        let pressure = 0x0400 | 0x8000 | ((0x0c00 | 0x8000) << 16);
+        // Pen-up keeps an unread sample and its DTCH flag in place.
         soc.touch_9688(None);
-        assert_eq!(soc.sadc_read(sadc::STATE), sadc::STATE_PENU);
+        assert_eq!(
+            read(&mut soc, sadc::STATE),
+            sadc::STATE_PENU | sadc::STATE_DTCH
+        );
+        assert_eq!(read(&mut soc, sadc::TOUCH), xy);
+        assert_eq!(read(&mut soc, sadc::TOUCH), pressure);
+        assert_eq!(read(&mut soc, sadc::TOUCH), 0);
+    }
+
+    #[test]
+    fn model_9588_touch_pen_down_clears_and_samples_on_pen_up_marks_penu() {
+        let mut soc = Soc::new();
+        let read = |soc: &mut Soc, offset| soc.read_at(SADC_BASE, offset, 4);
+        let write = |soc: &mut Soc, offset, value| soc.write_at(SADC_BASE, offset, 4, value);
+        write(&mut soc, sadc::ENABLE, sadc::ENABLE_TCH);
+        write(&mut soc, sadc::CONFIG, 0x0004_502c);
+        write(&mut soc, sadc::SAME, 0x14);
+        write(&mut soc, sadc::WAIT, 0x3e8);
+        let (raw_x, raw_y) = sadc::sample_9588(150, 205);
+        assert_eq!((raw_x, raw_y), (0x0629, 0x0577));
+        soc.set_touch(raw_x, raw_y, true);
+        assert_eq!(read(&mut soc, sadc::STATE), sadc::STATE_PEND);
+        // Acknowledging PEND clears it: the guest must not see it again.
+        write(&mut soc, sadc::STATE, sadc::STATE_PEND);
+        assert_eq!(read(&mut soc, sadc::STATE), 0);
+        soc.advance(84_000);
+        assert_eq!(read(&mut soc, sadc::STATE), sadc::STATE_DTCH);
+        let xy = 0x0629 | 0x8000 | ((0x0577 | 0x8000) << 16);
+        assert_eq!(read(&mut soc, sadc::TOUCH), xy);
+        assert_eq!(read(&mut soc, sadc::TOUCH), 0x8c00_8400);
+        // PC27 follows the pen: low while down, high after release.
+        let pen = 1 << 27;
+        assert_eq!(soc.gpio_snapshot()[2].0 & pen, 0);
+        soc.release_touch();
+        assert_eq!(
+            read(&mut soc, sadc::STATE) & sadc::STATE_PENU,
+            sadc::STATE_PENU
+        );
+        assert_eq!(read(&mut soc, sadc::STATE) & sadc::STATE_PEND, 0);
+        assert_eq!(soc.gpio_snapshot()[2].0 & pen, pen);
     }
 
     #[test]

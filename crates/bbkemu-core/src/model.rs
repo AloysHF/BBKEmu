@@ -325,7 +325,7 @@ impl BbkModel {
     }
 
     pub fn has_touch(&self) -> bool {
-        matches!(self.id, "9288S" | "9688")
+        matches!(self.id, "9288S" | "9588" | "9688")
     }
 
     pub fn is_s1c33(&self) -> bool {

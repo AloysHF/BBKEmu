@@ -466,6 +466,8 @@ struct App {
     skin_buffer: Vec<u32>,
     pressed_code: Option<u8>,
     mouse_code: Option<u8>,
+    /// True while a pointer press on the touch panel is held.
+    touch_held: bool,
     cursor_position: Option<(f64, f64)>,
     scale: u32,
     fullscreen: bool,
@@ -494,6 +496,7 @@ impl App {
             skin_buffer: Vec::new(),
             pressed_code: None,
             mouse_code: None,
+            touch_held: false,
             cursor_position: None,
             scale: cli.scale,
             fullscreen: cli.fullscreen,
@@ -576,8 +579,11 @@ impl App {
         Ok(())
     }
 
-    /// Translate a physical window coordinate into a virtual key press.
-    fn press_at(&mut self, x: f64, y: f64) {
+    /// Map a physical window coordinate onto the LCD of a touch model.
+    fn touch_point_at(&self, x: f64, y: f64) -> Option<(usize, usize)> {
+        if !self.model.has_touch() {
+            return None;
+        }
         let (x, y) = match (&self.skin, &self.window) {
             (Some(skin), Some(window)) => {
                 let size = window.inner_size();
@@ -588,25 +594,40 @@ impl App {
             }
             _ => (x, y),
         };
-        if let Some(machine) = self.machine.as_mut().filter(|_| self.model.has_touch()) {
-            let point = match &self.skin {
-                Some(skin) => skin.panel_point(x as usize, y as usize),
-                None => self.window.as_ref().and_then(|window| {
-                    let size = window.inner_size();
-                    if size.width == 0 || size.height == 0 {
-                        return None;
-                    }
-                    Some((
-                        x as usize * self.model.lcd_width as usize / size.width as usize,
-                        y as usize * self.model.lcd_height as usize / size.height as usize,
-                    ))
-                }),
-            };
-            if point.is_some() {
-                machine.set_touch(point);
+        match &self.skin {
+            Some(skin) => skin.panel_point(x as usize, y as usize),
+            None => self.window.as_ref().and_then(|window| {
+                let size = window.inner_size();
+                if size.width == 0 || size.height == 0 {
+                    return None;
+                }
+                Some((
+                    x as usize * self.model.lcd_width as usize / size.width as usize,
+                    y as usize * self.model.lcd_height as usize / size.height as usize,
+                ))
+            }),
+        }
+    }
+
+    /// Translate a physical window coordinate into a virtual key press.
+    fn press_at(&mut self, x: f64, y: f64) {
+        if let Some(point) = self.touch_point_at(x, y) {
+            if let Some(machine) = self.machine.as_mut() {
+                machine.set_touch(Some(point));
+                self.touch_held = true;
                 return;
             }
         }
+        let (x, y) = match (&self.skin, &self.window) {
+            (Some(skin), Some(window)) => {
+                let size = window.inner_size();
+                (
+                    x * skin.width() as f64 / size.width.max(1) as f64,
+                    y * skin.height() as f64 / size.height.max(1) as f64,
+                )
+            }
+            _ => (x, y),
+        };
         let Some(skin) = &self.skin else {
             return;
         };
@@ -624,6 +645,7 @@ impl App {
         if self.pressed_code == code {
             self.pressed_code = None;
         }
+        self.touch_held = false;
         if let Some(machine) = &mut self.machine {
             machine.set_touch(None);
             match code {
@@ -776,8 +798,13 @@ impl ApplicationHandler for App {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 // Convert from window pixels to skin coordinates on press.
-                if self.skin.is_some() || self.model.has_touch() {
-                    self.cursor_position = Some((position.x, position.y));
+                self.cursor_position = Some((position.x, position.y));
+                if self.touch_held {
+                    if let Some(point) = self.touch_point_at(position.x, position.y) {
+                        if let Some(machine) = self.machine.as_mut() {
+                            machine.set_touch(Some(point));
+                        }
+                    }
                 }
             }
             WindowEvent::MouseInput {

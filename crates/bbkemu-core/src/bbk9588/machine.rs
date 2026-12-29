@@ -353,6 +353,11 @@ impl Machine {
         self.soc.borrow_mut().set_touch(x, y, down);
     }
 
+    /// Release the pen at its last raw position.
+    pub fn release_touch(&mut self) {
+        self.soc.borrow_mut().release_touch();
+    }
+
     /// Bytes the firmware has written to the emulated UART, lossily decoded.
     pub fn uart_output(&self) -> String {
         String::from_utf8_lossy(&self.soc.borrow().uart_log).into_owned()

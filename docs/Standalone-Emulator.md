@@ -205,8 +205,10 @@ bbk-emu --system-dir /path/to/system --model 9388
 machine runs its own MIPS interpreter and SoC and draws a 240×320 RGB565 colour panel
 inside a seven-key shell (Power, Ok, Cancel, four directions), with a measured
 skin for each model. The 9388 boot-straps one GPIO differently so its stock
-firmware starts. Save states, cheats, audio and the CPU/timer rate options do
-not apply to either board yet; `--lcd-only` shows the bare 240×320 panel.
+firmware starts. On the 9588, click or drag on the LCD to use the touch
+panel; the 9388 touch panel is not wired up yet. Save states, cheats, audio
+and the CPU/timer rate options do not apply to either board yet; `--lcd-only`
+shows the bare 240×320 panel.
 
 ### Dictionary mode
 
