@@ -214,7 +214,7 @@ pub fn run(
         }
     }
     if let Some(path) = path {
-        ensure!(save.is_some(), "Import requires --nand-save");
+        ensure!(save.is_some(), "Import requires --save-dir");
         let name = path
             .file_name()
             .and_then(|s| s.to_str())

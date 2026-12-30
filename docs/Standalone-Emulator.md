@@ -53,13 +53,11 @@ from a fixed, case-sensitive location below the system directory:
     │   ├── sec0_kernel.bin
     │   ├── sec1_mplayer.bin
     │   ├── sec2_engine.bin
-    │   ├── sysinfo.bin   # optional settings block
     │   └── disk_*.img    # optional FAT16 book volumes
     └── T900/
         ├── sec0_kernel.bin
         ├── sec1_mplayer.bin
         ├── sec2_engine.bin
-        ├── sysinfo.bin   # optional settings block
         └── disk_*.img    # optional FAT16 book volumes
 ```
 
@@ -156,7 +154,7 @@ N to keep it and pass through the Windows XP boot splash. After the landscape
 splash, press a key (for example Enter) to open the main menu. The whole
 device shell is the measured photo of the A100, with every printed key
 clickable; RESET restarts the board, and changes the firmware makes to its
-flash chip are written back to `FLASH.ROM` when the emulator exits.
+flash chip are stored in the save directory as `flash.bin` when the emulator exits.
 
 The A100's host keyboard follows the legends printed on the device:
 
@@ -191,7 +189,7 @@ as well.
 ### The 6988 and 9188 dictionaries
 
 Copy the complete [6988 system tree](9x88.md#6988) and run
-`bbk-emu --model 6988 --system-dir system --nand-save saves`.
+`bbk-emu --model 6988 --system-dir system --save-dir saves`.
 Use Enter to open the calendar and Backspace to return to the desktop.
 
 Use `--model 9188` to test [9188 OS startup](9x88.md#9188).
@@ -202,7 +200,7 @@ Run `bbk-emu --model 9688 --system-dir system` with the [V2.32 recovery package]
 
 ### The 9288 family
 
-Run `bbk-emu --model 9288 --system-dir system --nand-save saves`.
+Run `bbk-emu --model 9288 --system-dir system --save-dir saves`.
 Use Enter to acknowledge the clock prompt and the arrow keys to navigate.
 For the [9288T](9x88.md#9288t), use Page Up and Page Down for the blue
 arrows, Backspace for 跳出 and F1 for power. Hold Shift on the keyboard
@@ -240,13 +238,13 @@ without a `GAME` argument:
 
 ```bash
 bbk-emu --system-dir /path/to/system --model T800
-bbk-emu --system-dir /path/to/system --model T900 --nand-save saves
+bbk-emu --system-dir /path/to/system --model T900 --save-dir saves
 ```
 
 `sec0_kernel.bin`, `sec1_mplayer.bin` and `sec2_engine.bin` are required.
 The book volumes `disk_a.img`, `disk_res.img`, `disk_hide.img`, `disk_3.img`
-and `sysinfo.bin` are optional. Changed sectors and settings are written to
-`<save>/bbkemu/<model>/` when `--nand-save` is given, leaving the original
+are optional. Settings live only in the save directory. Changed sectors and settings are written to
+`<save>/bbkemu/<model>/` by default, leaving the original
 files untouched. The window shows the device shell drawn over the product
 photo, with the control-strip keys clickable: click the LCD for touch, the
 two book pages for the point-reading pen, and the 开关 key for power. F1
@@ -260,7 +258,7 @@ the right page and use the printed keyboard.
 Pass `--microphone` to allow recording during interactive sessions. The
 default input device opens when the firmware requests recording and closes
 after about half a second of emulated inactivity. Without the option or a
-working device the firmware receives silence. Use `--nand-save` to persist
+working device the firmware receives silence. Use `--save-dir` to persist
 changed settings and pet progress. Keep each disk overlay and its matching
 `.map` file together when moving saves.
 
@@ -281,7 +279,7 @@ bbk-emu --system-dir /path/to/system --model 4988
 ```
 
 The firmware's flash chip (2 MiB: system header, dictionary data, save area)
-is kept next to the ROMs as `flash.bin` and written back when the window
+is kept in the model save directory as `flash.bin` and written back when the window
 closes. The first launch starts from a factory-blank chip and the firmware
 formats it, which is also why it asks `要清内存吗?` — answer with the `N` (否)
 key and the dictionary menu appears. Every later launch reuses `flash.bin`
@@ -316,7 +314,7 @@ bbk-emu [OPTIONS] [GAME_PATH]
 | `--frames <N>` | integer | — | Run headless for N frames, save screenshot, then exit. |
 | `--swap-lcd` | flag | off | Swap LCD width and height for landscape display. |
 | `--export-retrodroid <DIR>` | directory | off | Export the 6988, 9188 or 9688 recovery files to a new `<DIR>/<model>/` and exit. See [RetroDroid setup](Android-Libretro-Core.md#firmware-setup). |
-| `--nand-save <DIR>` | directory | off | Store S1C33 NAND changes, and point-reading disk and settings changes, separately from the firmware files. |
+| `--save-dir <DIR>` | directory | sibling `saves` | Store device flash, states, NAND changes and point-reader settings under `<DIR>/bbkemu/<model>/`. |
 | `--microphone` | flag | off | Allow T800 and T900 recording through the default input device during interactive use. |
 | `--lcd-only` | flag | off | Show only the LCD (159×96, 240×120 for the 7980, 320×240 for the 9188/9288/T900, 160×240 for the 9288S, 240×160 for the 6988/9288T, 240×320 for the 9588/9388/9688/T800) instead of the whole device. |
 | `--cpu-rate <N>` | `0.25`–`8.0` | `1.0` | CPU clock rate multiplier. |

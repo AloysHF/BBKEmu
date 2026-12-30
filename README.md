@@ -60,7 +60,7 @@ for models without an emulated board.
 - **FLASH.ROM** — Flash image (2 MiB), A100
 - **RAM.ROM** — Initial RAM image (32 KiB), A100
 - **sec0_kernel.bin, sec1_mplayer.bin, sec2_engine.bin** — linked kernel and overlays, T800 / T900
-- **disk_*.img, sysinfo.bin** — optional FAT16 book volumes and settings block, T800 / T900
+- **disk_*.img** — optional FAT16 book volumes, T800 / T900
 
 These files are not distributed with the emulator and must be obtained
 separately. Every frontend reads them from the same fixed location below its
@@ -104,13 +104,11 @@ system/
     │   ├── sec0_kernel.bin
     │   ├── sec1_mplayer.bin
     │   ├── sec2_engine.bin
-    │   ├── sysinfo.bin      (optional)
     │   └── disk_*.img       (optional)
     └── T900/
         ├── sec0_kernel.bin
         ├── sec1_mplayer.bin
         ├── sec2_engine.bin
-        ├── sysinfo.bin      (optional)
         └── disk_*.img       (optional)
 ```
 
@@ -169,13 +167,13 @@ bbk-emu --system-dir /path/to/system --model A100
 bbk-emu --system-dir /path/to/system --model 7980
 
 # Boot the 6988 with the installation CD files
-bbk-emu --system-dir /path/to/system --model 6988 --nand-save saves
+bbk-emu --system-dir /path/to/system --model 6988 --save-dir saves
 
 # Start the 9688 with its extracted recovery package
 bbk-emu --system-dir /path/to/system --model 9688
 
 # Boot the 9288 and keep modified NAND blocks in a separate directory
-bbk-emu --system-dir /path/to/system --model 9288 --nand-save saves
+bbk-emu --system-dir /path/to/system --model 9288 --save-dir saves
 
 # The 9588 dictionary boots its NAND image (no game card)
 bbk-emu --system-dir /path/to/system --model 9588
@@ -185,11 +183,11 @@ bbk-emu --system-dir /path/to/system --model 9388
 
 # The T800 and T900 point-reading pens boot their linked firmware
 bbk-emu --system-dir /path/to/system --model T800
-bbk-emu --system-dir /path/to/system --model T900 --nand-save saves --microphone
+bbk-emu --system-dir /path/to/system --model T900 --save-dir saves --microphone
 
 # With the emulator closed, import a book into the save overlay and list drive A
-bbk-emu --system-dir /path/to/system --model T900 --nand-save saves --import-book "English.bin"
-bbk-emu --system-dir /path/to/system --model T900 --nand-save saves --list-books
+bbk-emu --system-dir /path/to/system --model T900 --save-dir saves --import-book "English.bin"
+bbk-emu --system-dir /path/to/system --model T900 --save-dir saves --list-books
 ```
 
 **Keyboard shortcuts:** `F1` Power off/on | `F5` Save state | `F8` Load state | `F12` Screenshot | `Escape` Exit
@@ -432,3 +430,5 @@ Some code is based on gam4980 and BBK-simulator, and this project relies heavily
 ## License
 
 This project is licensed under the [GNU General Public License v3.0 or later](LICENSE).
+
+Device saves default to `saves/bbkemu/<model>/` beside the system directory. Override the root with `--save-dir DIR`. Move existing dictionary flash, states and point-reader settings here. GAM states stay beside the game.

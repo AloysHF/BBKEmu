@@ -427,23 +427,13 @@ pub fn load_pointread(
         std::fs::create_dir_all(overlay).map_err(|e| format!("{}: {e}", overlay.display()))?;
     }
     let sysinfo_path = overlay_dir.as_ref().map(|d| d.join(POINTREAD_SYSINFO));
-    let sysinfo = match sysinfo_path.as_ref().and_then(|p| std::fs::read(p).ok()) {
-        Some(saved) if saved.len() >= 2048 => Some(saved[..2048].to_vec()),
-        _ => match exact_child(&dir, POINTREAD_SYSINFO).filter(|p| p.is_file()) {
-            Some(path) => {
-                let bytes = std::fs::read(&path)
-                    .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
-                if bytes.len() < 2048 {
-                    return Err(format!(
-                        "{}: expected at least 2048 bytes, got {}",
-                        path.display(),
-                        bytes.len()
-                    ));
-                }
-                Some(bytes[..2048].to_vec())
-            }
-            None => None,
-        },
+    let sysinfo = match sysinfo_path.as_ref().map(std::fs::read).transpose() {
+        Ok(Some(data)) if data.len() != 2048 => {
+            return Err("Expected 2048 bytes in saved sysinfo.bin".into())
+        }
+        Ok(data) => data,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("Cannot read saved sysinfo.bin: {e}")),
     };
     let mut disks: [VirtualDisk; 4] = [
         VirtualDisk::empty(),
@@ -810,7 +800,7 @@ mod tests {
         let save = root.join("save");
         let mut fw = load_pointread(&root, &crate::model::MODEL_T800, Some(&save)).unwrap();
         assert_eq!(fw.kernel, b"kernel");
-        assert_eq!(fw.sysinfo.as_deref(), Some(&[0xaa; 2048][..]));
+        assert!(fw.sysinfo.is_none());
         assert!(save.join(CORE_DIR).join("T800").is_dir());
         let mut sector = [0u8; 512];
         fw.disks[2].read_sectors(0, &mut sector);
@@ -830,19 +820,11 @@ mod tests {
         fw.disks[2].read_sectors(0, &mut sector);
         assert_eq!(sector, [0x77u8; 512]);
 
-        // A short sysinfo.bin in the firmware folder is rejected.
-        let bad = temp_dir("pointread-short");
-        let dir = bad.join("bbkemu/T800");
-        std::fs::create_dir_all(&dir).unwrap();
-        for name in [POINTREAD_KERNEL, POINTREAD_MPLAYER, POINTREAD_ENGINE] {
-            std::fs::write(dir.join(name), b"x").unwrap();
-        }
-        std::fs::write(dir.join(POINTREAD_SYSINFO), vec![0u8; 100]).unwrap();
-        let err = load_pointread(&bad, &crate::model::MODEL_T800, None)
+        std::fs::write(save.join("bbkemu/T800/sysinfo.bin"), [0; 100]).unwrap();
+        let err = load_pointread(&root, &crate::model::MODEL_T800, Some(&save))
             .err()
             .expect("a short sysinfo must fail");
         assert!(err.contains("2048"), "{err}");
         std::fs::remove_dir_all(root).unwrap();
-        std::fs::remove_dir_all(bad).unwrap();
     }
 }
