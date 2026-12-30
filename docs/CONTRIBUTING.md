@@ -47,7 +47,7 @@ BBKEmu/
 │   ├── bbkemu/           # Standalone frontend (window, input, audio)
 │   ├── bbkemu-core/      # Platform-independent emulation core
 │   ├── bbkemu-libretro/  # Libretro core wrapper
-│   └── bbkemu-rom-analyzer/  # ROM analysis tool
+│   └── bbkemu-rom-tool/  # ROM analysis tool
 ├── docs/                 # Documentation
 ├── system/               # System ROM files (not in repo)
 └── tmp/                  # Test ROMs and games (not in repo)
@@ -58,14 +58,14 @@ BBKEmu/
 - **bbkemu-core**: The heart of the emulator. Contains CPU, memory, LCD, keyboard, audio, and timer emulation. Platform-independent and can be driven headlessly.
 - **bbkemu**: Standalone frontend using winit + softbuffer for windowed display.
 - **bbkemu-libretro**: Libretro core wrapper for RetroArch integration.
-- **bbkemu-rom-analyzer**: Development tool for analyzing BBK OS ROM files. Useful for emulation development and debugging.
+- **bbkemu-rom-tool**: Development tool for analyzing BBK OS ROM files. Useful for emulation development and debugging.
 
 ```bash
 # Build the ROM analyzer
-cargo build -p bbkemu-rom-analyzer --release
+cargo build -p bbkemu-rom-tool --release
 
 # Run it on a ROM file
-cargo run -p bbkemu-rom-analyzer --release -- path/to/E.BIN
+cargo run -p bbkemu-rom-tool --release -- analyze path/to/E.BIN disasm 8000
 ```
 
 ## Areas That Need Help

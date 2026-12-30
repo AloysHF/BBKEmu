@@ -22,7 +22,7 @@ test also checks enabling sound through the touch panel.
 | 9188 | 8 → Right → Enter for 五子棋 | Played stones and received computer replies |
 | 9288 | 9 → Right → Enter for 五子棋 | Played stones and received computer replies |
 | 9288S | Calibrate, dismiss the time prompt and tap 娱乐 → 五子棋 | Played stones and received computer replies |
-| 9288T | With the [V1.5 recovery tree](9x88.md#9288t), leave the calendar and press 9 | Entertainment icons appear. The bare programmer dump has an empty tab. Game execution unverified |
+| 9288T | With the [packed V1.5 NAND](9x88.md#9288t), leave the calendar and press 9 | Entertainment icons appear. The bare programmer dump has an empty tab. Game execution unverified |
 | 9388, 9588, 9688 | Select 玩游戏 → 雷霆战机 | Steered and fired during the first mission. [Drawing and timing](9x88.md#9388-9588-and-9688-game-timing) |
 
 The T800 and T900 boot to their reading desktop on the tested firmware

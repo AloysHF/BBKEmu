@@ -1,50 +1,5 @@
-//! Firmware ROM discovery shared by the standalone and libretro frontends.
-//!
-//! Firmware lives at a fixed location below the frontend system directory:
-//!
-//! ```text
-//! <system>/
-//! └── bbkemu/
-//!     ├── 4980/
-//!     │   ├── 8.BIN
-//!     │   └── E.BIN
-//!     ├── 4988/
-//!     │   ├── 8.BIN
-//!     │   └── E.BIN
-//!     ├── 5980/
-//!     │   ├── 4.BIN
-//!     │   ├── 8.BIN
-//!     │   └── E.BIN
-//!     ├── 7980/
-//!     │   ├── syscode.bin
-//!     │   └── nand.bin     (optional)
-//!     ├── 6988/系统/数据/kernel.bin
-//!     ├── 6988/系统/程序/
-//!     ├── 9188/9188_OS2.abs
-//!     ├── 9188/系统恢复目录/
-//!     ├── 9688/底层升级4740/C100.bin
-//!     ├── 9688/系统数据/
-//!     ├── 9288/nand.bin
-//!     ├── 9288S/nand.bin
-//!     ├── 9288T/nand.bin
-//!     ├── 9288T/系统恢复目录/系统/  (optional V1.5 files)
-//!     ├── 9588/
-//!     │   └── nand.bin     (the whole system)
-//!     ├── 9388/
-//!     │   └── nand.bin     (the whole system)
-//!     └── A100/
-//!         ├── A100.ROM     (8 MiB program ROM)
-//!         ├── FLASH.ROM    (2 MiB flash)
-//!         └── RAM.ROM      (32 KiB initial RAM)
-//! ```
-//!
-//! RetroDroid can also supply the flat files produced by `export_retrodroid`
-//! in the same model folders. Original recovery trees take precedence.
-//!
-//! Every component is matched byte-for-byte. `std::fs::read` cannot be used
-//! for discovery because Windows resolves paths case-insensitively, so the
-//! directory entries are compared directly instead.
-
+//! Exact, case-sensitive firmware paths under system/bbkemu/<model>.
+//! Recovery trees are converted offline by bbkemu-rom-tool.
 use std::path::{Path, PathBuf};
 
 use crate::model::BbkModel;
@@ -58,7 +13,7 @@ pub const FONT_ROM: &str = "8.BIN";
 /// OS ROM file name.
 pub const OS_ROM: &str = "E.BIN";
 /// 7980 NOR firmware file name.
-pub const NOR_7980: &str = "syscode.bin";
+pub const NOR_7980: &str = "nor.bin";
 /// 7980 NAND image file name.
 pub const NAND_7980: &str = "nand.bin";
 /// 9588 NAND image file name.
@@ -66,11 +21,11 @@ pub const NAND_9588: &str = "nand.bin";
 /// 9388 NAND image file name.
 pub const NAND_9388: &str = "nand.bin";
 /// A100 program ROM file name.
-pub const ROM_A100: &str = "A100.ROM";
+pub const ROM_A100: &str = "rom.bin";
 /// A100 flash file name.
-pub const FLASH_A100: &str = "FLASH.ROM";
+pub const FLASH_A100: &str = "flash.bin";
 /// A100 initial RAM file name.
-pub const RAM_A100: &str = "RAM.ROM";
+pub const RAM_A100: &str = "ram.bin";
 
 /// Firmware bytes for one model.
 #[derive(Debug)]
@@ -113,45 +68,14 @@ pub fn read_image(root: &Path, model: &BbkModel, name: &str) -> Result<Vec<u8>, 
     std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-// RetroDroid synchronizes individual files directly under the model folder.
-// Use the same volumes as directory boot, without a second filesystem format.
-const IMAGE_6988: &str = "6988.nand";
-const IMAGE_9188: &str = "9188.img";
-const IMAGE_9688: &str = "9688.nand";
-
-pub(crate) fn kernel_9688(dir: &Path) -> Result<Vec<u8>, String> {
-    let base = exact_child(dir, "底层升级4740").unwrap_or_else(|| dir.to_owned());
-    let path = exact_child(&base, "C100.bin").ok_or("Missing 9688 JZ4740 C100.bin")?;
-    std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))
-}
-
 pub(crate) fn recovery_volume(dir: &Path, model: &BbkModel) -> Result<Vec<u8>, String> {
-    let (folder, image, min, max) = match model.id {
-        "9188" => ("系统恢复目录", IMAGE_9188, 32 * 512, 0x3cfff * 512),
-        "9688" => (
-            "系统数据",
-            IMAGE_9688,
-            crate::recovery::SIZE_9688,
-            crate::recovery::SIZE_9688,
-        ),
-        _ => return Err("Expected a 9188 or 9688 recovery model".into()),
+    let (name, min, max) = match model.id {
+        "9188" => ("disk.img", 32 * 512, 0x3cfff * 512),
+        "9688" => ("nand.bin", 4096 * 64 * 2112, 4096 * 64 * 2112),
+        _ => return Err("Expected 9188 or 9688".into()),
     };
-    let mut volume = if let Some(tree) = exact_child(dir, folder) {
-        let build = if model.id == "9188" {
-            crate::recovery::build
-        } else {
-            crate::recovery::build_9688
-        };
-        build(&tree).map_err(|e| format!("{}: {e}", tree.display()))?
-    } else {
-        let path = exact_child(dir, image)
-            .ok_or_else(|| format!("Missing {}/{folder} or {image}", model.id))?;
-        read_volume(&path, min, max)?
-    };
-    if model.id == "9688" {
-        crate::recovery::prepare_9688(&mut volume);
-    }
-    Ok(volume)
+    let path = exact_child(dir, name).ok_or_else(|| format!("Missing {}/{name}", model.id))?;
+    read_volume(&path, min, max)
 }
 
 fn read_volume(path: &Path, min: usize, max: usize) -> Result<Vec<u8>, String> {
@@ -165,72 +89,8 @@ fn read_volume(path: &Path, min: usize, max: usize) -> Result<Vec<u8>, String> {
     std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// Export files for a frontend that cannot import a recovery directory.
-pub fn export_retrodroid(root: &Path, model: &BbkModel, output: &Path) -> Result<(), String> {
-    use std::io::Write;
-    let dir = firmware_dir(root, model).ok_or_else(|| format!("Missing bbkemu/{}", model.id))?;
-    let files = match model.id {
-        "6988" => vec![(IMAGE_6988, load_s1c33(root, model)?)],
-        "9188" => {
-            let os = "9188_OS2.abs";
-            let mut image = recovery_volume(&dir, model)?;
-            image.resize(image.len().next_multiple_of(512), 0);
-            vec![(os, read_image(root, model, os)?), (IMAGE_9188, image)]
-        }
-        "9688" => vec![
-            ("C100.bin", kernel_9688(&dir)?),
-            (IMAGE_9688, recovery_volume(&dir, model)?),
-        ],
-        _ => return Err("Only 6988, 9188 and 9688 require conversion".into()),
-    };
-    std::fs::create_dir_all(output).map_err(|e| format!("{}: {e}", output.display()))?;
-    let target = output.join(model.id);
-    std::fs::create_dir(&target).map_err(|e| format!("{}: {e}", target.display()))?;
-    for (name, data) in files {
-        let path = target.join(name);
-        std::fs::File::create_new(&path)
-            .and_then(|mut file| file.write_all(&data))
-            .map_err(|e| format!("{}: {e}", path.display()))?;
-    }
-    Ok(())
-}
-
-/// The 6988 uses a system tree. The 9288T can pair its boot blocks with a recovery tree.
 pub fn load_s1c33(root: &Path, model: &BbkModel) -> Result<Vec<u8>, String> {
-    if model.id == "9288T" {
-        let dir = firmware_dir(root, model).ok_or("Missing bbkemu/9288T firmware directory")?;
-        if let Some(tree) = exact_child(&dir, "系统恢复目录") {
-            let system = exact_child(&tree, "系统").ok_or("Missing 9288T 系统恢复目录/系统")?;
-            for folder in ["程序", "数据"] {
-                exact_child(&system, folder)
-                    .filter(|path| path.is_dir())
-                    .ok_or_else(|| format!("Missing 9288T 系统恢复目录/系统/{folder}"))?;
-            }
-            let nand = exact_child(&dir, "nand.bin").ok_or("Missing bbkemu/9288T/nand.bin")?;
-            return crate::recovery::build_9288t(&tree, &nand)
-                .map_err(|e| format!("9288T recovery: {e}"));
-        }
-    }
-    if model.id != "6988" {
-        return read_image(root, model, "nand.bin");
-    }
-    let dir = firmware_dir(root, model).ok_or("Missing bbkemu/6988 firmware directory")?;
-    let Some(system) = exact_child(&dir, "系统") else {
-        let path = exact_child(&dir, IMAGE_6988).ok_or("Missing bbkemu/6988/系统 or 6988.nand")?;
-        return read_volume(
-            &path,
-            crate::recovery::SIZE_6988,
-            crate::recovery::SIZE_6988,
-        );
-    };
-    exact_child(&system, "数据")
-        .and_then(|data| exact_child(&data, "kernel.bin"))
-        .filter(|p| p.is_file())
-        .ok_or("Missing bbkemu/6988/系统/数据/kernel.bin")?;
-    exact_child(&system, "程序")
-        .filter(|p| p.is_dir())
-        .ok_or("Missing bbkemu/6988/系统/程序")?;
-    crate::recovery::build_6988(&dir).map_err(|e| format!("{}: {e}", system.display()))
+    read_image(root, model, "nand.bin")
 }
 
 /// Load the A-series ROMs for `model`, reporting every missing file at once.
@@ -301,9 +161,9 @@ pub fn load(system_dir: &Path, model: &BbkModel) -> Result<Firmware, String> {
     } else {
         None
     };
-    let speech_bank = dictionary.as_ref().and_then(|_| {
-        exact_child(&dir, "speech.pcm").or_else(|| exact_child(dir.parent()?, "speech.pcm"))
-    });
+    let speech_bank = dictionary
+        .as_ref()
+        .and_then(|_| exact_child(&exact_child(dir.parent()?, "shared")?, "speech.pcm"));
     Ok(Firmware {
         speech_bank,
         speech_rom,
@@ -334,14 +194,14 @@ pub struct Firmware7980 {
     pub nand: Option<Vec<u8>>,
 }
 
-/// Load the 7980 firmware. `syscode.bin` is required; `nand.bin` is optional
+/// Load the 7980 firmware. `nor.bin` is required; `nand.bin` is optional
 /// and a missing file means a blank chip that the firmware formats itself.
 pub fn load_7980(system_dir: &Path) -> Result<Firmware7980, String> {
     let model = &crate::model::MODEL_7980;
     let dir = firmware_dir(system_dir, model).ok_or_else(|| {
         format!(
             "firmware directory not found: {}/bbkemu/{}\n\
-             Copy syscode.bin into that directory.",
+             Copy nor.bin into that directory.",
             system_dir.display(),
             model.id
         )
@@ -390,6 +250,23 @@ pub const POINTREAD_MPLAYER: &str = "sec1_mplayer.bin";
 pub const POINTREAD_ENGINE: &str = "sec2_engine.bin";
 /// Settings block persisted across sessions.
 pub const POINTREAD_SYSINFO: &str = "sysinfo.bin";
+
+#[cfg(test)]
+pub(crate) fn calibrated_reader(
+    root: &Path,
+    model: &BbkModel,
+) -> crate::bbk9588::hle::PointReadFirmware {
+    let mut fw = load_pointread(root, model, None).unwrap();
+    // Read only the fixture settings without attaching a writable overlay.
+    let dir = std::env::var_os("BBKEMU_SAVE_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| root.with_file_name("saves"));
+    let path = dir.join(CORE_DIR).join(model.id).join(POINTREAD_SYSINFO);
+    let data = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    assert_eq!(data.len(), 2048);
+    fw.sysinfo = Some(data);
+    fw
+}
 
 /// Load the T800 or T900 firmware and attach its copy-on-write save data.
 ///
@@ -575,33 +452,7 @@ mod tests {
         assert_eq!(load_s1c33(&root, model).unwrap(), b"original");
         let system = dir.join("系统恢复目录/系统");
         std::fs::create_dir_all(system.join("程序")).unwrap();
-        assert!(load_s1c33(&root, model).unwrap_err().contains("数据"));
-        std::fs::create_dir_all(system.join("数据")).unwrap();
-        assert!(load_s1c33(&root, model)
-            .unwrap_err()
-            .contains("programmer NAND"));
-        assert_eq!(std::fs::read(path).unwrap(), b"original");
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn retrodroid_export_round_trips_without_the_source_tree() {
-        let root = temp_dir("export");
-        let model = &crate::model::MODEL_9188;
-        let source = root.join("bbkemu/9188");
-        std::fs::create_dir_all(source.join("系统恢复目录")).unwrap();
-        std::fs::write(source.join("9188_OS2.abs"), b"os").unwrap();
-        std::fs::write(source.join("系统恢复目录/example"), b"fixture").unwrap();
-        let android = root.join("private");
-        let target = android.join(CORE_DIR);
-        export_retrodroid(&root, model, &target).unwrap();
-        let dir = firmware_dir(&android, model).unwrap();
-        let bytes = recovery_volume(&dir, model).unwrap();
-        assert!(bytes.windows(7).any(|b| b == b"fixture"));
-        assert_eq!(read_image(&android, model, "9188_OS2.abs").unwrap(), b"os");
-        assert!(export_retrodroid(&root, model, &target).is_err());
-        std::fs::write(dir.join(IMAGE_9188), b"partial").unwrap();
-        assert!(recovery_volume(&dir, model).is_err());
+        assert_eq!(load_s1c33(&root, model).unwrap(), b"original");
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -657,7 +508,7 @@ mod tests {
         let root = temp_dir("7980");
         let dir = root.join("bbkemu").join("7980");
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("syscode.bin"), b"nor").unwrap();
+        std::fs::write(dir.join("nor.bin"), b"nor").unwrap();
 
         let firmware = load_7980(&root).unwrap();
         assert_eq!(firmware.nor, b"nor");
@@ -679,7 +530,7 @@ mod tests {
         let root = temp_dir("7980-nand-short");
         let dir = root.join("bbkemu").join("7980");
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("syscode.bin"), b"nor").unwrap();
+        std::fs::write(dir.join("nor.bin"), b"nor").unwrap();
         std::fs::write(dir.join("nand.bin"), b"not a device").unwrap();
 
         let error = load_7980(&root).unwrap_err();
@@ -694,7 +545,7 @@ mod tests {
         std::fs::create_dir_all(root.join("bbkemu").join("7980")).unwrap();
 
         let error = load_7980(&root).unwrap_err();
-        assert!(error.contains("syscode.bin"), "{error}");
+        assert!(error.contains("nor.bin"), "{error}");
 
         std::fs::remove_dir_all(root).unwrap();
     }

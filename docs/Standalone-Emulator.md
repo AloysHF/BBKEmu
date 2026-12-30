@@ -33,18 +33,16 @@ from a fixed, case-sensitive location below the system directory:
     │   ├── 8.BIN
     │   └── E.BIN
     ├── 7980/
-    │   ├── syscode.bin
+    │   ├── nor.bin
     │   └── nand.bin      # optional
-    ├── 6988/系统/数据/kernel.bin
-    ├── 6988/系统/程序/
-    ├── 9188/9188_OS2.abs
-    ├── 9188/系统恢复目录/
+    ├── 6988/nand.bin
+    ├── 9188/kernel.bin
+    ├── 9188/disk.img
     ├── 9288/nand.bin
     ├── 9288S/nand.bin
     ├── 9288T/nand.bin
-    ├── 9288T/系统恢复目录/系统/  (optional V1.5 applications and data)
-    ├── 9688/底层升级4740/C100.bin
-    ├── 9688/系统数据/
+    ├── 9688/kernel.bin
+    ├── 9688/nand.bin
     ├── 9588/
     │   └── nand.bin      # whole system
     ├── 9388/
@@ -121,7 +119,7 @@ with `--model 7980`:
 bbk-emu --system-dir /path/to/system --model 7980
 ```
 
-`syscode.bin` (512 KiB) is the NOR firmware and is required. `nand.bin` is
+`nor.bin` (512 KiB) is the NOR firmware and is required. `nand.bin` is
 optional — leave it out and the firmware formats the blank chip itself. If the
 argument is given, the emulator stops with an error rather than pretending the
 7980 could read a `.gam` card.
@@ -141,8 +139,8 @@ through the same audio output.
 ### The A100 下载王
 
 The A100 has no game-card slot: it boots its own firmware from three images
-placed in `bbkemu/A100/`: `A100.ROM` (8 MiB program ROM), `FLASH.ROM` (2 MiB
-flash) and `RAM.ROM` (32 KiB initial RAM). Start it without a `GAME` argument:
+placed in `bbkemu/A100/`: `rom.bin` (8 MiB program ROM), `flash.bin` (2 MiB
+flash) and `ram.bin` (32 KiB initial RAM). Start it without a `GAME` argument:
 
 ```bash
 bbk-emu --system-dir /path/to/system --model A100
@@ -188,7 +186,7 @@ as well.
 
 ### The 6988 and 9188 dictionaries
 
-Copy the complete [6988 system tree](9x88.md#6988) and run
+Copy the complete [packed 6988 image](9x88.md#6988) and run
 `bbk-emu --model 6988 --system-dir system --save-dir saves`.
 Use Enter to open the calendar and Backspace to return to the desktop.
 
@@ -204,10 +202,10 @@ Run `bbk-emu --model 9288 --system-dir system --save-dir saves`.
 Use Enter to acknowledge the clock prompt and the arrow keys to navigate.
 For the [9288T](9x88.md#9288t), use Page Up and Page Down for the blue
 arrows, Backspace for 跳出 and F1 for power. Hold Shift on the keyboard
-or click Shift on the panel before clicking the next key. With the V1.5
-recovery tree, press Backspace to leave the calendar, then 3 for 听说
+or click Shift on the panel before clicking the next key. With the packed V1.5
+NAND, press Backspace to leave the calendar, then 3 for 听说
 or 4 for 语法.
-See [firmware setup](9x88.md) for image formats and the 9288T recovery tree.
+See [firmware setup](9x88.md) for image formats and the 9288T recovery image.
 
 ### The 9588 and 9388 dictionaries
 
@@ -313,7 +311,6 @@ bbk-emu [OPTIONS] [GAME_PATH]
 | `-o, --output <PATH>` | path | `output.png` | Output file path for headless mode screenshots. |
 | `--frames <N>` | integer | — | Run headless for N frames, save screenshot, then exit. |
 | `--swap-lcd` | flag | off | Swap LCD width and height for landscape display. |
-| `--export-retrodroid <DIR>` | directory | off | Export the 6988, 9188 or 9688 recovery files to a new `<DIR>/<model>/` and exit. See [RetroDroid setup](Android-Libretro-Core.md#firmware-setup). |
 | `--save-dir <DIR>` | directory | sibling `saves` | Store device flash, states, NAND changes and point-reader settings under `<DIR>/bbkemu/<model>/`. |
 | `--microphone` | flag | off | Allow T800 and T900 recording through the default input device during interactive use. |
 | `--lcd-only` | flag | off | Show only the LCD (159×96, 240×120 for the 7980, 320×240 for the 9188/9288/T900, 160×240 for the 9288S, 240×160 for the 6988/9288T, 240×320 for the 9588/9388/9688/T800) instead of the whole device. |

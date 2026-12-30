@@ -110,11 +110,11 @@ applies on content load.
 ### BBK Model
 
 Selects the machine and, with it, the firmware folder. The A-series models load
-`8.BIN` and `E.BIN` and run a `.gam` card. The 7980 loads `syscode.bin` from
+`8.BIN` and `E.BIN` and run a `.gam` card. The 7980 loads `nor.bin` from
 `system/bbkemu/7980/`, boots its own firmware, and takes the content file as a
 NAND image when one is supplied — start it without content, or with a NAND
-dump, rather than with a `.gam`. The A100 loads `A100.ROM`, `FLASH.ROM` and
-`RAM.ROM` from `system/bbkemu/A100/` and starts without content (a content
+dump, rather than with a `.gam`. The A100 loads `rom.bin`, `flash.bin` and
+`ram.bin` from `system/bbkemu/A100/` and starts without content (a content
 file is refused, since it has no card slot). Its flash changes are saved to
 `bbkemu_A100.flash` in the frontend save directory and restored on the next
 load.
@@ -128,8 +128,8 @@ click 发音 on the shell. For 9288S use the on-screen speaker. The 9288T needs
 for the optional PCM bank. A100 audio is unavailable. Save states,
 cheats and the CPU/timer rate options apply to the A-series only.
 
-For the 6988, copy the entire [CD system directory](9x88.md#6988) to
-`system/bbkemu/6988/系统/`, select 6988 and start without content.
+For the 6988, copy the entire [packed CD image](9x88.md#6988) to
+`system/bbkemu/6988/nand.bin`, select 6988 and start without content.
 Modified NAND blocks go to the frontend save directory when available.
 If your frontend forwards keyboard events, use Enter for confirmation,
 Escape for Exit and the arrow keys for navigation. Type letters or numbers
@@ -137,14 +137,14 @@ directly into the dictionary. Backspace and Delete erase a character.
 
 Select 9688 and start without content after installing the [JZ4740 recovery package](9x88.md#9688). The V2.32 package opens the desktop automatically. Use the pointer to tap the LCD.
 
-Start the 9188 without content. Put `9188_OS2.abs` and `系统恢复目录/` in `system/bbkemu/9188/`.
+Start the 9188 without content. Put `kernel.bin` and `disk.img` in `system/bbkemu/9188/`.
 
 The 9288 family boots from `system/bbkemu/<model>/nand.bin` without content or accepts a
 raw NAND as content. Modified blocks go to the frontend save directory when
 available. Use the pointer on the 9288S LCD for calibration. On the
 [9288T](9x88.md#9288t), a forwarded Shift key modifies the current key
 while held. Page Up and Page Down send the blue arrow keys. To use the
-optional V1.5 recovery tree, select 9288T and start without content.
+optional packed V1.5 NAND, select 9288T and start without content.
 Opening a NAND file directly uses that image alone.
 
 Select T800 or T900 and start without content after copying the linked

@@ -306,7 +306,7 @@ impl Machine {
             .ok_or("Missing 9688 firmware directory")?;
         let kernel = match kernel {
             Some(bytes) => bytes,
-            None => crate::firmware::kernel_9688(&dir)?,
+            None => crate::firmware::read_image(root, &crate::model::MODEL_9688, "kernel.bin")?,
         };
         let image = crate::firmware::recovery_volume(&dir, &crate::model::MODEL_9688)?;
         let board = Bbk9588::new_9688(&kernel, image)?;
@@ -321,7 +321,7 @@ impl Machine {
         let model = &crate::model::MODEL_9188;
         let image = match image {
             Some(bytes) => bytes,
-            None => crate::firmware::read_image(root, model, "9188_OS2.abs")?,
+            None => crate::firmware::read_image(root, model, "kernel.bin")?,
         };
         let dir =
             crate::firmware::firmware_dir(root, model).ok_or("Missing 9188 firmware directory")?;
@@ -1417,9 +1417,23 @@ mod tests {
         let root = std::path::PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());
         for t800 in [true, false] {
             let (mut m, volume) = if t800 {
-                (Machine::boot_t800(&root, None).unwrap(), 0x896280 + 0x1bc)
+                (
+                    Machine::new_t800(crate::firmware::calibrated_reader(
+                        &root,
+                        &crate::model::MODEL_T800,
+                    ))
+                    .unwrap(),
+                    0x896280 + 0x1bc,
+                )
             } else {
-                (Machine::boot_t900(&root, None).unwrap(), 0xa712a0 + 0x1b4)
+                (
+                    Machine::new_t900(crate::firmware::calibrated_reader(
+                        &root,
+                        &crate::model::MODEL_T900,
+                    ))
+                    .unwrap(),
+                    0xa712a0 + 0x1b4,
+                )
             };
             let mut pcm = Vec::new();
             for _ in 0..1200 {

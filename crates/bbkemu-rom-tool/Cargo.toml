@@ -1,15 +1,17 @@
 [package]
-name = "bbkemu-rom-analyzer"
+name = "bbkemu-rom-tool"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "ROM analysis and reverse-engineering utilities for BBK emulation"
 
 [[bin]]
-name = "bbkemu-rom-analyzer"
+name = "bbkemu-rom-tool"
 path = "src/main.rs"
 
 [dependencies]
 anyhow = { workspace = true }
 capstone = { workspace = true }
 clap = { workspace = true }
+bbkemu-core = { path = "../bbkemu-core" }
+sha2 = "0.10"

@@ -4,11 +4,35 @@ use std::path::PathBuf;
 
 use anyhow::{bail, Context, Result};
 use capstone::prelude::*;
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
+mod pack;
+mod recovery;
 
 #[derive(Parser)]
-#[command(about = "Analyze BBK OS ROM for emulation development")]
 struct Cli {
+    #[command(subcommand)]
+    action: Action,
+}
+
+#[derive(Subcommand)]
+enum Action {
+    /// Build a model directory from an extracted recovery package.
+    Pack {
+        #[arg(long)]
+        model: String,
+        #[arg(long)]
+        input: PathBuf,
+        #[arg(long)]
+        output: PathBuf,
+    },
+    /// Print the size and SHA-256 of one image.
+    Info { file: PathBuf },
+    /// Inspect A-series OS code.
+    Analyze(Analysis),
+}
+
+#[derive(Args)]
+struct Analysis {
     /// Path to E.BIN.
     rom: PathBuf,
 
@@ -62,8 +86,30 @@ fn parse_hex_u8(value: &str) -> std::result::Result<u8, String> {
     u8::from_str_radix(value, 16).map_err(|error| error.to_string())
 }
 
+fn info(path: &std::path::Path) -> Result<()> {
+    use sha2::{Digest, Sha256};
+    let mut file = fs::File::open(path).with_context(|| path.display().to_string())?;
+    let mut hash = Sha256::new();
+    let size = std::io::copy(&mut file, &mut hash)?;
+    println!(
+        "{}  {} bytes  SHA-256 {:x}",
+        path.display(),
+        size,
+        hash.finalize()
+    );
+    Ok(())
+}
+
 fn main() -> Result<()> {
-    let cli = Cli::parse();
+    let cli = match Cli::parse().action {
+        Action::Pack {
+            model,
+            input,
+            output,
+        } => return pack::run(&model, &input, &output),
+        Action::Info { file } => return info(&file),
+        Action::Analyze(cli) => cli,
+    };
     let rom =
         fs::read(&cli.rom).with_context(|| format!("failed to read {}", cli.rom.display()))?;
     if rom.len() != 0x20_0000 {

@@ -72,18 +72,18 @@ RetroDroid copies the listed files from `BIOS/bbk/<model>/` to
 | --- | --- |
 | 4980, 4988 | `8.BIN`, `E.BIN` |
 | 5980 | `4.BIN` (16 MiB), `8.BIN` and `E.BIN` (2 MiB each) |
-| 6988 | `6988.nand` |
-| 7980 | `syscode.bin`, optional `nand.bin` |
-| 9188 | `9188_OS2.abs`, `9188.img` |
+| 6988 | `nand.bin` |
+| 7980 | `nor.bin`, optional `nand.bin` |
+| 9188 | `kernel.bin`, `disk.img` |
 | 9288, 9288S, 9288T, 9388, 9588 | The model's own `nand.bin` |
-| 9688 | JZ4740 `C100.bin`, `9688.nand` |
-| A100 | `A100.ROM` (8 MiB), `FLASH.ROM` (2 MiB), `RAM.ROM` (32 KiB) |
+| 9688 | JZ4740 `kernel.bin`, `nand.bin` |
+| A100 | `rom.bin` (8 MiB), `flash.bin` (2 MiB), `ram.bin` (32 KiB) |
 | T800, T900 | `sec0_kernel.bin`, `sec1_mplayer.bin`, `sec2_engine.bin`, optional `disk_*.img` |
 
 For the 6988, 9188 and 9688, first install the original
 [recovery files](9x88.md) under your desktop system directory.
 RetroDroid synchronizes individual files. Use the standalone emulator
-to convert each recovery tree into the same disk image the core uses
+to convert each recovery image into the same disk image the core uses
 in memory. Run the command for each model you own.
 
 ```sh

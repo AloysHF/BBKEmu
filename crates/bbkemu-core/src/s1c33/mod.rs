@@ -9,7 +9,7 @@ use crate::{
 };
 use audio::AudioPort;
 use cpu::Cpu;
-pub(crate) use nand::fill_page_ecc;
+pub use nand::fill_page_ecc;
 use nand::Nand;
 
 const SDRAM: u32 = 0x02000000;

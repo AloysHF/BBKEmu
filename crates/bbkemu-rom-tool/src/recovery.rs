@@ -264,7 +264,7 @@ pub fn build_9288t(path: &Path, nand: &Path) -> io::Result<Vec<u8>> {
     source.read_exact(boot)?;
     for page in volume.as_chunks_mut::<{ Volume::STRIDE }>().0 {
         if page[2049] == 0 {
-            crate::s1c33::fill_page_ecc(page);
+            bbkemu_core::s1c33::fill_page_ecc(page);
         }
     }
     Ok(image)
@@ -325,7 +325,7 @@ pub(crate) fn prepare_9688(image: &mut [u8]) {
 // Invert the panel ADC at the firmware's calibration crosses. SysTp.cfg
 // stores two affine rows and a common divisor as seven little-endian i64s.
 fn calibration_9688() -> [u8; 71] {
-    use crate::bbk9588::soc::sadc::sample_9688;
+    use bbkemu_core::bbk9588::sadc::sample_9688;
 
     let (left, top) = sample_9688(10, 10);
     let (right, bottom) = sample_9688(230, 310);
@@ -509,7 +509,7 @@ mod tests {
             i64::from_le_bytes(data[start..start + 8].try_into().unwrap())
         });
         for (x, y) in [(10, 10), (230, 10), (230, 310), (10, 310), (120, 160)] {
-            let (u, v) = crate::bbk9588::soc::sadc::sample_9688(x, y);
+            let (u, v) = bbkemu_core::bbk9588::sadc::sample_9688(x, y);
             let (u, v) = (i64::from(u), i64::from(v));
             assert_eq!((a * u + b * v + c) / divisor, x as i64);
             assert_eq!((d * u + e * v + f) / divisor, y as i64);

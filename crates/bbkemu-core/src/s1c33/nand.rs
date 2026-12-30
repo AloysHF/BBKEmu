@@ -132,7 +132,7 @@ fn update_ecc(regs: &mut [u8], i: usize, v: u8) {
 }
 
 // The two 256-byte lanes are stored in reverse order in each spare record.
-pub(crate) fn fill_page_ecc(page: &mut [u8]) {
+pub fn fill_page_ecc(page: &mut [u8]) {
     let (body, spares) = page.split_at_mut(2048);
     for (sector, spare) in body
         .as_chunks::<512>()

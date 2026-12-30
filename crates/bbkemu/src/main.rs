@@ -27,7 +27,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Fullscreen, Window, WindowId};
 
-/// Flash image kept next to the firmware: the dictionary's own memory.
+/// Flash image kept in the device save directory: the dictionary's own memory.
 const FLASH_IMAGE: &str = "flash.bin";
 /// Emulator save state for dictionary mode.
 const STATE_FILE: &str = "state.sav";
@@ -45,10 +45,6 @@ struct Cli {
     /// System directory that holds bbkemu/<model>/
     #[arg(long, value_name = "DIR", default_value = "system")]
     system_dir: PathBuf,
-
-    /// Export a recovery model to DIR/<model> for RetroDroid and exit
-    #[arg(long, value_name = "DIR", conflicts_with = "game")]
-    export_retrodroid: Option<PathBuf>,
 
     /// Display scale factor
     #[arg(short, long, default_value = "4", value_parser = clap::value_parser!(u32).range(1..=16))]
@@ -68,11 +64,11 @@ struct Cli {
     save_dir: Option<PathBuf>,
 
     /// Import a file to drive A in the point-reading save overlay and exit
-    #[arg(long, conflicts_with_all=["game","list_books","frames","screenshot","export_retrodroid"])]
+    #[arg(long, conflicts_with_all=["game","list_books","frames","screenshot"])]
     import_book: Option<PathBuf>,
 
     /// List files at the root of the point-reading book volume and exit
-    #[arg(long,conflicts_with_all=["game","frames","screenshot","export_retrodroid"])]
+    #[arg(long,conflicts_with_all=["game","frames","screenshot"])]
     list_books: bool,
 
     /// Allow the T800/T900 firmware to record from the default microphone
@@ -177,7 +173,7 @@ fn main() -> Result<()> {
         .clone()
         .unwrap_or_else(|| cli.system_dir.with_file_name("saves"));
     let model_dir = save_root.join("bbkemu").join(bbk_model.id);
-    if cli.game.is_none() && !bbk_model.is_shell_only() && cli.export_retrodroid.is_none() {
+    if cli.game.is_none() && !bbk_model.is_shell_only() {
         fs::create_dir_all(&model_dir)?;
         if let Some(bios) = firmware::firmware_dir(&cli.system_dir, bbk_model) {
             anyhow::ensure!(
@@ -193,11 +189,6 @@ fn main() -> Result<()> {
             bbk_model,
             cli.import_book.as_deref(),
         );
-    }
-    if let Some(out) = &cli.export_retrodroid {
-        firmware::export_retrodroid(&cli.system_dir, bbk_model, out).map_err(anyhow::Error::msg)?;
-        log::info!("Exported firmware to {}", out.join(bbk_model.id).display());
-        return Ok(());
     }
     if bbk_model.is_shell_only() {
         anyhow::ensure!(

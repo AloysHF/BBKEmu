@@ -72,7 +72,7 @@ const PEN_DOWN_CONVERSIONS: u32 = 5;
 const CYCLES_PER_MS: u64 = PCLK_HZ as u64 / 1_000;
 
 /// Map a 9688 panel coordinate to the raw codes its kernel expects.
-pub(crate) fn sample_9688(x: usize, y: usize) -> (u32, u32) {
+pub fn sample_9688(x: usize, y: usize) -> (u32, u32) {
     (
         3884 - x.min(239) as u32 * 154 / 10,
         132 + y.min(319) as u32 * 118 / 10,
