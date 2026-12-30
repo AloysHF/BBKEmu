@@ -114,9 +114,6 @@ pub fn load(system_dir: &Path, model: &BbkModel) -> Result<Firmware, String> {
         let mut bytes = Vec::new();
         for name in ["A.BIN", "C.BIN"] {
             let part = read_image(system_dir, model, name)?;
-            if part.len() != crate::memory::ROM8_SIZE {
-                return Err(format!("{}/{name}: expected 2097152 bytes", model.id));
-            }
             bytes.extend(part);
         }
         Some(bytes)
@@ -190,25 +187,11 @@ pub fn load_7980(system_dir: &Path) -> Result<Firmware7980, String> {
             dir.display()
         ));
     }
-    let nand = match exact_child(&dir, NAND_7980).filter(|path| path.is_file()) {
-        Some(path) => {
-            let image = std::fs::read(&path)
-                .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
-            // A dump that is not exactly one device is not a NAND image, and
-            // the chip would silently pad or cut it.
-            if image.len() != crate::bbk7980::nand::IMAGE_SIZE {
-                return Err(format!(
-                    "{} is {} bytes; a 7980 NAND image is {} bytes.\n\
-                     Remove the file to boot from a blank chip.",
-                    path.display(),
-                    image.len(),
-                    crate::bbk7980::nand::IMAGE_SIZE
-                ));
-            }
-            Some(image)
-        }
-        None => None,
-    };
+    let nand = exact_child(&dir, NAND_7980)
+        .map(|_| {
+            read_image(system_dir, model, NAND_7980).map_err(|e| format!("Invalid NAND image: {e}"))
+        })
+        .transpose()?;
 
     Ok(Firmware7980 {
         nor: nor.expect("NOR image is present when nothing is missing"),
@@ -380,26 +363,18 @@ mod tests {
     }
 
     #[test]
-    fn raw_9288t_remains_available_without_recovery_files() {
+    fn recovery_folders_cannot_replace_a_standard_9288t_image() {
         let model = &crate::model::MODEL_9288T;
         let root = temp_dir("9288t");
         let dir = root.join(CORE_DIR).join(model.id);
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("nand.bin");
-        std::fs::File::create(&path)
-            .unwrap()
-            .set_len(crate::s1c33::NAND_SIZE as u64)
-            .unwrap();
-        assert_eq!(
-            load_s1c33(&root, model).unwrap().len(),
-            crate::s1c33::NAND_SIZE
-        );
-        let system = dir.join("系统恢复目录/系统");
-        std::fs::create_dir_all(system.join("程序")).unwrap();
-        assert_eq!(
-            load_s1c33(&root, model).unwrap().len(),
-            crate::s1c33::NAND_SIZE
-        );
+        std::fs::create_dir_all(dir.join("系统恢复目录/系统/程序")).unwrap();
+        let err = load_s1c33(&root, model).unwrap_err();
+        assert!(err.contains("nand.bin"), "{err}");
+        std::fs::write(dir.join("nand.bin"), b"short").unwrap();
+        assert!(load_s1c33(&root, model)
+            .unwrap_err()
+            .contains("expected 276824064"));
         std::fs::remove_dir_all(root).unwrap();
     }
 

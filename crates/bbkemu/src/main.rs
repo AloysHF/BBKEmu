@@ -147,6 +147,25 @@ fn log_builder(level: log::LevelFilter, rust_log: Option<&str>) -> env_logger::B
     builder
 }
 
+fn prepare_save_dir(system: &Path, dir: &Path) -> Result<()> {
+    let bios = system.join(firmware::CORE_DIR).canonicalize()?;
+    // Resolve existing parents before creating anything under a user-selected path.
+    let parent = dir
+        .ancestors()
+        .find(|p| p.exists())
+        .unwrap_or(Path::new("."));
+    anyhow::ensure!(
+        !parent.canonicalize()?.starts_with(&bios),
+        "Save directory overlaps firmware"
+    );
+    fs::create_dir_all(dir)?;
+    anyhow::ensure!(
+        !dir.canonicalize()?.starts_with(bios),
+        "Save directory overlaps firmware"
+    );
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
 
@@ -172,15 +191,15 @@ fn main() -> Result<()> {
         .save_dir
         .clone()
         .unwrap_or_else(|| cli.system_dir.with_file_name("saves"));
-    let model_dir = save_root.join("bbkemu").join(bbk_model.id);
-    if cli.game.is_none() && !bbk_model.is_shell_only() {
-        fs::create_dir_all(&model_dir)?;
-        if let Some(bios) = firmware::firmware_dir(&cli.system_dir, bbk_model) {
-            anyhow::ensure!(
-                model_dir.canonicalize()? != bios.canonicalize()?,
-                "Save and firmware directories must differ"
-            );
-        }
+    let model_dir = save_root.join(firmware::CORE_DIR).join(bbk_model.id);
+    if cli.game.is_none()
+        && !bbk_model.is_shell_only()
+        && firmware::firmware_dir(&cli.system_dir, bbk_model).is_some()
+        && (bbk_model.is_s1c33()
+            || bbk_model.is_pointread()
+            || matches!(bbk_model.id, "4980" | "4988" | "5980" | "A100"))
+    {
+        prepare_save_dir(&cli.system_dir, &model_dir)?;
     }
     if cli.list_books || cli.import_book.is_some() {
         return books::run(

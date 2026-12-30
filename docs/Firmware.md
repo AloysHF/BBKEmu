@@ -31,7 +31,7 @@ Use the 6988 CD `系统/` directory, the 9188 `9188_OS2.abs` and `系统恢复�
 
 Close the emulator first. Standalone uses a sibling `saves` directory beside the system directory unless overridden by `--save-dir DIR`. Copy dictionary `flash.bin`, `state.sav`, existing NAND changes and point-reader `sysinfo.bin` and disk overlays (including maps) into `saves/bbkemu/<model>/`. Keep the original A100 template in firmware and copy the last writable `FLASH.ROM` to `saves/bbkemu/A100/flash.bin`. Keep backups and avoid overwriting newer saves. Without settings, calibrate the point reader on first boot. GAM states stay beside the game. Libretro uses the frontend save directory.
 
-To inspect an image, run `cargo run --release -p bbkemu-rom-tool -- info system/bbkemu/6988/nand.bin`. The tool streams SHA-256 without a version database. Run `analyze path/to/E.BIN disasm 8000` for OS analysis. Tests that enter calibrated point-reader applications read a 2048-byte settings fixture from the sibling save directory or `BBKEMU_SAVE_DIR` without attaching writable disks.
+To inspect an image, run `cargo run --release -p bbkemu-rom-tool -- info system/bbkemu/6988/nand.bin`. The tool streams SHA-256 without a version database. Run `analyze system/bbkemu/4980/E.BIN --bank-d ea8 disasm D000` for OS analysis. Tests that enter calibrated point-reader applications read a 2048-byte settings fixture from the sibling save directory or `BBKEMU_SAVE_DIR` without attaching writable disks.
 
 The 9288T clock warning, second dictionary and Shift/power tests exercise the bare programmer image with its missing-application dialog. Set `BBKEMU_9288T_PROGRAMMER` to that original file. Application and pronunciation tests use the packed NAND under `BBKEMU_SYSTEM_DIR`.
 

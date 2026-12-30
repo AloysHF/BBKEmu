@@ -68,6 +68,7 @@ system directory, with strictly case-sensitive names:
 ```
 system/
 └── bbkemu/
+    ├── shared/speech.pcm   (optional)
     ├── 4980/
     │   ├── 8.BIN
     │   └── E.BIN
@@ -112,6 +113,8 @@ system/
 The model is selected with `--model` (standalone), the `bbkemu_model` core
 option (RetroArch, RetroDroid) or the firmware archive layout (EmulatorJS).
 See the [firmware migration and packing guide](docs/Firmware.md) for the source-only ROM tool, shared speech bank and save paths. All frontends use the same image names.
+
+Device saves default to `saves/bbkemu/<model>/` beside the system directory. Override the root with `--save-dir DIR`. Move existing dictionary flash, states and point-reader settings here. GAM states stay beside the game.
 
 The A-series runs `.gam` game cards. The A100, 6988, 7980, 9188, 9288, 9288S, 9288T, 9688, 9588, 9388, T800 and T900 have no card slot:
 they boot their own firmware and load their applications from the firmware
@@ -426,5 +429,3 @@ Some code is based on gam4980 and BBK-simulator, and this project relies heavily
 ## License
 
 This project is licensed under the [GNU General Public License v3.0 or later](LICENSE).
-
-Device saves default to `saves/bbkemu/<model>/` beside the system directory. Override the root with `--save-dir DIR`. Move existing dictionary flash, states and point-reader settings here. GAM states stay beside the game.

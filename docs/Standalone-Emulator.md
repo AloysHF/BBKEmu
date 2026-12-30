@@ -25,6 +25,7 @@ from a fixed, case-sensitive location below the system directory:
 ```
 <system-dir>/
 └── bbkemu/
+    ├── shared/speech.pcm   # optional
     ├── <model>/          # 4980 or 4988
     │   ├── 8.BIN
     │   └── E.BIN
@@ -47,6 +48,10 @@ from a fixed, case-sensitive location below the system directory:
     │   └── nand.bin      # whole system
     ├── 9388/
     │   └── nand.bin      # whole system
+    ├── A100/
+    │   ├── rom.bin
+    │   ├── flash.bin
+    │   └── ram.bin
     ├── T800/
     │   ├── sec0_kernel.bin
     │   ├── sec1_mplayer.bin

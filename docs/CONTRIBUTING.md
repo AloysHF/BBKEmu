@@ -65,7 +65,7 @@ BBKEmu/
 cargo build -p bbkemu-rom-tool --release
 
 # Run it on a ROM file
-cargo run -p bbkemu-rom-tool --release -- analyze path/to/E.BIN disasm 8000
+cargo run -p bbkemu-rom-tool --release -- analyze system/bbkemu/4980/E.BIN --bank-d ea8 disasm D000
 ```
 
 ## Areas That Need Help
