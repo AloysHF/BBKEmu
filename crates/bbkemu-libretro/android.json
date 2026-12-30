@@ -9,7 +9,9 @@
   },
   "short_name": "BBK",
   "manufacturer": "BBK Electronics",
-  "supported_extensions": ["gam"],
+  "supported_extensions": [
+    "gam"
+  ],
   "save_state_format": 1,
   "firmware": [
     {
@@ -69,11 +71,11 @@
       }
     },
     {
-      "file": "bbkemu/7980/syscode.bin",
+      "file": "bbkemu/7980/nor.bin",
       "required": false,
       "hint": {
-        "en": "7980 NOR firmware (syscode.bin, original dump name); needed when the 7980 model is selected.",
-        "zh": "7980 系统固件（syscode.bin，保持原始转储名）；选择 7980 机型时需要。"
+        "en": "7980 NOR firmware (nor.bin); needed when the 7980 model is selected.",
+        "zh": "7980 系统固件（nor.bin）；选择 7980 机型时需要。"
       }
     },
     {
@@ -102,27 +104,27 @@
       }
     },
     {
-      "file": "bbkemu/6988/6988.nand",
+      "file": "bbkemu/6988/nand.bin",
       "required": false,
       "hint": {
-        "en": "Export the complete 6988 CD system using bbk-emu --model 6988 --export-retrodroid DIR.",
-        "zh": "用 bbk-emu --model 6988 --export-retrodroid DIR 导出完整的 6988 光盘系统。"
+        "en": "Pack 6988 with bbkemu-rom-tool pack.",
+        "zh": "使用 bbkemu-rom-tool pack 打包 6988 固件。"
       }
     },
     {
-      "file": "bbkemu/9188/9188_OS2.abs",
+      "file": "bbkemu/9188/kernel.bin",
       "required": false,
       "hint": {
-        "en": "Use the original 9188 OS2 executable with 9188.img.",
-        "zh": "9188 原版 OS2 系统程序，需配合 9188.img 使用。"
+        "en": "Use the original 9188 OS2 executable with disk.img.",
+        "zh": "9188 原版 OS2 系统程序，需配合 disk.img 使用。"
       }
     },
     {
-      "file": "bbkemu/9188/9188.img",
+      "file": "bbkemu/9188/disk.img",
       "required": false,
       "hint": {
-        "en": "Export the recovery data using bbk-emu --model 9188 --export-retrodroid DIR.",
-        "zh": "用 bbk-emu --model 9188 --export-retrodroid DIR 导出系统恢复目录。"
+        "en": "Pack 9188 with bbkemu-rom-tool pack.",
+        "zh": "使用 bbkemu-rom-tool pack 打包 9188 固件。"
       }
     },
     {
@@ -150,23 +152,23 @@
       }
     },
     {
-      "file": "bbkemu/9688/C100.bin",
+      "file": "bbkemu/9688/kernel.bin",
       "required": false,
       "hint": {
-        "en": "Use the 9688 JZ4740 C100.bin with 9688.nand.",
-        "zh": "使用 9688 底层升级4740 目录中的 C100.bin，需配合 9688.nand 使用。"
+        "en": "Use the 9688 JZ4740 kernel.bin with nand.bin.",
+        "zh": "使用 9688 的 JZ4740 kernel.bin，需配合 nand.bin 使用。"
       }
     },
     {
-      "file": "bbkemu/9688/9688.nand",
+      "file": "bbkemu/9688/nand.bin",
       "required": false,
       "hint": {
-        "en": "Export the system data using bbk-emu --model 9688 --export-retrodroid DIR.",
-        "zh": "用 bbk-emu --model 9688 --export-retrodroid DIR 导出系统数据。"
+        "en": "Pack 9688 with bbkemu-rom-tool pack.",
+        "zh": "使用 bbkemu-rom-tool pack 打包 9688 固件。"
       }
     },
     {
-      "file": "bbkemu/A100/A100.ROM",
+      "file": "bbkemu/A100/rom.bin",
       "required": false,
       "hint": {
         "en": "A100 program ROM (8 MiB); needed when the A100 model is selected.",
@@ -174,7 +176,7 @@
       }
     },
     {
-      "file": "bbkemu/A100/FLASH.ROM",
+      "file": "bbkemu/A100/flash.bin",
       "required": false,
       "hint": {
         "en": "A100 flash image (2 MiB); needed when the A100 model is selected.",
@@ -182,7 +184,7 @@
       }
     },
     {
-      "file": "bbkemu/A100/RAM.ROM",
+      "file": "bbkemu/A100/ram.bin",
       "required": false,
       "hint": {
         "en": "A100 initial RAM image (32 KiB); needed when the A100 model is selected.",
@@ -236,6 +238,126 @@
         "en": "T900 reading-engine overlay (sec2_engine.bin); needed when the T900 model is selected.",
         "zh": "T900 阅读引擎叠加程序（sec2_engine.bin）；选择 T900 机型时需要。"
       }
+    },
+    {
+      "file": "bbkemu/4980/4.BIN",
+      "required": false,
+      "hint": {
+        "en": "Optional 4980/4.BIN",
+        "zh": "可选 4980/4.BIN"
+      }
+    },
+    {
+      "file": "bbkemu/4980/A.BIN",
+      "required": false,
+      "hint": {
+        "en": "Optional 4980/A.BIN",
+        "zh": "可选 4980/A.BIN"
+      }
+    },
+    {
+      "file": "bbkemu/4980/C.BIN",
+      "required": false,
+      "hint": {
+        "en": "Optional 4980/C.BIN",
+        "zh": "可选 4980/C.BIN"
+      }
+    },
+    {
+      "file": "bbkemu/4988/4.BIN",
+      "required": false,
+      "hint": {
+        "en": "Optional 4988/4.BIN",
+        "zh": "可选 4988/4.BIN"
+      }
+    },
+    {
+      "file": "bbkemu/4988/A.BIN",
+      "required": false,
+      "hint": {
+        "en": "Optional 4988/A.BIN",
+        "zh": "可选 4988/A.BIN"
+      }
+    },
+    {
+      "file": "bbkemu/4988/C.BIN",
+      "required": false,
+      "hint": {
+        "en": "Optional 4988/C.BIN",
+        "zh": "可选 4988/C.BIN"
+      }
+    },
+    {
+      "file": "bbkemu/shared/speech.pcm",
+      "required": false,
+      "hint": {
+        "en": "Optional shared/speech.pcm",
+        "zh": "可选 shared/speech.pcm"
+      }
+    },
+    {
+      "file": "bbkemu/T800/disk_a.img",
+      "required": false,
+      "hint": {
+        "en": "Optional T800/disk_a.img",
+        "zh": "可选 T800/disk_a.img"
+      }
+    },
+    {
+      "file": "bbkemu/T800/disk_res.img",
+      "required": false,
+      "hint": {
+        "en": "Optional T800/disk_res.img",
+        "zh": "可选 T800/disk_res.img"
+      }
+    },
+    {
+      "file": "bbkemu/T800/disk_hide.img",
+      "required": false,
+      "hint": {
+        "en": "Optional T800/disk_hide.img",
+        "zh": "可选 T800/disk_hide.img"
+      }
+    },
+    {
+      "file": "bbkemu/T800/disk_3.img",
+      "required": false,
+      "hint": {
+        "en": "Optional T800/disk_3.img",
+        "zh": "可选 T800/disk_3.img"
+      }
+    },
+    {
+      "file": "bbkemu/T900/disk_a.img",
+      "required": false,
+      "hint": {
+        "en": "Optional T900/disk_a.img",
+        "zh": "可选 T900/disk_a.img"
+      }
+    },
+    {
+      "file": "bbkemu/T900/disk_res.img",
+      "required": false,
+      "hint": {
+        "en": "Optional T900/disk_res.img",
+        "zh": "可选 T900/disk_res.img"
+      }
+    },
+    {
+      "file": "bbkemu/T900/disk_hide.img",
+      "required": false,
+      "hint": {
+        "en": "Optional T900/disk_hide.img",
+        "zh": "可选 T900/disk_hide.img"
+      }
+    },
+    {
+      "file": "bbkemu/T900/disk_3.img",
+      "required": false,
+      "hint": {
+        "en": "Optional T900/disk_3.img",
+        "zh": "可选 T900/disk_3.img"
+      }
     }
   ],
   "input": {
@@ -248,8 +370,8 @@
     "pixel_format": "rgb565"
   },
   "notes": {
-    "en": "All models can start without content. Only 4980, 4988 and 5980 run .gam files. Put firmware in BIOS/bbk/<model>/ with the exact filenames. For 6988, 9188 and 9688, use the standalone --export-retrodroid option first. Copy each nand.bin directly to its model folder. The bbkemu_device_shell option defaults to enabled and shows the full device shell with its own on-screen keys; set it to disabled (or press L3) to show the bare LCD and use the frontend gamepad. A is Enter, B is Exit, Y is Help, X is the R key, Select is Insert and Start is Search.",
-    "zh": "所有机型均可无游戏启动，只有 4980、4988 和 5980 支持 .gam 游戏。固件放入 BIOS/bbk/<机型>/，文件名区分大小写。6988、9188、9688 请先用独立版的 --export-retrodroid 导出固件。各机型的 nand.bin 请直接复制到对应机型目录。bbkemu_device_shell 选项默认为 enabled，显示完整整机外壳并自带屏幕按键；设为 disabled（或按 L3）可切换为纯 LCD 并使用前端手柄。A 为确认，B 为退出，Y 为帮助，X 为 R 键，Select 为插入，Start 为查找。"
+    "en": "All models can start without content. Only 4980, 4988 and 5980 run .gam files. Put firmware in BIOS/bbk/<model>/ with the exact filenames. For 6988, 9188 and 9688, use bbkemu-rom-tool pack first. Copy each nand.bin directly to its model folder. The bbkemu_device_shell option defaults to enabled and shows the full device shell with its own on-screen keys; set it to disabled (or press L3) to show the bare LCD and use the frontend gamepad. A is Enter, B is Exit, Y is Help, X is the R key, Select is Insert and Start is Search.",
+    "zh": "所有机型均可无游戏启动，只有 4980、4988 和 5980 支持 .gam 游戏。固件放入 BIOS/bbk/<机型>/，文件名区分大小写。6988、9188、9688 请先用 bbkemu-rom-tool pack 导出固件。各机型的 nand.bin 请直接复制到对应机型目录。bbkemu_device_shell 选项默认为 enabled，显示完整整机外壳并自带屏幕按键；设为 disabled（或按 L3）可切换为纯 LCD 并使用前端手柄。A 为确认，B 为退出，Y 为帮助，X 为 R 键，Select 为插入，Start 为查找。"
   },
   "boot_options": [
     {

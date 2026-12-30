@@ -4,7 +4,7 @@ members = [
     "crates/bbkemu-ui",
     "crates/bbkemu",
     "crates/bbkemu-libretro",
-    "crates/bbkemu-rom-analyzer",
+    "crates/bbkemu-rom-tool",
 ]
 default-members = ["crates/bbkemu-libretro"]
 resolver = "2"

@@ -23,7 +23,7 @@ use crate::lcd::Frame;
 /// loader lives at offset 4 (offset 0 is the loader header).
 pub const RESET_PC: u32 = 0x8000_0004;
 /// Size and CRC-32 of the supported T900 kernel build.
-const T900_KERNEL: (usize, u32) = (6_757_888, 0xbc4d_acbf);
+pub const T900_KERNEL: (usize, u32) = (6_757_888, 0xbc4d_acbf);
 
 /// MMIO windows that route into the shared SoC state.
 const SOC_WINDOWS: &[(u32, u32)] = &[
@@ -47,7 +47,7 @@ const SOC_WINDOWS: &[(u32, u32)] = &[
 /// Entry point of the linked T800/T900 OS kernel (`sec0_kernel.bin`).
 pub const POINTREAD_ENTRY: u32 = 0x8000_4000;
 /// Size and CRC-32 of the supported T800 kernel build.
-const T800_KERNEL: (usize, u32) = (6_446_592, 0x0438_3748);
+pub const T800_KERNEL: (usize, u32) = (6_446_592, 0x0438_3748);
 
 /// A running 9588.
 pub struct Machine {
@@ -244,7 +244,7 @@ impl Machine {
             || kernel[..8] != [0, 128, 31, 60, 0, 64, 255, 39]
             || kernel[16..20] != [128, 0, 9, 60]
         {
-            return Err("Expected the JZ4740 version of C100.bin for 9688".into());
+            return Err("Expected the JZ4740 version of kernel.bin for 9688".into());
         }
         let mut bus = Bus::new();
         bus.load_phys(0x4000, kernel);
@@ -1256,9 +1256,10 @@ mod tests {
     #[ignore = "requires BBKEMU_SYSTEM_DIR with the T800 firmware"]
     fn t800_real_firmware_boots_and_animates_the_splash() {
         let root = std::path::PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());
-        let mut machine = Machine::new_t800(
-            crate::firmware::load_pointread(&root, &crate::model::MODEL_T800, None).unwrap(),
-        )
+        let mut machine = Machine::new_t800(crate::firmware::calibrated_reader(
+            &root,
+            &crate::model::MODEL_T800,
+        ))
         .unwrap();
         for _ in 0..30 {
             machine.run_frame();
@@ -1698,9 +1699,10 @@ mod tests {
     fn t900_morning_lesson_wakes_from_power_off_and_rearms() {
         use soc::rtc::*;
         let root = std::path::PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());
-        let mut machine = Machine::new_t900(
-            crate::firmware::load_pointread(&root, &crate::model::MODEL_T900, None).unwrap(),
-        )
+        let mut machine = Machine::new_t900(crate::firmware::calibrated_reader(
+            &root,
+            &crate::model::MODEL_T900,
+        ))
         .unwrap();
         // Monday, 07:08 on the firmware calendar. Select the first English
         // book for the weekday 07:10 lesson and save both settings pages.
@@ -1762,9 +1764,10 @@ mod tests {
     #[ignore = "requires BBKEMU_SYSTEM_DIR with the T800 learning book"]
     fn t800_pronunciation_arms_capture_and_returns_to_audio() {
         let root = std::path::PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());
-        let mut machine = Machine::new_t800(
-            crate::firmware::load_pointread(&root, &crate::model::MODEL_T800, None).unwrap(),
-        )
+        let mut machine = Machine::new_t800(crate::firmware::calibrated_reader(
+            &root,
+            &crate::model::MODEL_T800,
+        ))
         .unwrap();
         let mut recorded = 0;
         let mut resumed = false;
@@ -1795,9 +1798,10 @@ mod tests {
     fn t900_media_decoders_produce_audio_and_motion() {
         let root = std::path::PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());
         for (name, x, y) in [("AVI", 3, 55), ("IWF", 20, 54)] {
-            let mut machine = Machine::new_t900(
-                crate::firmware::load_pointread(&root, &crate::model::MODEL_T900, None).unwrap(),
-            )
+            let mut machine = Machine::new_t900(crate::firmware::calibrated_reader(
+                &root,
+                &crate::model::MODEL_T900,
+            ))
             .unwrap();
             let mut pcm = Vec::new();
             let mut voiced_blocks = 0;
@@ -1858,9 +1862,10 @@ mod tests {
     #[ignore = "requires BBKEMU_SYSTEM_DIR with the T900 firmware"]
     fn t900_real_firmware_boots_to_a_landscape_splash() {
         let root = std::path::PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());
-        let mut machine = Machine::new_t900(
-            crate::firmware::load_pointread(&root, &crate::model::MODEL_T900, None).unwrap(),
-        )
+        let mut machine = Machine::new_t900(crate::firmware::calibrated_reader(
+            &root,
+            &crate::model::MODEL_T900,
+        ))
         .unwrap();
         let mut pcm = Vec::new();
         let mut captured = 0usize;

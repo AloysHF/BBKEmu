@@ -2,7 +2,7 @@
 //! panel.
 //!
 //! ```bash
-//! BBK7980_NOR=path/syscode.bin BBK7980_NAND=path/nand.bin \
+//! BBK7980_NOR=path/nor.bin BBK7980_NAND=path/nand.bin \
 //!   cargo run -p bbkemu-core --release --example bbk7980_boot -- 600 out.png
 //! ```
 //!

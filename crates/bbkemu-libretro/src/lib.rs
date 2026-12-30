@@ -602,7 +602,7 @@ fn load_firmware(emu: &mut Emulator, model: &BbkModel) -> Result<(), String> {
 fn load_firmware_7980() -> Result<bbkemu_core::firmware::Firmware7980, String> {
     let root = firmware_root().ok_or_else(|| {
         "the frontend did not report a system directory\n\
-         Copy syscode.bin into <system>/bbkemu/7980."
+         Copy nor.bin into <system>/bbkemu/7980."
             .to_owned()
     })?;
     firmware::load_7980(&root)
@@ -1242,7 +1242,7 @@ pub unsafe extern "C" fn retro_load_game(info: *const RetroGameInfo) -> bool {
                 let loaded = firmware_root()
                     .ok_or_else(|| {
                         "the frontend did not report a system directory\n\
-                         Copy A100.ROM, FLASH.ROM and RAM.ROM into <system>/bbkemu/A100."
+                         Copy rom.bin, flash.bin and ram.bin into <system>/bbkemu/A100."
                             .to_owned()
                     })
                     .and_then(|dir| firmware::load_a100(&dir));
@@ -2533,9 +2533,16 @@ mod model_scan_tests {
             .split('|')
             .collect();
         assert_eq!(option["values"], serde_json::json!(choices));
+        let mut expected = std::collections::BTreeSet::new();
+        for model in choices.iter().copied().chain(["shared"]) {
+            for spec in firmware::layout::files(model) {
+                expected.insert(format!("bbkemu/{model}/{}", spec.name));
+            }
+        }
         let mut folders = std::collections::BTreeSet::new();
         for file in profile["firmware"].as_array().unwrap() {
             let path = file["file"].as_str().unwrap();
+            assert!(expected.remove(path), "Unexpected firmware {path}");
             let parts: Vec<_> = path.split('/').collect();
             assert_eq!(
                 parts.len(),
@@ -2543,8 +2550,17 @@ mod model_scan_tests {
                 "RetroDroid groups by immediate parent: {path}"
             );
             assert_eq!(parts[0], "bbkemu");
-            folders.insert(parts[1]);
+            if parts[1] != "shared" {
+                folders.insert(parts[1]);
+            }
+            assert!(
+                include_str!("../bbkemu_libretro.info")
+                    .lines()
+                    .any(|l| l.ends_with(&format!("_path = \"{path}\""))),
+                "{path}"
+            );
         }
+        assert!(expected.is_empty(), "Missing firmware {expected:?}");
         assert_eq!(folders, choices.into_iter().collect());
     }
 

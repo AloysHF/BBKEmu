@@ -146,3 +146,5 @@ The output bundle is written to `out/bbkemu-emulatorjs.zip`.
 - Core diagnostics go to `stderr`, which EmulatorJS forwards to the browser
   console. The libretro log callback is C-variadic and cannot be called from
   wasm, so the core does not use it on this target.
+
+For optional A-series speech, include `bbkemu/shared/speech.pcm` and the [matching ROMs](Firmware.md) in the firmware archive.

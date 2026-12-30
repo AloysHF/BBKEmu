@@ -21,7 +21,6 @@ pub mod lcd;
 pub mod machine;
 pub mod memory;
 pub mod model;
-mod recovery;
 pub mod s1c33;
 pub mod save;
 

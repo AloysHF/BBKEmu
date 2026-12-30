@@ -27,7 +27,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Fullscreen, Window, WindowId};
 
-/// Flash image kept next to the firmware: the dictionary's own memory.
+/// Flash image kept in the device save directory: the dictionary's own memory.
 const FLASH_IMAGE: &str = "flash.bin";
 /// Emulator save state for dictionary mode.
 const STATE_FILE: &str = "state.sav";
@@ -46,10 +46,6 @@ struct Cli {
     #[arg(long, value_name = "DIR", default_value = "system")]
     system_dir: PathBuf,
 
-    /// Export a recovery model to DIR/<model> for RetroDroid and exit
-    #[arg(long, value_name = "DIR", conflicts_with = "game")]
-    export_retrodroid: Option<PathBuf>,
-
     /// Display scale factor
     #[arg(short, long, default_value = "4", value_parser = clap::value_parser!(u32).range(1..=16))]
     scale: u32,
@@ -63,16 +59,16 @@ struct Cli {
     #[arg(short, long, default_value = "4980")]
     model: String,
 
-    /// Save NAND and point-reading disk/settings changes in this directory
+    /// Save device data under DIR/bbkemu/<model> (default: saves beside the system directory)
     #[arg(long, value_name = "DIR")]
-    nand_save: Option<PathBuf>,
+    save_dir: Option<PathBuf>,
 
     /// Import a file to drive A in the point-reading save overlay and exit
-    #[arg(long, requires="nand_save",conflicts_with_all=["game","list_books","frames","screenshot","export_retrodroid"])]
+    #[arg(long, conflicts_with_all=["game","list_books","frames","screenshot"])]
     import_book: Option<PathBuf>,
 
     /// List files at the root of the point-reading book volume and exit
-    #[arg(long,conflicts_with_all=["game","frames","screenshot","export_retrodroid"])]
+    #[arg(long,conflicts_with_all=["game","frames","screenshot"])]
     list_books: bool,
 
     /// Allow the T800/T900 firmware to record from the default microphone
@@ -151,6 +147,25 @@ fn log_builder(level: log::LevelFilter, rust_log: Option<&str>) -> env_logger::B
     builder
 }
 
+fn prepare_save_dir(system: &Path, dir: &Path) -> Result<()> {
+    let bios = system.join(firmware::CORE_DIR).canonicalize()?;
+    // Resolve existing parents before creating anything under a user-selected path.
+    let parent = dir
+        .ancestors()
+        .find(|p| p.exists())
+        .unwrap_or(Path::new("."));
+    anyhow::ensure!(
+        !parent.canonicalize()?.starts_with(&bios),
+        "Save directory overlaps firmware"
+    );
+    fs::create_dir_all(dir)?;
+    anyhow::ensure!(
+        !dir.canonicalize()?.starts_with(bios),
+        "Save directory overlaps firmware"
+    );
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
 
@@ -172,18 +187,27 @@ fn main() -> Result<()> {
             cli.model
         )
     })?;
+    let save_root = cli
+        .save_dir
+        .clone()
+        .unwrap_or_else(|| cli.system_dir.with_file_name("saves"));
+    let model_dir = save_root.join(firmware::CORE_DIR).join(bbk_model.id);
+    if cli.game.is_none()
+        && !bbk_model.is_shell_only()
+        && firmware::firmware_dir(&cli.system_dir, bbk_model).is_some()
+        && (bbk_model.is_s1c33()
+            || bbk_model.is_pointread()
+            || matches!(bbk_model.id, "4980" | "4988" | "5980" | "A100"))
+    {
+        prepare_save_dir(&cli.system_dir, &model_dir)?;
+    }
     if cli.list_books || cli.import_book.is_some() {
         return books::run(
             &cli.system_dir,
-            cli.nand_save.as_deref(),
+            Some(&save_root),
             bbk_model,
             cli.import_book.as_deref(),
         );
-    }
-    if let Some(out) = &cli.export_retrodroid {
-        firmware::export_retrodroid(&cli.system_dir, bbk_model, out).map_err(anyhow::Error::msg)?;
-        log::info!("Exported firmware to {}", out.join(bbk_model.id).display());
-        return Ok(());
     }
     if bbk_model.is_shell_only() {
         anyhow::ensure!(
@@ -215,19 +239,26 @@ fn main() -> Result<()> {
         }
         let loaded = firmware::load_a100(&cli.system_dir)
             .map_err(|error| anyhow::anyhow!("{}: {error}", bbk_model.name))?;
-        let model_dir = firmware::firmware_dir(&cli.system_dir, bbk_model)
-            .ok_or_else(|| anyhow::anyhow!("{}: firmware directory not found", bbk_model.name))?;
+        let flash_path = model_dir.join(FLASH_IMAGE);
+        let flash = match fs::read(&flash_path) {
+            Ok(data) => {
+                anyhow::ensure!(data.len() == loaded.flash.len(), "Invalid A100 save size");
+                data
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => loaded.flash,
+            Err(e) => return Err(e.into()),
+        };
         log::info!(
             "Firmware: {} bytes ROM, {} bytes flash, {} bytes RAM",
             loaded.rom.len(),
-            loaded.flash.len(),
+            flash.len(),
             loaded.ram.len()
         );
         (
-            Machine::new_a100(loaded.rom, loaded.flash, loaded.ram),
+            Machine::new_a100(loaded.rom, flash, loaded.ram),
             PathBuf::new(),
             // The chip keeps the firmware's own changes between sessions.
-            Some(model_dir.join(firmware::FLASH_A100)),
+            Some(flash_path),
         )
     } else if bbk_model.id == "9688" {
         if cli.game.is_some() {
@@ -252,8 +283,8 @@ fn main() -> Result<()> {
             anyhow::bail!("{} takes no GAME argument", bbk_model.name)
         }
         let image = firmware::load_s1c33(&cli.system_dir, bbk_model).map_err(anyhow::Error::msg)?;
-        let (board, path) = Machine::boot_s1c33(bbk_model, image, cli.nand_save.as_deref())
-            .map_err(anyhow::Error::msg)?;
+        let (board, path) =
+            Machine::boot_s1c33(bbk_model, image, Some(&model_dir)).map_err(anyhow::Error::msg)?;
         (board, PathBuf::new(), path)
     } else if is_pointread {
         if cli.game.is_some() {
@@ -264,9 +295,9 @@ fn main() -> Result<()> {
             );
         }
         let board = if bbk_model.id == model::MODEL_T800.id {
-            Machine::boot_t800(&cli.system_dir, cli.nand_save.as_deref())
+            Machine::boot_t800(&cli.system_dir, Some(&save_root))
         } else {
-            Machine::boot_t900(&cli.system_dir, cli.nand_save.as_deref())
+            Machine::boot_t900(&cli.system_dir, Some(&save_root))
         }
         .map_err(|error| anyhow::anyhow!("{}: {error}", bbk_model.name))?;
         (board, PathBuf::new(), None)
@@ -358,10 +389,6 @@ fn main() -> Result<()> {
                 (game.with_extension("sav"), None)
             }
             None => {
-                let model_dir =
-                    firmware::firmware_dir(&cli.system_dir, bbk_model).ok_or_else(|| {
-                        anyhow::anyhow!("{}: firmware directory not found", bbk_model.name)
-                    })?;
                 let flash_path = model_dir.join(FLASH_IMAGE);
                 // The chip keeps whatever the last session left in it; a
                 // machine that has never run boots from a blank, erased chip

@@ -49,18 +49,17 @@ error. The standalone app also offers [shell previews](docs/Standalone-Emulator.
 for models without an emulated board.
 
 - **4.BIN** — Four 4 MiB dictionary banks in a single 16 MiB file, required for 5980 and for dictionary lookup on 4980/4988
-- **A.BIN**, **C.BIN** and **speech.pcm** — [original dictionary recordings and playback setup](docs/9x88.md#a-series-speech)
+- **A.BIN**, **C.BIN** and **shared/speech.pcm** — [original dictionary recordings and playback setup](docs/9x88.md#a-series-speech)
 - **8.BIN** — Font ROM (2 MiB), A-series
 - **E.BIN** — OS ROM (2 MiB), A-series
-- **系统/** — complete 6988 system directory from the installation CD
-- **syscode.bin** — NOR firmware (512 KiB), 7980
+- **nor.bin** — NOR firmware (512 KiB), 7980
 - **nand.bin** — NAND image (optional), 7980
 - **nand.bin** — NAND image (528 MiB, whole system), 9588 / 9388
-- **A100.ROM** — Program ROM (8 MiB), A100
-- **FLASH.ROM** — Flash image (2 MiB), A100
-- **RAM.ROM** — Initial RAM image (32 KiB), A100
+- **rom.bin** — Program ROM (8 MiB), A100
+- **flash.bin** — Flash image (2 MiB), A100
+- **ram.bin** — Initial RAM image (32 KiB), A100
 - **sec0_kernel.bin, sec1_mplayer.bin, sec2_engine.bin** — linked kernel and overlays, T800 / T900
-- **disk_*.img, sysinfo.bin** — optional FAT16 book volumes and settings block, T800 / T900
+- **disk_*.img** — optional FAT16 book volumes, T800 / T900
 
 These files are not distributed with the emulator and must be obtained
 separately. Every frontend reads them from the same fixed location below its
@@ -69,6 +68,7 @@ system directory, with strictly case-sensitive names:
 ```
 system/
 └── bbkemu/
+    ├── shared/speech.pcm   (optional)
     ├── 4980/
     │   ├── 8.BIN
     │   └── E.BIN
@@ -80,44 +80,41 @@ system/
     │   ├── 8.BIN
     │   └── E.BIN
     ├── 7980/
-    │   ├── syscode.bin
+    │   ├── nor.bin
     │   └── nand.bin     (optional; a blank chip is formatted on boot)
-    ├── 6988/系统/数据/kernel.bin
-    ├── 6988/系统/程序/
-    ├── 9188/9188_OS2.abs
-    ├── 9188/系统恢复目录/
+    ├── 6988/nand.bin
+    ├── 9188/kernel.bin
+    ├── 9188/disk.img
     ├── 9288/nand.bin
     ├── 9288S/nand.bin
     ├── 9288T/nand.bin
-    ├── 9288T/系统恢复目录/系统/  (optional V1.5 applications and data)
-    ├── 9688/底层升级4740/C100.bin
-    ├── 9688/系统数据/
+    ├── 9688/kernel.bin
+    ├── 9688/nand.bin
     ├── 9588/
     │   └── nand.bin
     ├── 9388/
     │   └── nand.bin
     ├── A100/
-    │   ├── A100.ROM
-    │   ├── FLASH.ROM
-    │   └── RAM.ROM
+    │   ├── rom.bin
+    │   ├── flash.bin
+    │   └── ram.bin
     ├── T800/
     │   ├── sec0_kernel.bin
     │   ├── sec1_mplayer.bin
     │   ├── sec2_engine.bin
-    │   ├── sysinfo.bin      (optional)
     │   └── disk_*.img       (optional)
     └── T900/
         ├── sec0_kernel.bin
         ├── sec1_mplayer.bin
         ├── sec2_engine.bin
-        ├── sysinfo.bin      (optional)
         └── disk_*.img       (optional)
 ```
 
 The model is selected with `--model` (standalone), the `bbkemu_model` core
 option (RetroArch, RetroDroid) or the firmware archive layout (EmulatorJS).
-For RetroDroid, use `--export-retrodroid DIR` to prepare the 6988, 9188
-or 9688 recovery files. See [Android firmware setup](docs/Android-Libretro-Core.md#firmware-setup).
+See the [firmware migration and packing guide](docs/Firmware.md) for the source-only ROM tool, shared speech bank and save paths. All frontends use the same image names.
+
+Device saves default to `saves/bbkemu/<model>/` beside the system directory. Override the root with `--save-dir DIR`. Move existing dictionary flash, states and point-reader settings here. GAM states stay beside the game.
 
 The A-series runs `.gam` game cards. The A100, 6988, 7980, 9188, 9288, 9288S, 9288T, 9688, 9588, 9388, T800 and T900 have no card slot:
 they boot their own firmware and load their applications from the firmware
@@ -162,20 +159,20 @@ bbk-emu game.gam --frames 100 --output screenshot.png
 # No game: boot the stock firmware as the dictionary it is
 bbk-emu --system-dir /path/to/system --model 4988
 
-# A100 下载王 firmware (A100.ROM, FLASH.ROM and RAM.ROM in bbkemu/A100/)
+# A100 下载王 firmware (rom.bin, flash.bin and ram.bin in bbkemu/A100/)
 bbk-emu --system-dir /path/to/system --model A100
 
 # The 7980 study machine boots its own firmware (no game card)
 bbk-emu --system-dir /path/to/system --model 7980
 
-# Boot the 6988 with the installation CD files
-bbk-emu --system-dir /path/to/system --model 6988 --nand-save saves
+# Boot the 6988 with the packed CD image
+bbk-emu --system-dir /path/to/system --model 6988 --save-dir saves
 
-# Start the 9688 with its extracted recovery package
+# Start the 9688 with its packed recovery images
 bbk-emu --system-dir /path/to/system --model 9688
 
 # Boot the 9288 and keep modified NAND blocks in a separate directory
-bbk-emu --system-dir /path/to/system --model 9288 --nand-save saves
+bbk-emu --system-dir /path/to/system --model 9288 --save-dir saves
 
 # The 9588 dictionary boots its NAND image (no game card)
 bbk-emu --system-dir /path/to/system --model 9588
@@ -185,11 +182,11 @@ bbk-emu --system-dir /path/to/system --model 9388
 
 # The T800 and T900 point-reading pens boot their linked firmware
 bbk-emu --system-dir /path/to/system --model T800
-bbk-emu --system-dir /path/to/system --model T900 --nand-save saves --microphone
+bbk-emu --system-dir /path/to/system --model T900 --save-dir saves --microphone
 
 # With the emulator closed, import a book into the save overlay and list drive A
-bbk-emu --system-dir /path/to/system --model T900 --nand-save saves --import-book "English.bin"
-bbk-emu --system-dir /path/to/system --model T900 --nand-save saves --list-books
+bbk-emu --system-dir /path/to/system --model T900 --save-dir saves --import-book "English.bin"
+bbk-emu --system-dir /path/to/system --model T900 --save-dir saves --list-books
 ```
 
 **Keyboard shortcuts:** `F1` Power off/on | `F5` Save state | `F8` Load state | `F12` Screenshot | `Escape` Exit
@@ -360,7 +357,7 @@ crates/
 ├── bbkemu-libretro/           # libretro cdylib (-> bbkemu_libretro.{dll,so,dylib})
 │   └── src/
 │       └── lib.rs             # libretro API implementation
-└── bbkemu-rom-analyzer/       # ROM analysis tool
+└── bbkemu-rom-tool/       # ROM analysis tool
     └── src/
         └── main.rs            # OS ROM analyzer
 ```
