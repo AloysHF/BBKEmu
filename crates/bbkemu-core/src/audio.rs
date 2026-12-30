@@ -1,7 +1,11 @@
 //! Audio emulation
 
 mod pcm;
+pub(crate) mod speech;
 pub use pcm::PcmResampler;
+
+/// Output rate every frontend mixes at.
+pub const AUDIO_SAMPLE_RATE: u32 = 44_100;
 
 /// Audio channel state
 pub struct AudioChannel {
@@ -19,6 +23,7 @@ pub struct AudioChannel {
 pub struct Audio {
     /// Sample rate
     sample_rate: u32,
+    pub(crate) speech: Option<speech::Bank>,
     /// Tone channel
     tone: AudioChannel,
     /// Output buffer
@@ -29,6 +34,7 @@ impl Audio {
     pub fn new(sample_rate: u32) -> Self {
         Self {
             sample_rate,
+            speech: None,
             tone: AudioChannel {
                 frequency: 0,
                 duration: 0,
@@ -49,6 +55,9 @@ impl Audio {
 
     /// Stop all sound
     pub fn stop(&mut self) {
+        if let Some(bank) = &mut self.speech {
+            bank.stop();
+        }
         self.tone.active = false;
         self.tone.duration = 0;
     }

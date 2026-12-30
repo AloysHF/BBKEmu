@@ -1,11 +1,16 @@
 //! 9188 big-endian MIPS board with a small-page NAND on the external bus.
+use crate::audio::{PcmResampler, AUDIO_SAMPLE_RATE};
 use crate::bbk9588::{
     bus::{Bus, Device},
     cpu::Cpu,
 };
 use crate::input::BbkKey;
 use crate::lcd::{Frame, Geometry};
-use std::{cell::Cell, collections::BTreeMap, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::{BTreeMap, VecDeque},
+    rc::Rc,
+};
 
 const PAGE: usize = 528;
 const PAGES: usize = 8192 * 32;
@@ -127,8 +132,66 @@ impl Device for Nand {
     }
 }
 
+// The V1.12 dictionary programs a 32 kHz output and refills 30 stereo
+// words per interrupt. The initial transfer primes the FIFO with 32 words.
+const PCM_CONTROL: u32 = 0x140;
+const PCM_DATA: u32 = 0x144;
+const PCM_IRQ: u32 = 15;
+const PCM_DEPTH: usize = 32;
+const PCM_RATE: u32 = 32_000;
+// Advance at most one sample per slice to service the FIFO at its threshold.
+const SLICES: u32 = 600;
+const IP7_MASK: u32 = 0x3c;
+
 #[derive(Default)]
-struct Input {
+struct Playback {
+    fifo: VecDeque<i16>,
+    enabled: bool,
+    irq_enabled: bool,
+    phase: u32,
+    pcm: PcmResampler,
+}
+
+impl Playback {
+    fn write(&mut self, offset: u32, value: u32) {
+        match offset {
+            PCM_CONTROL => {
+                self.enabled = value & 0x30 == 0x30;
+                if value == 0 {
+                    self.fifo.clear();
+                    self.phase = 0;
+                }
+            }
+            PCM_DATA if self.fifo.len() < PCM_DEPTH => {
+                let left = (value >> 16) as i16;
+                let right = value as i16;
+                self.fifo
+                    .push_back(((i32::from(left) + i32::from(right)) / 2) as i16);
+            }
+            // Interrupt source 17 is routed to the CPU's IP7 input.
+            IP7_MASK => self.irq_enabled = value & (1 << 17) != 0,
+            _ => {}
+        }
+    }
+
+    fn advance(&mut self) -> bool {
+        if !self.enabled {
+            return false;
+        }
+        self.phase += PCM_RATE;
+        if self.phase >= 60 * SLICES {
+            self.phase -= 60 * SLICES;
+            let sample = self.fifo.pop_front().unwrap_or(0);
+            self.pcm.push(&[sample], PCM_RATE, 1);
+        }
+        self.irq_enabled && self.fifo.len() <= 2
+    }
+}
+
+#[derive(Default)]
+struct Signals {
+    playback: RefCell<Playback>,
+    audio_ack: Cell<bool>,
     key: Cell<Option<u8>>,
     timer: Cell<bool>,
     key_irq: Cell<bool>,
@@ -151,6 +214,7 @@ fn contact(key: BbkKey) -> Option<u8> {
         Del => 37,
         Exit => 38,
         HomeMenu => 49,
+        Spk => 50,
         Up => 47,
         Down => 56,
         Left => 46,
@@ -162,22 +226,22 @@ fn contact(key: BbkKey) -> Option<u8> {
 }
 
 struct Registers {
-    input: Rc<Input>,
+    signals: Rc<Signals>,
     data: Vec<u8>,
     pins: Rc<Cell<u8>>,
 }
 impl Device for Registers {
     fn read(&mut self, offset: u32, size: u32) -> u32 {
-        if offset == 0x6c && self.input.timer.replace(false) {
+        if offset == 0x6c && self.signals.timer.replace(false) {
             return 1 << 18;
         }
-        if offset == 0x20 && self.input.key_irq.replace(false) {
+        if offset == 0x20 && self.signals.key_irq.replace(false) {
             self.data[0x20] |= 1;
         }
         // The firmware samples an active-low modifier alongside the matrix.
         self.data[0xb3] |= 0x80;
         self.data[0xa7] |= 15;
-        if let Some(code) = self.input.key.get() {
+        if let Some(code) = self.signals.key.get() {
             // The four sense lines span three active-low row latches.
             let (port, bit) = match code & 15 {
                 r @ 0..=5 => (0xb7, r),
@@ -205,13 +269,20 @@ impl Device for Registers {
         {
             *dst = *src;
         }
+        // Byte stores to the high control byte acknowledge the interrupt.
+        if offset == PCM_CONTROL || offset == PCM_DATA {
+            self.signals.audio_ack.set(true);
+        }
+        if size == 4 && matches!(offset, PCM_CONTROL | PCM_DATA | IP7_MASK) {
+            self.signals.playback.borrow_mut().write(offset, value);
+        }
         self.pins.set(self.data[0xa3]);
     }
 }
 
 pub struct Machine {
     pub cpu: Cpu,
-    input: Rc<Input>,
+    signals: Rc<Signals>,
     pub frames: u64,
     bus: Bus,
 }
@@ -229,13 +300,13 @@ impl Machine {
         let mut bus = Bus::new();
         bus.big_endian = true;
         bus.load_phys(0x10000, &image);
-        let input = Rc::new(Input::default());
+        let signals = Rc::new(Signals::default());
         let pins = Rc::new(Cell::new(1));
         bus.map_device(
             0x1fbf0000,
             65536,
             Box::new(Registers {
-                input: input.clone(),
+                signals: signals.clone(),
                 pins: pins.clone(),
                 data: vec![0; 65536],
             }),
@@ -244,7 +315,7 @@ impl Machine {
         let mut cpu = Cpu::new(0x80010004);
         cpu.cp0.legacy = true;
         Ok(Self {
-            input,
+            signals,
             frames: 0,
             cpu,
             bus,
@@ -252,34 +323,50 @@ impl Machine {
     }
     pub fn set_key(&self, key: Option<BbkKey>) {
         let key = key.and_then(contact);
-        if self.input.key.replace(key) != key && key.is_some() {
-            self.input.key_irq.set(true)
+        if self.signals.key.replace(key) != key && key.is_some() {
+            self.signals.key_irq.set(true)
         }
     }
     pub fn run_frame(&mut self) {
         self.frames += 1;
         if self.cpu.cp0.status() & 0x400 != 0 {
-            self.input.timer.set(true);
+            self.signals.timer.set(true);
             self.cpu.cp0.set_irq(10);
         }
-        if self.input.key_irq.get() {
+        if self.signals.key_irq.get() {
             self.cpu.cp0.set_irq(11);
         }
 
-        for _ in 0..FRAME_STEPS {
-            if !self.input.timer.get() {
-                self.cpu.cp0.clear_irq(10)
+        // Keep the FIFO clock running even while the CPU waits for an IRQ.
+        for _ in 0..SLICES {
+            if self.signals.playback.borrow_mut().advance() {
+                self.cpu.cp0.set_irq(PCM_IRQ);
             }
-            if !self.input.key_irq.get() {
-                self.cpu.cp0.clear_irq(11)
+            for _ in 0..FRAME_STEPS / u64::from(SLICES) {
+                if !self.signals.timer.get() {
+                    self.cpu.cp0.clear_irq(10)
+                }
+                if !self.signals.key_irq.get() {
+                    self.cpu.cp0.clear_irq(11)
+                }
+                if self.cpu.halted || self.cpu.cp0.wait_blocks() {
+                    break;
+                }
+                self.cpu.step(&mut self.bus);
+                self.cpu.cp0.tick();
+                if self.signals.audio_ack.replace(false) {
+                    self.cpu.cp0.clear_irq(PCM_IRQ);
+                }
             }
-            if self.cpu.halted || self.cpu.cp0.wait_blocks() {
-                break;
-            }
-            self.cpu.step(&mut self.bus);
-            self.cpu.cp0.tick();
         }
     }
+    pub fn mix_audio(&mut self, out: &mut [f32]) {
+        let mut playback = self.signals.playback.borrow_mut();
+        for sample in out {
+            *sample = playback.pcm.next_frame(AUDIO_SAMPLE_RATE)[0];
+        }
+    }
+
     pub fn frame(&self) -> Frame {
         let pixels = (0..320 * 240)
             .map(|i| (self.bus.ram[LCD + ((i / 4) ^ 3)] >> (6 - 2 * (i % 4))) & 3)
@@ -292,9 +379,31 @@ impl Machine {
 mod tests {
     use super::*;
     #[test]
+    fn dictionary_fifo_refills_after_thirty_words() {
+        let mut playback = Playback::default();
+        playback.write(IP7_MASK, 1 << 17);
+        for _ in 0..=PCM_DEPTH {
+            playback.write(PCM_DATA, 0x8000_0000);
+        }
+        assert_eq!(playback.fifo.len(), PCM_DEPTH);
+        assert!(!playback.advance());
+        playback.write(PCM_CONTROL, 0xc042_0071);
+        for _ in 0..60 * SLICES {
+            if playback.advance() {
+                assert_eq!(playback.fifo.len(), 2);
+                for _ in 0..30 {
+                    playback.write(PCM_DATA, 0x8000_0000);
+                }
+            }
+        }
+        assert_eq!(playback.pcm.queued_frames(), PCM_RATE as usize);
+        assert_eq!(playback.pcm.next_frame(PCM_RATE)[0], -0.5);
+    }
+
+    #[test]
     fn desktop_keys_scan_with_the_modifier_released() {
         let mut regs = Registers {
-            input: Rc::new(Input::default()),
+            signals: Rc::new(Signals::default()),
             data: vec![0; 256],
             pins: Rc::new(Cell::new(0)),
         };
@@ -414,11 +523,29 @@ mod tests {
             m.run_frame();
         }
         let dictionary = m.frame();
-        // The Longman title and logo occupy the right half of the input screen.
+        // The Longman title and logo occupy the right half of the signals screen.
         let ink: usize = dictionary.pixels[80 * 320..180 * 320]
             .iter()
             .map(|&p| p as usize)
             .sum();
         assert_eq!(ink, 31787);
+
+        let mut audible = 0;
+        for key in [BbkKey::A, BbkKey::Enter, BbkKey::Spk] {
+            m.key_down(key);
+            for frame in 0..90 {
+                if frame == 11 {
+                    m.key_up();
+                }
+                m.run_frame();
+                let mut block = [0.0; 735];
+                m.mix_audio(&mut block);
+                if block.iter().any(|sample| sample.abs() > 0.01) {
+                    assert_eq!(key, BbkKey::Spk);
+                    audible += 1;
+                }
+            }
+        }
+        assert!(audible >= 10, "expected sustained word pronunciation");
     }
 }

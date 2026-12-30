@@ -68,7 +68,7 @@ platform-specific installation requirements:
 ## Supported Features
 
 - ✅ Video output (RGB565 pixel format)
-- ✅ Audio output (tone generation)
+- ✅ Audio output (7980 PSG, S1C33 WAV, 9188 PCM, JZ4740 AIC, T800/T900 PCM)
 - ✅ RetroPad input handling
 - ✅ `.gam` content loading
 - ✅ Save states
@@ -119,9 +119,14 @@ file is refused, since it has no card slot). Its flash changes are saved to
 `bbkemu_A100.flash` in the frontend save directory and restored on the next
 load.
 
-Only video and input are wired up for the 7980 and the A100 so far: save
-states, cheats, audio and the CPU/timer rate options apply to the A-series
-only.
+The 7980, 9188, S1C33 dictionaries and 9388/9588/9688 send the same
+44.1 kHz mono signal to both channels. T800 and T900 preserve stereo when
+available. The core uses the batch callback when available and otherwise sends
+individual stereo pairs. On 6988, 9188 and 9288, open a dictionary entry and
+click 发音 on the shell. For 9288S use the on-screen speaker. The 9288T needs
+[recovery files](9x88.md#9288t). See [A-series speech](9x88.md#a-series-speech)
+for the optional PCM bank. A100 audio is unavailable. Save states,
+cheats and the CPU/timer rate options apply to the A-series only.
 
 For the 6988, copy the entire [CD system directory](9x88.md#6988) to
 `system/bbkemu/6988/系统/`, select 6988 and start without content.
@@ -157,10 +162,10 @@ audio is buffered for 20 ms at the start of each clip, resampled to
 44.1 kHz stereo and sent through the libretro audio callback.
 
 The 9588 and 9388 select `system/bbkemu/9588/nand.bin` or
-`system/bbkemu/9388/nand.bin` and boot that image on their shared JZ4740 board;
+`system/bbkemu/9388/nand.bin` and boot that image on their respective MIPS boards;
 they start without content as well as with a supplied NAND dump. They likewise
-have video and input only so far: no save states, cheats, audio or CPU/timer
-rate options.
+have no save states, cheats or CPU/timer rate options; their AIC audio plays
+through the same stream.
 
 Which 7980 titles exist is decided by the NAND image. A stock chip carries the
 built-in programs but not the dictionaries, so the dictionary entries answer

@@ -1051,6 +1051,24 @@ mod tests {
     }
 
     #[test]
+    fn pronunciation_keys_send_the_speaker_code() {
+        use bbkemu_core::model::{MODEL_6988, MODEL_9288, MODEL_9288T};
+        for (model, x, y) in [
+            (&MODEL_6988, 110, 1140),
+            (&MODEL_9288, 267, 1247),
+            (&MODEL_9288T, 1043, 883),
+        ] {
+            let skin = DeviceSkin::code(model, 2).unwrap();
+            assert_eq!(
+                skin.hit_test_code(skin.scale_x(x), skin.scale_y(y)),
+                Some(BbkKey::Spk as u8),
+                "{}",
+                model.id
+            );
+        }
+    }
+
+    #[test]
     fn dictionary_shortcuts_5980_send_the_firmware_key_codes() {
         let skin = DeviceSkin::code(&bbkemu_core::model::MODEL_5980, 2).unwrap();
         for (x, code) in [(410, 2), (518, 3), (626, 4), (733, 5)] {

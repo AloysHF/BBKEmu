@@ -25,6 +25,7 @@
 
 use mos6502::memory::Bus;
 
+use crate::bbk7980::audio::Psg;
 use crate::bbk7980::nand::Nand;
 
 /// Size of the NOR flash that holds the firmware.
@@ -137,6 +138,7 @@ pub struct Memory7980 {
     uart_busy: bool,
     next_rx: u64,
     next_tx: u64,
+    audio: Psg,
 }
 
 impl Memory7980 {
@@ -163,6 +165,7 @@ impl Memory7980 {
             uart_busy: false,
             next_rx: 0,
             next_tx: 0,
+            audio: Psg::new(),
         };
         let len = nor.len().min(NOR_SIZE);
         board.nor[..len].copy_from_slice(&nor[..len]);
@@ -193,6 +196,17 @@ impl Memory7980 {
         // the stock boot code finds it set and turns the panel on itself.
         self.io[register::LCD_CONTROL as usize] = 0x80;
         self.next_lcd = 0;
+        self.audio.reset();
+    }
+
+    /// Mix one block of the board's tone output at 44.1 kHz mono.
+    pub fn mix_audio(&mut self, out: &mut [f32]) {
+        self.audio.mix(out);
+    }
+
+    /// Number of generated samples waiting to be mixed.
+    pub fn audio_queued(&self) -> usize {
+        self.audio.queued_frames()
     }
 
     /// The firmware currently installed.
@@ -461,6 +475,8 @@ impl Memory7980 {
                 self.request_irq(irq::LCD);
             }
         }
+
+        self.audio.sync(self.clocks, &self.io);
     }
 
     /// Run a DMA transfer. The count register holds the low byte that starts
@@ -533,6 +549,15 @@ impl Memory7980 {
     /// Write one byte to the CPU's address space.
     pub fn write(&mut self, addr: u16, value: u8) {
         if addr < IO_SIZE as u16 {
+            // Catch the generator up before a tone register changes so the
+            // waveform stays continuous across the write.
+            let tone_register = (0x10..=0x14).contains(&addr)
+                || addr == register::TONE_CONTROL
+                || addr == register::TONE_VOLUME;
+            if tone_register {
+                self.audio.sync(self.clocks, &self.io);
+            }
+            let previous = self.io[addr as usize];
             match addr {
                 0x3C | 0x3D => {
                     self.io[addr as usize] &= value;
@@ -553,6 +578,9 @@ impl Memory7980 {
                 _ => {}
             }
             self.io[addr as usize] = value;
+            if addr == register::TONE_CONTROL {
+                self.audio.enable_changed(previous, value);
+            }
             if addr == register::DMA_COUNT {
                 self.dma(value);
             }

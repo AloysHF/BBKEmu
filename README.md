@@ -25,7 +25,7 @@ BBK (步步高) electronic dictionary game emulator written in Rust. Plays `.gam
 - **LCD display** — 159×96 monochrome framebuffer with ghosting effects
 - **Device display** — code-drawn A4980 shell with live LCD and clickable keys (`--lcd-only` shows the LCD alone)
 - **Keyboard input** — model-specific keyboard matrices and front-panel buttons
-- **Audio system** — tone generation with configurable frequency and duration
+- **Audio system** — [A-series dictionary recordings](docs/9x88.md#a-series-speech), 7980 dual-channel PSG, S1C33 WAV decoding, 9188 dictionary PCM and JZ4740 AIC playback at 44.1 kHz, plus stereo PCM on T800 and T900
 - **GAM file support** — loads BBK game files with automatic header parsing
 - **Multiple models** — supports the BBK A4980, A4988 and 5980 dictionaries, the 7980 study machine, the A100 下载王 and the 6988, 9188, 9288, 9288S, 9288T, 9688, 9588 and 9388 dictionaries, and the T800 and T900 point-reading pens
 - **5980** — [Longman dictionary lookup](docs/Standalone-Emulator.md#the-5980-dictionary), clickable device keys and GAM cards
@@ -35,7 +35,7 @@ BBK (步步高) electronic dictionary game emulator written in Rust. Plays `.gam
 - **6988** — S1C33 firmware, 240×160 grayscale LCD, keyboard and Longman dictionary lookup. See [CD setup](docs/9x88.md#6988).
 - **9188** — big-endian MIPS and MIPS16, four-shade LCD and FAT16 recovery data. Press 8 on the V1.12 desktop to open Entertainment. See [firmware setup](docs/9x88.md#9188).
 - **9288 / 9288S / 9288T** — S1C33L05, landscape and portrait grayscale LCDs, keyboard and touch input, NAND boot. The [9288T panel](docs/9x88.md#9288t) supports Shift combinations, separate page and arrow keys, LCD adjustments and power cycling. Empty tabs on a programmer dump need the [9288T recovery files](docs/9x88.md#9288t).
-- **9588 / 9388 dictionary** — JZ4740 (MIPS32) core, 528 MiB NAND image, 240×320 RGB565 colour panel, seven-key shell, booting the stock firmware through BootROM and U-Boot; each model has its own measured device skin
+- **9588 / 9388 dictionary** — JZ4740 (MIPS32) core, 528 MiB NAND image, 240×320 RGB565 colour panel, seven-key shell and a touch panel on the 9588, booting the stock firmware through BootROM and U-Boot; each model has its own measured device skin
 - **T800 / T900 point-reading pens** — XBurst (MIPS32) board at 336 MHz, portrait 240×320 and landscape 320×240 colour touch panels, keypad expander and key matrix, copy-on-write book volumes, photo-backed shells with clickable keys and book pages, calibrated 54×72 grids for both models, touch strokes, optional microphone input, buffered speech playback, T900 volume control and scheduled wake-up, automatic settings and pet saves, accelerated bitmap drawing and IPU frame conversion. See [firmware setup](docs/9x88.md#t800--t900).
 - **RetroArch integration** — libretro core for use with RetroArch frontend
 - **Browser support** — WebAssembly core for EmulatorJS, no install required
@@ -48,7 +48,8 @@ Emulated models require their own firmware. Missing firmware is a startup
 error. The standalone app also offers [shell previews](docs/Standalone-Emulator.md#shell-previews)
 for models without an emulated board.
 
-- **4.BIN** — Four 4 MiB dictionary banks in a single 16 MiB file, 5980 only
+- **4.BIN** — Four 4 MiB dictionary banks in a single 16 MiB file, required for 5980 and for dictionary lookup on 4980/4988
+- **A.BIN**, **C.BIN** and **speech.pcm** — [original dictionary recordings and playback setup](docs/9x88.md#a-series-speech)
 - **8.BIN** — Font ROM (2 MiB), A-series
 - **E.BIN** — OS ROM (2 MiB), A-series
 - **系统/** — complete 6988 system directory from the installation CD
@@ -236,7 +237,7 @@ setup and build instructions.
 #### Supported Features
 
 - ✅ Video output (RGB565 pixel format)
-- ✅ Audio output (tone generation)
+- ✅ Audio output (7980 PSG, S1C33 WAV, 9188 PCM, JZ4740 AIC, T800/T900 PCM)
 - ✅ Input handling (keyboard mapping)
 - ✅ Game loading (.gam files)
 - ✅ Save states
@@ -246,9 +247,11 @@ setup and build instructions.
 - ✅ SRAM support (flash memory)
 - ✅ Cheat codes support
 
-Selecting the A100, 6988, 7980, 9188, 9288, 9288S, 9288T, 9688, 9588, 9388, T800 or T900 in the model option gives video and input
-support. Save states, cheats, PSG audio and CPU/timer rate options are
-available on the A-series only.
+All selectable models support video and input. Dictionary pronunciation has been verified on the 4980, 4988, 5980, 6988, 9188, 9288, 9288S and 9288T.
+Open a word entry and use 发音 or the speaker icon. The 9288T needs the V1.5
+recovery files. A-series speech requires [additional data](docs/9x88.md#a-series-speech).
+The A100 has no audio model. T800 and T900 playback preserves stereo PCM. Save states,
+cheats and CPU/timer rate options are available on the A-series only.
 
 #### Core Options
 
@@ -340,7 +343,7 @@ crates/
 │       ├── memory.rs          # Memory bus with bank switching
 │       ├── lcd.rs             # Model-neutral panel frame (size + shades)
 │       ├── input.rs           # Keyboard input handling
-│       ├── audio.rs           # Audio tone generation and PCM resampling
+│       ├── audio.rs           # Audio tone generation and shared PCM resampler
 │       ├── font.rs            # Font rendering
 │       ├── font_data.rs       # Built-in font bitmap data
 │       ├── gam.rs             # GAM file loader and parser

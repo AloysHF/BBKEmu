@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use clap::Parser;
 
+use bbkemu_core::audio::AUDIO_SAMPLE_RATE;
 use bbkemu_core::input::BbkKey;
 use bbkemu_core::lcd::{Frame, LcdOrientation};
 use bbkemu_core::save::SaveState;
@@ -30,6 +31,8 @@ use winit::window::{Fullscreen, Window, WindowId};
 const FLASH_IMAGE: &str = "flash.bin";
 /// Emulator save state for dictionary mode.
 const STATE_FILE: &str = "state.sav";
+/// Mono samples mixed per 60 Hz video frame.
+const AUDIO_FRAMES_PER_VIDEO_FRAME: usize = (AUDIO_SAMPLE_RATE / 60) as usize;
 
 #[derive(Parser)]
 #[command(name = "bbkemu")]
@@ -388,6 +391,8 @@ fn main() -> Result<()> {
     if let Some(frames) = cli.frames {
         for _ in 0..frames {
             machine.run_frame();
+            let mut block = [0.0f32; AUDIO_FRAMES_PER_VIDEO_FRAME];
+            machine.mix_audio(&mut block);
         }
         let frame = machine.frame();
         save_png(
@@ -414,6 +419,8 @@ fn main() -> Result<()> {
         );
         for _ in 0..cli.screenshot_frames {
             machine.run_frame();
+            let mut block = [0.0f32; AUDIO_FRAMES_PER_VIDEO_FRAME];
+            machine.mix_audio(&mut block);
         }
         let frame = machine.frame();
         save_png(
@@ -558,7 +565,7 @@ impl App {
             audio: None,
             microphone_enabled: cli.microphone,
             microphone: None,
-            audio_buffer: Vec::new(),
+            audio_buffer: Vec::with_capacity(AUDIO_FRAMES_PER_VIDEO_FRAME),
         }
     }
 
@@ -683,7 +690,7 @@ impl App {
                 }),
             };
             if point.is_some() {
-                self.dragging_panel = self.model.is_pointread();
+                self.dragging_panel = true;
                 machine.set_touch(point);
                 return;
             }
@@ -850,16 +857,13 @@ impl ApplicationHandler for App {
                 return;
             }
         };
-        window.request_redraw();
-        if self.machine.is_some() && self.model.is_pointread() && self.audio.is_none() {
+        if self.machine.is_some() && self.audio.is_none() {
             match audio::AudioOutput::start(self.model.id == "T900") {
-                Ok(output) => {
-                    log::info!("Audio output started");
-                    self.audio = Some(output);
-                }
+                Ok(output) => self.audio = Some(output),
                 Err(error) => log::warn!("Audio output unavailable: {error}"),
             }
         }
+        window.request_redraw();
         self.window = Some(window);
         self.context = Some(context);
         self.surface = Some(surface);
@@ -1060,10 +1064,21 @@ impl ApplicationHandler for App {
                 self.microphone = None;
             }
             machine.run_frame();
-            if let Some(output) = &self.audio {
-                self.audio_buffer.clear();
-                if let Some((rate, channels)) = machine.take_audio(&mut self.audio_buffer) {
+            let mut block = [0.0f32; AUDIO_FRAMES_PER_VIDEO_FRAME];
+            self.audio_buffer.clear();
+            if let Some((rate, channels)) = machine.take_audio(&mut self.audio_buffer) {
+                if let Some(output) = &self.audio {
                     output.push(&self.audio_buffer, rate, channels);
+                }
+            } else {
+                machine.mix_audio(&mut block);
+                if let Some(output) = &self.audio {
+                    self.audio_buffer.extend(
+                        block
+                            .iter()
+                            .map(|&sample| (sample.clamp(-1.0, 1.0) * i16::MAX as f32) as i16),
+                    );
+                    output.push(&self.audio_buffer, AUDIO_SAMPLE_RATE, 1);
                 }
             }
             // A lesson often keeps the same LCD for several audio blocks.

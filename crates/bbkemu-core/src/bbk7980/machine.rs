@@ -138,6 +138,11 @@ impl Bbk7980 {
         lcd::capture(&mut self.cpu.memory)
     }
 
+    /// Mix one block of the board's tone output at 44.1 kHz mono.
+    pub fn mix_audio(&mut self, out: &mut [f32]) {
+        self.cpu.memory.mix_audio(out);
+    }
+
     /// Run one instruction. Returns the cycles it took.
     pub fn step(&mut self) -> u64 {
         let before = self.cpu.cycles;

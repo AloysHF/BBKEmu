@@ -77,6 +77,8 @@ pub const RAM_A100: &str = "RAM.ROM";
 pub struct Firmware {
     pub font: Vec<u8>,
     pub os: Vec<u8>,
+    pub(crate) speech_rom: Option<Vec<u8>>,
+    pub(crate) speech_bank: Option<PathBuf>,
     pub(crate) dictionary: Option<Vec<u8>>,
 }
 
@@ -250,7 +252,8 @@ pub fn load(system_dir: &Path, model: &BbkModel) -> Result<Firmware, String> {
     let mut missing = Vec::new();
     let font = read_rom(&dir, FONT_ROM, &mut missing)?;
     let os = read_rom(&dir, OS_ROM, &mut missing)?;
-    let dictionary = if model.id == "5980" {
+    let extended = model.id != "5980" && exact_child(&dir, DICTIONARY_5980).is_some();
+    let dictionary = if model.id == "5980" || extended {
         use crate::memory::{ROM4_SIZE, ROM8_SIZE, ROME_SIZE};
         let data = read_rom(&dir, DICTIONARY_5980, &mut missing)?;
         for (name, image, expected) in [
@@ -261,7 +264,8 @@ pub fn load(system_dir: &Path, model: &BbkModel) -> Result<Firmware, String> {
             if let Some(bytes) = image {
                 if bytes.len() != expected {
                     return Err(format!(
-                        "5980/{name}: expected {expected} bytes, got {}",
+                        "{}/{name}: expected {expected} bytes, got {}",
+                        model.id,
                         bytes.len()
                     ));
                 }
@@ -279,7 +283,30 @@ pub fn load(system_dir: &Path, model: &BbkModel) -> Result<Firmware, String> {
         ));
     }
 
+    let speech_rom = if extended
+        && (exact_child(&dir, "A.BIN").is_some() || exact_child(&dir, "C.BIN").is_some())
+    {
+        let mut bytes = Vec::new();
+        for name in ["A.BIN", "C.BIN"] {
+            let part = read_image(system_dir, model, name)?;
+            if part.len() != crate::memory::ROM8_SIZE {
+                return Err(format!("{}/{name}: expected 2097152 bytes", model.id));
+            }
+            bytes.extend(part);
+        }
+        Some(bytes)
+    } else if extended {
+        // Only the 5980 mirrors its fixed ROMs into the speech chip slots.
+        Some(Vec::new())
+    } else {
+        None
+    };
+    let speech_bank = dictionary.as_ref().and_then(|_| {
+        exact_child(&dir, "speech.pcm").or_else(|| exact_child(dir.parent()?, "speech.pcm"))
+    });
     Ok(Firmware {
+        speech_bank,
+        speech_rom,
         dictionary,
         font: font.expect("font ROM is present when nothing is missing"),
         os: os.expect("OS ROM is present when nothing is missing"),

@@ -77,6 +77,9 @@ pub mod dmacr {
 /// `DRT` value that selects a memory-to-memory transfer.
 pub const REQUEST_AUTO: u32 = 8;
 
+/// DMA request numbers wired to the AIC FIFOs.
+pub const REQUEST_AIC_TX: u32 = 24;
+pub const REQUEST_AIC_RX: u32 = 25;
 /// AIC data register (I2S TX/RX FIFO); a channel aimed at it is an audio
 /// stream rather than a card or memory-to-memory move.
 pub const AIC_DR: u32 = 0x1002_0034;
@@ -105,6 +108,8 @@ pub struct DmaJob {
     pub source: u32,
     pub target: u32,
     pub bytes: u32,
+    /// Bytes per sample written to the AIC FIFO.
+    pub sample_bytes: u32,
     /// DCMD.SAI: the source address advances between units. When clear the
     /// transfer repeats the same unit (a fill).
     pub source_inc: bool,
@@ -222,6 +227,37 @@ impl Dmac {
         (raw >> lane) & super::msc::lane_mask(size)
     }
 
+    // The 9388 uses one control word for address increment, transfer size,
+    // interrupt enable and status. Bit 1 enables interrupts, not count-end.
+    fn legacy_offset(offset: u32) -> u32 {
+        match offset {
+            0xfc..=0xff => reg::DMACR + (offset & 3),
+            _ => offset,
+        }
+    }
+
+    pub fn read_9388(&self, offset: u32, size: u32) -> u32 {
+        if offset < CHANNELS as u32 * reg::CHANNEL_STRIDE && offset & 0x1c == reg::DCS {
+            let channel = &self.channels[(offset / reg::CHANNEL_STRIDE) as usize];
+            let value = channel.dcm | channel.dcs;
+            return (value >> ((offset & 3) * 8)) & super::msc::lane_mask(size);
+        }
+        self.read(Self::legacy_offset(offset), size)
+    }
+
+    pub fn write_9388(&mut self, offset: u32, size: u32, value: u32) -> bool {
+        if offset < CHANNELS as u32 * reg::CHANNEL_STRIDE && offset & 0x1c == reg::DCS {
+            let shift = (offset & 3) * 8;
+            let mask = super::msc::lane_mask(size) << shift;
+            let channel = &mut self.channels[(offset / reg::CHANNEL_STRIDE) as usize];
+            let merged = ((channel.dcm | channel.dcs) & !mask) | ((value << shift) & mask);
+            channel.dcm = merged & (dcm::TIE | 0x00ff_ff00);
+            channel.dcs = merged & (dcs::CTE | dcs::TT | dcs::AR | dcs::HLT);
+            return true;
+        }
+        self.write(Self::legacy_offset(offset), size, value)
+    }
+
     /// Apply a register write. Returns true when the write may have made a
     /// channel ready to run.
     pub fn write(&mut self, offset: u32, size: u32, value: u32) -> bool {
@@ -271,9 +307,26 @@ impl Dmac {
         }
     }
 
+    /// Bytes per peripheral sample selected by a `DCM` port-size field.
+    fn port_bytes(command: u32, shift: u32) -> u32 {
+        match (command >> shift) & dcm::PORT_MASK {
+            0 => 4,
+            1 => 1,
+            2 => 2,
+            _ => 0,
+        }
+    }
+
     /// Ask one channel for work. A channel only reports a job once per
-    /// transfer: it stays busy until the machine calls [`Dmac::finish`].
-    pub fn poll(&mut self, channel: usize, msc: &mut super::msc::Msc) -> Option<DmaJob> {
+    /// transfer: it stays busy until the machine calls [`Dmac::finish`] or
+    /// [`Dmac::finish_partial`].
+    pub fn poll(
+        &mut self,
+        channel: usize,
+        msc: &mut super::msc::Msc,
+        aic: &super::aic::Aic,
+        pointread: bool,
+    ) -> Option<DmaJob> {
         if channel >= CHANNELS || !self.enabled(channel) {
             return None;
         }
@@ -287,59 +340,76 @@ impl Dmac {
             return None;
         }
         let bytes = state.dtc * unit;
-        let target = state.dta & 0x1fff_ffff;
         let source = state.dsa & 0x1fff_ffff;
+        let target = state.dta & 0x1fff_ffff;
         let source_inc = state.dcm & dcm::SAI != 0;
-        let job = if target == AIC_DR {
-            DmaJob {
-                channel,
-                kind: DmaKind::AudioTx,
-                source: state.dsa,
-                target: state.dta,
-                bytes,
-                source_inc,
-                unit,
-            }
-        } else if source == AIC_DR {
-            DmaJob {
-                channel,
-                kind: DmaKind::AudioRx,
-                source: state.dsa,
-                target: state.dta,
-                bytes,
-                source_inc,
-                unit,
-            }
-        } else if state.drt == REQUEST_AUTO {
-            DmaJob {
-                channel,
-                kind: DmaKind::Ram,
-                source: state.dsa,
-                target: state.dta,
-                bytes,
-                source_inc,
-                unit,
-            }
-        } else {
-            let transfer = msc.begin_dma(channel, state.dtc)?;
-            DmaJob {
-                channel,
-                kind: if transfer.read {
-                    DmaKind::MscRead
-                } else {
-                    DmaKind::MscWrite
-                },
-                source: state.dsa,
-                target: state.dta,
-                bytes: transfer.bytes,
-                source_inc,
-                unit,
-            }
+        let mut job = DmaJob {
+            channel,
+            kind: DmaKind::Ram,
+            source: state.dsa,
+            target: state.dta,
+            bytes,
+            sample_bytes: 0,
+            source_inc,
+            unit,
         };
+        if pointread && target == AIC_DR {
+            job.kind = DmaKind::AudioTx;
+        } else if pointread && source == AIC_DR {
+            job.kind = DmaKind::AudioRx;
+        } else if !pointread && state.drt == REQUEST_AIC_TX {
+            if !aic.tx_dma_requested() {
+                return None;
+            }
+            let sample_bytes = Self::port_bytes(state.dcm, dcm::DP_SHIFT);
+            if sample_bytes == 0 || !unit.is_multiple_of(sample_bytes) {
+                self.complete(channel, false);
+                return None;
+            }
+            let samples_per_unit = (unit / sample_bytes) as usize;
+            let max_units = (aic.tx_free_slots() / samples_per_unit) as u32;
+            let units = state.dtc.min(max_units);
+            if units == 0 {
+                return None;
+            }
+            job.kind = DmaKind::AudioTx;
+            job.bytes = units * unit;
+            job.sample_bytes = sample_bytes;
+        } else if !pointread && state.drt == REQUEST_AIC_RX {
+            // Recording is not modelled on the dictionary boards.
+            return None;
+        } else if state.drt != REQUEST_AUTO {
+            let transfer = msc.begin_dma(channel, state.dtc)?;
+            job.kind = if transfer.read {
+                DmaKind::MscRead
+            } else {
+                DmaKind::MscWrite
+            };
+            job.bytes = transfer.bytes;
+        }
         self.channels[channel].busy = true;
         self.transfers = self.transfers.wrapping_add(1);
         self.last_kind = Some(job.kind);
         Some(job)
+    }
+
+    /// Account for an AIC FIFO block: advance the source address and unit
+    /// count, and raise the terminal count only when the whole block moved.
+    pub fn finish_partial(&mut self, channel: usize, units: u32) {
+        if channel >= CHANNELS {
+            return;
+        }
+        let state = &mut self.channels[channel];
+        state.dtc = state.dtc.saturating_sub(units);
+        if state.dcm & dcm::SAI != 0 {
+            let unit = Self::unit_bytes(state.dcm);
+            state.dsa = state.dsa.wrapping_add(units * unit);
+        }
+        state.busy = false;
+        if state.dtc == 0 {
+            state.dcs &= !dcs::CTE;
+            state.dcs |= dcs::TT;
+        }
     }
 
     /// Mark the channel's transfer finished and raise its terminal flag.
@@ -392,6 +462,7 @@ impl Dmac {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bbk9588::aic::Aic;
     use crate::bbk9588::msc::{cmd, reg as mreg, Msc};
 
     fn enable(dmac: &mut Dmac) {
@@ -402,6 +473,7 @@ mod tests {
     fn auto_transfer_reports_one_ram_job_then_finishes() {
         let mut dmac = Dmac::new();
         let mut msc = Msc::new();
+        let aic = Aic::new();
         enable(&mut dmac);
         // Channel 2: RAM to RAM, 4-byte units, count 16.
         dmac.write(reg::CHANNEL_STRIDE * 2 + reg::DSA, 4, 0x1000);
@@ -410,11 +482,13 @@ mod tests {
         dmac.write(reg::CHANNEL_STRIDE * 2 + reg::DRT, 4, REQUEST_AUTO);
         dmac.write(reg::CHANNEL_STRIDE * 2 + reg::DCS, 4, dcs::CTE);
 
-        let job = dmac.poll(2, &mut msc).expect("channel 2 has work");
+        let job = dmac
+            .poll(2, &mut msc, &aic, false)
+            .expect("channel 2 has work");
         assert_eq!(job.kind, DmaKind::Ram);
         assert_eq!(job.bytes, 64);
         assert!(
-            dmac.poll(2, &mut msc).is_none(),
+            dmac.poll(2, &mut msc, &aic, false).is_none(),
             "a busy channel must not queue a second job"
         );
 
@@ -429,6 +503,7 @@ mod tests {
     fn card_read_is_routed_to_the_msc_on_channel_zero() {
         let mut dmac = Dmac::new();
         let mut msc = Msc::new();
+        let aic = Aic::new();
         enable(&mut dmac);
         msc.write(mreg::CMD, 4, cmd::READ_SINGLE_BLOCK);
         msc.write(mreg::ARG, 4, 0);
@@ -442,7 +517,9 @@ mod tests {
         dmac.write(reg::DCM, 4, dcm::DAI);
         dmac.write(reg::DCS, 4, dcs::NDES | dcs::CTE);
 
-        let job = dmac.poll(0, &mut msc).expect("card read on channel 0");
+        let job = dmac
+            .poll(0, &mut msc, &aic, false)
+            .expect("card read on channel 0");
         assert_eq!(job.kind, DmaKind::MscRead);
         assert_eq!(job.bytes, 512);
         assert_eq!(job.target, 0x20_0000);
@@ -452,6 +529,7 @@ mod tests {
     fn card_write_is_dropped_on_channel_one() {
         let mut dmac = Dmac::new();
         let mut msc = Msc::new();
+        let aic = Aic::new();
         enable(&mut dmac);
         msc.write(mreg::CMD, 4, cmd::WRITE_BLOCK);
         msc.write(mreg::STRPCL, 4, mreg::STRPCL_START);
@@ -462,7 +540,9 @@ mod tests {
         dmac.write(reg::CHANNEL_STRIDE + reg::DRT, 4, 0x1c);
         dmac.write(reg::CHANNEL_STRIDE + reg::DCS, 4, dcs::NDES | dcs::CTE);
 
-        let job = dmac.poll(1, &mut msc).expect("card write on channel 1");
+        let job = dmac
+            .poll(1, &mut msc, &aic, false)
+            .expect("card write on channel 1");
         assert_eq!(job.kind, DmaKind::MscWrite);
     }
 
@@ -470,17 +550,22 @@ mod tests {
     fn disabled_controller_never_reports_work() {
         let mut dmac = Dmac::new();
         let mut msc = Msc::new();
+        let aic = Aic::new();
         dmac.write(reg::DSA, 4, 0);
         dmac.write(reg::DTC, 4, 4);
         dmac.write(reg::DRT, 4, REQUEST_AUTO);
         dmac.write(reg::DCS, 4, dcs::CTE);
-        assert!(dmac.poll(0, &mut msc).is_none(), "DMAE is clear");
+        assert!(
+            dmac.poll(0, &mut msc, &aic, false).is_none(),
+            "DMAE is clear"
+        );
     }
 
     #[test]
     fn audio_target_is_detected_before_the_card_path() {
         let mut dmac = Dmac::new();
         let mut msc = Msc::new();
+        let mut aic = Aic::new();
         enable(&mut dmac);
         let base = 3 * reg::CHANNEL_STRIDE;
         dmac.write(base + reg::DSA, 4, 0x92_3aa0);
@@ -490,22 +575,34 @@ mod tests {
         dmac.write(base + reg::DCM, 4, 0x0080_2200);
         dmac.write(base + reg::DCS, 4, dcs::NDES | dcs::CTE);
 
-        let job = dmac.poll(3, &mut msc).expect("audio transfer");
+        // Point-reading board: the whole block is one job.
+        let job = dmac.poll(3, &mut msc, &aic, true).expect("audio transfer");
         assert_eq!(job.kind, DmaKind::AudioTx);
         assert_eq!(job.bytes, 0x480);
+
+        // NAND board: the same channel refills the AIC FIFO a slice at a time.
+        aic.write(0x04, 4, 1 << 14);
+        dmac.finish(3);
+        dmac.write(base + reg::DTC, 4, 0x240);
+        dmac.write(base + reg::DCS, 4, dcs::NDES | dcs::CTE);
+        let job = dmac.poll(3, &mut msc, &aic, false).expect("fifo transfer");
+        assert_eq!(job.kind, DmaKind::AudioTx);
+        assert_eq!(job.bytes / job.unit, 32);
+        assert_eq!(job.bytes, 64);
     }
 
     #[test]
     fn polling_channels_do_not_raise_the_dma_irq() {
         let mut dmac = Dmac::new();
         let mut msc = Msc::new();
+        let aic = Aic::new();
         enable(&mut dmac);
         dmac.write(reg::DSA, 4, 0x1000);
         dmac.write(reg::DTA, 4, 0x2000);
         dmac.write(reg::DTC, 4, 4);
         dmac.write(reg::DRT, 4, REQUEST_AUTO);
         dmac.write(reg::DCS, 4, dcs::CTE);
-        let _ = dmac.poll(0, &mut msc).expect("job queued");
+        let _ = dmac.poll(0, &mut msc, &aic, false).expect("job queued");
         dmac.finish(0);
         assert!(!dmac.irq_level(), "TIE is clear");
         assert_eq!(dmac.read(reg::DIRQP, 4) & 1, 0);
@@ -515,6 +612,7 @@ mod tests {
     fn terminal_count_raises_the_channel_interrupt() {
         let mut dmac = Dmac::new();
         let mut msc = Msc::new();
+        let aic = Aic::new();
         enable(&mut dmac);
         dmac.write(reg::DSA, 4, 0);
         dmac.write(reg::DTA, 4, 0x100);
@@ -524,7 +622,7 @@ mod tests {
         dmac.write(reg::DCS, 4, dcs::CTE);
 
         assert!(!dmac.irq_level(), "no flag before the transfer completes");
-        let _ = dmac.poll(0, &mut msc).expect("job queued");
+        let _ = dmac.poll(0, &mut msc, &aic, false).expect("job queued");
         dmac.finish(0);
         assert!(dmac.irq_level(), "TIE reports the terminal count");
         assert_eq!(dmac.read(reg::DIRQP, 4) & 1, 1);

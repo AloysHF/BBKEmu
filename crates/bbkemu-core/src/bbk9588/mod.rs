@@ -5,6 +5,7 @@
 //! raw NAND. Its core therefore models a MIPS32 CPU with CP0 and a TLB, a set
 //! of JZ4740 peripherals, and a 528 MiB NAND image.
 
+pub mod aic;
 pub mod boot;
 pub mod bus;
 pub mod cp0;
@@ -16,5 +17,6 @@ pub mod lcd;
 pub mod machine;
 pub mod msc;
 pub mod nand;
+pub mod sadc;
 pub mod soc;
 pub mod tlb;

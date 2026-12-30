@@ -38,6 +38,7 @@ pub mod registers {
     pub const ADDR4L: u16 = 0x211;
     pub const ADDR4M: u16 = 0x212;
     pub const ADDR4H: u16 = 0x213;
+    pub const PA: u16 = 0x218;
     pub const PB: u16 = 0x21B;
     pub const STCON: u16 = 0x226;
     pub const ST1LD: u16 = 0x227;
@@ -165,7 +166,10 @@ pub struct Memory {
     /// Flash (2 MiB)
     pub flash: Vec<u8>,
     pub(crate) game_flash: bool,
-    /// 5980 dictionary banks, selected by PB7:6.
+    pub(crate) speech: crate::audio::speech::SpeechPort,
+    /// Fixed speech ROMs at A00000 and C00000.
+    pub(crate) speech_rom: Option<Vec<u8>>,
+    /// Dictionary banks selected by PB7:6.
     pub(crate) rom_4: Option<Vec<u8>>,
     /// Font ROM (2 MiB, optional - loaded from 8.BIN)
     pub rom_8: Option<Vec<u8>>,
@@ -192,6 +196,8 @@ impl Memory {
             ram: vec![0; RAM_SIZE],
             flash: vec![0xFF; FLASH_SIZE],
             game_flash: false,
+            speech: Default::default(),
+            speech_rom: None,
             rom_4: None,
             rom_8: None,
             rom_e: None,
@@ -204,6 +210,7 @@ impl Memory {
 
     /// Initialize memory with default bank mappings
     pub fn init(&mut self) {
+        self.speech = Default::default();
         // Set default INCR register (auto-increment for all 4 channels)
         self.ram[registers::INCR as usize] = 0x0F;
 
@@ -269,10 +276,11 @@ impl Memory {
 
     /// Write to RAM with special handling
     fn write_ram(&mut self, addr: u16, val: u8) {
+        let data = self.ram[registers::PA as usize];
         let byte = &mut self.ram[addr as usize];
         *byte = match addr {
             // The 5980 drives the ROM selector on PB7:6. PB4 and PB2 are inputs.
-            registers::PB if self.rom_4.is_some() => (val & !0x14) | (*byte & 0x14),
+            registers::PB if self.rom_4.is_some() => self.speech.write(*byte, val, data),
             registers::PB => 0,
             _ => val,
         };
@@ -403,6 +411,13 @@ impl Memory {
                 let bank = self.ram[registers::PB as usize] as usize >> 6;
                 rom[(bank << 22) | (addr as usize & 0x3fffff)]
             }),
+            0xA00000..0xE00000 if self.speech_rom.is_some() => self
+                .speech_rom
+                .as_ref()
+                .unwrap()
+                .get(addr as usize - 0xA00000)
+                .copied()
+                .unwrap_or_default(),
             // The 5980 repeats the fixed 4 MiB ROM at 0xC00000.
             0x800000..0xA00000 => self.rom_8.as_ref().map_or(0, |rom| rom[offset]),
             0xA00000..0xC00000 if self.rom_4.is_some() => {
@@ -708,6 +723,24 @@ mod tests {
             assert_eq!(memory.read_physical(0xc00000), 0x85);
             assert_eq!(memory.read_physical(0xe00000), 0xe5);
         }
+    }
+
+    #[test]
+    fn extended_dictionary_does_not_mirror_missing_speech_chips() {
+        let mut memory = Memory::new();
+        memory.load_rom_8(&[0x85]);
+        memory.load_rom_e(&[0xe5]);
+        memory.rom_4 = Some(vec![0; ROM4_SIZE]);
+        memory.speech_rom = Some(Vec::new());
+        assert_eq!(memory.read_physical(0xa00000), 0);
+        assert_eq!(memory.read_physical(0xc00000), 0);
+        let mut chips = vec![0; 2 * ROM8_SIZE];
+        chips[ROM8_SIZE - 1] = 0xaa;
+        chips[ROM8_SIZE] = 0xcc;
+        memory.speech_rom = Some(chips);
+        assert_eq!(memory.read_physical(0xbfffff), 0xaa);
+        assert_eq!(memory.read_physical(0xc00000), 0xcc);
+        assert_eq!(memory.read_physical(0xe00000), 0xe5);
     }
 
     #[test]

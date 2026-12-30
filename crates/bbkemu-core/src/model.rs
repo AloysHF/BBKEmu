@@ -350,7 +350,7 @@ impl BbkModel {
     }
 
     pub fn has_touch(&self) -> bool {
-        matches!(self.id, "9288S" | "9688" | "T800" | "T900")
+        matches!(self.id, "9288S" | "9588" | "9688" | "T800" | "T900")
     }
 
     /// Point-reading pens: XBurst RTOS boards driven from a firmware folder.

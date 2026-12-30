@@ -4,7 +4,8 @@
 //! vocabulary and a "run one frame, take one frame" shape, but nothing else.
 //! Frontends address both through [`Machine`] so their display, input and
 //! main-loop code stays model-neutral; anything A-series-only (cheats, flash
-//! saves, audio) matches on [`Machine::emulator_mut`].
+//! saves) matches on [`Machine::emulator_mut`]. Audio is mixed through
+//! [`Machine::mix_audio`] for every board that has a sound source.
 
 use crate::a100::A100;
 use crate::bbk7980::{self, Bbk7980};
@@ -446,6 +447,25 @@ impl Machine {
         }
     }
 
+    /// Mix one video frame of audio at 44.1 kHz mono. Frontends must call
+    /// this once per frame even when they have no output device, because the
+    /// decoder ports pace the guest from their output queue.
+    pub fn mix_audio(&mut self, out: &mut [f32]) {
+        match &mut self.board {
+            Board::A(emu) => {
+                emu.audio.mix_samples(out);
+                if let Some(bank) = &mut emu.audio.speech {
+                    bank.mix(&mut emu.cpu.memory_mut().speech, out);
+                }
+            }
+            Board::A100(_) => out.fill(0.0),
+            Board::B9188(board) => board.mix_audio(out),
+            Board::B7980(board) => board.mix_audio(out),
+            Board::Epson(board) => board.mix_audio(out),
+            Board::Jz9588(board) => board.mix_audio(out),
+        }
+    }
+
     /// The A100's flash chip, for writing changes back to disk.
     pub fn a100_flash(&self) -> Option<&[u8]> {
         match &self.board {
@@ -587,6 +607,14 @@ impl Machine {
     pub fn set_touch(&mut self, point: Option<(usize, usize)>) {
         match &mut self.board {
             Board::Epson(b) => b.set_touch(point),
+            Board::Jz9588(b) if b.soc.borrow().board == Board9588::Model9588 => {
+                if let Some((x, y)) = point {
+                    let (x, y) = crate::bbk9588::sadc::sample_9588(x, y);
+                    b.set_touch(x, y, true);
+                } else {
+                    b.release_touch();
+                }
+            }
             Board::Jz9588(b) if b.soc.borrow().board == crate::bbk9588::soc::Board::Model9688 => {
                 b.soc.borrow_mut().touch_9688(point)
             }
@@ -818,6 +846,45 @@ mod tests {
     use crate::model::{MODEL_4980, MODEL_7980};
 
     #[test]
+    #[ignore = "requires A-series dictionary ROMs and speech.pcm"]
+    fn a_series_longman_plays_the_selected_word() {
+        use crate::model::{MODEL_4988, MODEL_5980};
+        use BbkKey::*;
+        let root = std::path::PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());
+        for model in [&MODEL_4980, &MODEL_4988, &MODEL_5980] {
+            let mut machine = Machine::new_emulator(model);
+            let emu = machine.emulator_mut().unwrap();
+            emu.load_firmware(crate::firmware::load(&root, model).unwrap());
+            emu.boot(None);
+            let mut run = |key: Option<BbkKey>, frames: usize| {
+                if let Some(k) = key {
+                    machine.key_down(k);
+                }
+                let mut audible = 0;
+                for i in 0..frames {
+                    if i == 2 {
+                        machine.key_up();
+                    }
+                    machine.run_frame();
+                    let mut block = [0.; 735];
+                    machine.mix_audio(&mut block);
+                    if block.iter().any(|v| v.abs() > 0.01) {
+                        audible += 1;
+                    }
+                }
+                audible
+            };
+            run(None, 45);
+            for (key, frames) in [(Enter, 180), (Enter, 40), (EcSj, 40), (A, 40), (Enter, 90)] {
+                assert_eq!(run(Some(key), frames), 0);
+            }
+            let speak = if model.id == "4988" { Key0 } else { Spk };
+            assert!(run(Some(speak), 120) > 15, "{} pronunciation", model.id);
+            assert_eq!(run(None, 30), 0, "{} audio did not stop", model.id);
+        }
+    }
+
+    #[test]
     #[ignore = "requires BBKEMU_SYSTEM_DIR and the 9688 JZ4740 recovery package"]
     fn boot_9688_reaches_desktop_without_input_and_opens_dictionary() {
         let root = std::path::PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());
@@ -853,6 +920,34 @@ mod tests {
         machine.key_up();
         run_to(&mut machine, 1280);
         assert_eq!(label(&mut machine), 848017);
+    }
+
+    #[test]
+    #[ignore = "requires BBKEMU_SYSTEM_DIR and the 9688 JZ4740 recovery package"]
+    fn touch_9688_opens_the_dictionary_from_the_desktop() {
+        let root = std::path::PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());
+        let mut machine = Machine::boot_9688(&root, None).unwrap();
+        {
+            let b = machine.board_9588_mut().unwrap();
+            b.run(950 * 1_000_000 - b.steps);
+            assert!(!b.cpu.halted);
+            assert!(b.cpu.faults.is_empty());
+        }
+        machine.set_touch(Some((120, 100)));
+        for _ in 0..15 {
+            machine.run_frame();
+        }
+        machine.set_touch(None);
+        for _ in 0..15 {
+            machine.run_frame();
+        }
+        // The dictionary opens its full on-screen keyboard.
+        let keys: usize = machine.frame().pixels[240 * 2 * 201..240 * 2 * 288]
+            .iter()
+            .map(|&p| p as usize)
+            .sum();
+        assert_eq!(keys, 3922545);
+        assert!(machine.board_9588().unwrap().cpu.faults.is_empty());
     }
 
     #[test]
@@ -1120,6 +1215,170 @@ mod tests {
         }
         let left = plane_x(&mut machine);
         assert!(left + 90 < right, "left: {right} -> {left}");
+        assert!(machine.board_9588().unwrap().cpu.faults.is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires BBKEMU_SYSTEM_DIR and the 9588 NAND with 雷霆战机"]
+    fn enabling_thunder_sound_starts_aic_playback() {
+        use BbkKey::*;
+        let root = std::path::PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());
+        let machine = Machine::new_9588(crate::firmware::load_9588(&root).unwrap()).unwrap();
+        check_thunder_audio(
+            machine,
+            850,
+            &[
+                (Left, 30),
+                (Left, 30),
+                (Left, 30),
+                (Enter, 80),
+                (Enter, 230),
+            ],
+        );
+    }
+
+    #[test]
+    #[ignore = "requires BBKEMU_SYSTEM_DIR and the 9388 NAND with 雷霆战机"]
+    fn enabling_thunder_sound_on_9388() {
+        use BbkKey::*;
+        let root = std::path::PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());
+        let machine = Machine::new_9388(crate::firmware::load_9388(&root).unwrap()).unwrap();
+        check_thunder_audio(machine, 750, &[(Exit, 200), (Left, 50), (Enter, 250)]);
+    }
+
+    #[test]
+    #[ignore = "requires BBKEMU_SYSTEM_DIR and 9688 V2.32"]
+    fn enabling_thunder_sound_on_9688() {
+        use BbkKey::*;
+        let root = std::path::PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());
+        let machine = Machine::boot_9688(&root, None).unwrap();
+        check_thunder_audio(
+            machine,
+            850,
+            &[
+                (Left, 50),
+                (Left, 50),
+                (Left, 50),
+                (Left, 50),
+                (Enter, 100),
+                (Enter, 250),
+            ],
+        );
+    }
+
+    fn check_thunder_audio(mut machine: Machine, boot: usize, keys: &[(BbkKey, usize)]) {
+        use BbkKey::*;
+        let mut peak = 0.0f32;
+        let run = |machine: &mut Machine, peak: &mut f32, key: Option<BbkKey>, frames: usize| {
+            if let Some(key) = key {
+                machine.key_down(key);
+            }
+            let mut block = [0.0f32; 735];
+            for _ in 0..frames {
+                machine.run_frame();
+                machine.mix_audio(&mut block);
+                for sample in block {
+                    *peak = peak.max(sample.abs());
+                }
+            }
+            machine.key_up();
+        };
+        run(&mut machine, &mut peak, None, boot);
+        for &(key, frames) in keys {
+            run(&mut machine, &mut peak, Some(key), 10);
+            run(&mut machine, &mut peak, None, frames - 10);
+        }
+        assert_eq!(machine.board_9588().unwrap().audio_dma_samples(), 0);
+        // 游戏设置 → 音效开关 → 开 → 确定. The release NAND ships with
+        // Thunder's sound switch off, so nothing reaches the AIC until the
+        // dialog applies it; doing so starts the menu music.
+        for (key, frames) in [(Down, 30), (Enter, 60), (Down, 30), (Left, 50), (Enter, 50)] {
+            run(&mut machine, &mut peak, Some(key), 10);
+            run(&mut machine, &mut peak, None, frames - 10);
+        }
+        run(&mut machine, &mut peak, None, 300);
+
+        let board = machine.board_9588().unwrap();
+        let frames = board.audio_frames();
+        let dma = board.audio_dma_samples();
+        let underruns = board.audio_underruns();
+        eprintln!("[audio] frames={frames} dma={dma} underruns={underruns} peak={peak}");
+        assert!(frames > 0, "AIC produced no frames");
+        assert!(dma > 0, "DMA never fed the AIC TX FIFO");
+        assert_eq!(underruns, 0, "AIC ran dry while the music played");
+        assert!(peak > 0.01, "AIC output stayed silent");
+    }
+
+    #[test]
+    #[ignore = "requires BBKEMU_SYSTEM_DIR and the 9588 NAND with 雷霆战机"]
+    fn touch_opens_and_closes_the_thunder_settings_dialog() {
+        use BbkKey::*;
+        let root = std::path::PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());
+        let mut machine = Machine::new_9588(crate::firmware::load_9588(&root).unwrap()).unwrap();
+        assert!(machine.model().has_touch());
+        let run = |machine: &mut Machine, frames: usize| {
+            for _ in 0..frames {
+                machine.run_frame();
+            }
+        };
+        run(&mut machine, 850);
+        // 玩游戏 → 雷霆战机 payment prompt → Thunder menu.
+        for (key, frames) in [
+            (Left, 30),
+            (Left, 30),
+            (Left, 30),
+            (Enter, 80),
+            (Enter, 230),
+        ] {
+            machine.key_down(key);
+            run(&mut machine, 10);
+            machine.key_up();
+            run(&mut machine, frames - 10);
+        }
+        // A pixel inside the settings dialog that the menu photo never shows.
+        let probe = (30, 200);
+        let menu = machine.frame();
+        let menu_pixel = menu.rgb(probe.0, probe.1);
+        assert!(menu_pixel.is_some());
+
+        // Touch 游戏设置.
+        machine.set_touch(Some((150, 205)));
+        run(&mut machine, 15);
+        machine.set_touch(None);
+        run(&mut machine, 15);
+        let dialog = machine.frame();
+        assert_ne!(
+            dialog.rgb(probe.0, probe.1),
+            menu_pixel,
+            "touching 游戏设置 must open the settings dialog"
+        );
+
+        // Select sound on, then confirm with the pen.
+        machine.set_touch(Some((151, 154)));
+        run(&mut machine, 15);
+        machine.set_touch(None);
+        run(&mut machine, 15);
+        machine.set_touch(Some((120, 217)));
+        run(&mut machine, 15);
+        machine.set_touch(None);
+        run(&mut machine, 15);
+        // The firmware initializes playback before returning to the menu.
+        let mut peak = 0.0_f32;
+        for _ in 0..300 {
+            machine.run_frame();
+            let mut block = [0.0; 735];
+            machine.mix_audio(&mut block);
+            for sample in block {
+                peak = peak.max(sample.abs());
+            }
+        }
+        assert!(peak > 0.01, "touch did not enable sound");
+        let closed = machine.frame();
+        assert_eq!(
+            closed.rgb(probe.0, probe.1),
+            menu_pixel,
+            "touching 确定 must close the dialog back to the menu"
+        );
         assert!(machine.board_9588().unwrap().cpu.faults.is_empty());
     }
 
