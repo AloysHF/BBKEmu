@@ -819,7 +819,15 @@ jobs:
           #define PSV_CORE_PLAYLIST_FILE "bbkemu.lpl"
           EOF
           cp res/logo_psv.png retroarch/pkg/vita/assets/ICON0.PNG
-          make -C retroarch -f Makefile.vita HAVE_VITAGLES=1 VITA_TITLE_ID=BBKE00001 VITA_TITLE_NAME="BBKEmu RetroArch" -j"$(nproc)"
+          # vita-elf-create appends the SCE module info (~4 KB) to the end of
+          # the text segment, and this core's text ends right before the 64 KiB
+          # boundary the data segment starts at, so the two overlap. The fork's
+          # Makefile.vita predates upstream's SCE_HEADROOM switch; ask the
+          # vitasdk linker for 64 KiB of headroom with the __sce_headroom
+          # symbol. LDFLAGS is assigned with ':=' there, so repeat its value.
+          make -C retroarch -f Makefile.vita HAVE_VITAGLES=1 VITA_TITLE_ID=BBKE00001 VITA_TITLE_NAME="BBKEmu RetroArch" \
+            LDFLAGS="-Wl,-q,--pic-veneer -Wl,--defsym=__sce_headroom=0x10000" \
+            -j"$(nproc)"
           ls -la retroarch/retroarch_vita.vpk
 
       - name: Stage libretro core
