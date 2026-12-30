@@ -181,10 +181,16 @@ impl VirtualDisk {
         let file = open(path)?;
         self.overlay_sectors = file.metadata()?.len() / 512;
         // One byte per sector distinguishes a written zero block from a hole.
-        let map = open(&path.with_added_extension("map"))?;
-        if self.overlay_sectors == 0 {
-            map.set_len(0)?;
-        }
+        // An empty overlay starts with an empty map: `truncate(true)` drops a
+        // stale map left behind by an earlier session through O_TRUNC.
+        // `File::set_len` would do the same but pulls in `ftruncate64` on
+        // Linux, which the Switch newlib does not provide.
+        let map = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(self.overlay_sectors == 0)
+            .open(path.with_added_extension("map"))?;
         self.overlay = Some((file, map));
         Ok(self)
     }
