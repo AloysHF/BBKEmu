@@ -302,13 +302,11 @@ impl Machine {
     }
 
     pub fn boot_9688(root: &std::path::Path, kernel: Option<Vec<u8>>) -> Result<Self, String> {
-        let dir = crate::firmware::firmware_dir(root, &crate::model::MODEL_9688)
-            .ok_or("Missing 9688 firmware directory")?;
         let kernel = match kernel {
             Some(bytes) => bytes,
             None => crate::firmware::read_image(root, &crate::model::MODEL_9688, "kernel.bin")?,
         };
-        let image = crate::firmware::recovery_volume(&dir, &crate::model::MODEL_9688)?;
+        let image = crate::firmware::read_image(root, &crate::model::MODEL_9688, "nand.bin")?;
         let board = Bbk9588::new_9688(&kernel, image)?;
         Ok(Self {
             board: Board::Jz9588(Box::new(board)),
@@ -323,9 +321,7 @@ impl Machine {
             Some(bytes) => bytes,
             None => crate::firmware::read_image(root, model, "kernel.bin")?,
         };
-        let dir =
-            crate::firmware::firmware_dir(root, model).ok_or("Missing 9188 firmware directory")?;
-        let recovery = crate::firmware::recovery_volume(&dir, model)?;
+        let recovery = crate::firmware::read_image(root, model, crate::firmware::layout::DISK)?;
         Ok(Self {
             board: Board::B9188(Box::new(crate::bbk9188::Machine::new(image, recovery)?)),
             pressed_7980: None,

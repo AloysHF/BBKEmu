@@ -206,6 +206,9 @@ bbk-firmware.zip
 For the 5980, use a single `bbkemu/5980/` folder with `4.BIN` (16 MiB),
 `8.BIN` and `E.BIN` (2 MiB each).
 
+Optional A-series speech uses bbkemu/shared/speech.pcm and the matching
+dictionary ROMs in the model folder.
+
 EmulatorJS extracts it into the wasm filesystem root, which is where the core
 looks for firmware in the browser. The folder name selects the model.
 

@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::model::BbkModel;
+pub mod layout;
 
 /// Folder below the system directory that holds BBK firmware.
 pub const CORE_DIR: &str = "bbkemu";
@@ -65,28 +66,9 @@ pub fn read_image(root: &Path, model: &BbkModel, name: &str) -> Result<Vec<u8>, 
                 model.id
             )
         })?;
-    std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))
-}
-
-pub(crate) fn recovery_volume(dir: &Path, model: &BbkModel) -> Result<Vec<u8>, String> {
-    let (name, min, max) = match model.id {
-        "9188" => ("disk.img", 32 * 512, 0x3cfff * 512),
-        "9688" => ("nand.bin", 4096 * 64 * 2112, 4096 * 64 * 2112),
-        _ => return Err("Expected 9188 or 9688".into()),
-    };
-    let path = exact_child(dir, name).ok_or_else(|| format!("Missing {}/{name}", model.id))?;
-    read_volume(&path, min, max)
-}
-
-fn read_volume(path: &Path, min: usize, max: usize) -> Result<Vec<u8>, String> {
     let len = path.metadata().map_err(|e| e.to_string())?.len();
-    if !(min as u64..=max as u64).contains(&len) || !len.is_multiple_of(512) {
-        return Err(format!(
-            "Invalid volume length {len} for {}",
-            path.display()
-        ));
-    }
-    std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))
+    layout::validate_size(model.id, name, len)?;
+    std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 pub fn load_s1c33(root: &Path, model: &BbkModel) -> Result<Vec<u8>, String> {
@@ -114,24 +96,7 @@ pub fn load(system_dir: &Path, model: &BbkModel) -> Result<Firmware, String> {
     let os = read_rom(&dir, OS_ROM, &mut missing)?;
     let extended = model.id != "5980" && exact_child(&dir, DICTIONARY_5980).is_some();
     let dictionary = if model.id == "5980" || extended {
-        use crate::memory::{ROM4_SIZE, ROM8_SIZE, ROME_SIZE};
-        let data = read_rom(&dir, DICTIONARY_5980, &mut missing)?;
-        for (name, image, expected) in [
-            (FONT_ROM, &font, ROM8_SIZE),
-            (OS_ROM, &os, ROME_SIZE),
-            (DICTIONARY_5980, &data, ROM4_SIZE),
-        ] {
-            if let Some(bytes) = image {
-                if bytes.len() != expected {
-                    return Err(format!(
-                        "{}/{name}: expected {expected} bytes, got {}",
-                        model.id,
-                        bytes.len()
-                    ));
-                }
-            }
-        }
-        data
+        read_rom(&dir, DICTIONARY_5980, &mut missing)?
     } else {
         None
     };
@@ -163,7 +128,7 @@ pub fn load(system_dir: &Path, model: &BbkModel) -> Result<Firmware, String> {
     };
     let speech_bank = dictionary
         .as_ref()
-        .and_then(|_| exact_child(&exact_child(dir.parent()?, "shared")?, "speech.pcm"));
+        .and_then(|_| exact_child(&exact_child(dir.parent()?, "shared")?, layout::SPEECH));
     Ok(Firmware {
         speech_bank,
         speech_rom,
@@ -182,6 +147,15 @@ fn read_rom(
         missing.push(name);
         return Ok(None);
     };
+    let model = dir
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or("Missing model name")?;
+    layout::validate_size(
+        model,
+        name,
+        path.metadata().map_err(|e| e.to_string())?.len(),
+    )?;
     std::fs::read(&path)
         .map(Some)
         .map_err(|error| format!("cannot read {}: {error}", path.display()))
@@ -344,37 +318,13 @@ pub fn load_pointread(
 /// Load the 9588 firmware: a raw NAND dump, required, since the whole system
 /// lives on that chip.
 pub fn load_9588(system_dir: &Path) -> Result<Vec<u8>, String> {
-    let model = &crate::model::MODEL_9588;
-    let dir = firmware_dir(system_dir, model).ok_or_else(|| {
-        format!(
-            "firmware directory not found: {}/bbkemu/{}\n\
-             Copy {NAND_9588} into that directory.",
-            system_dir.display(),
-            model.id
-        )
-    })?;
-    let path = exact_child(&dir, NAND_9588)
-        .filter(|path| path.is_file())
-        .ok_or_else(|| format!("missing firmware: {NAND_9588} in {}", dir.display()))?;
-    std::fs::read(&path).map_err(|error| format!("cannot read {}: {error}", path.display()))
+    read_image(system_dir, &crate::model::MODEL_9588, NAND_9588)
 }
 
 /// Load the 9388 firmware: a raw NAND dump, required, since the whole system
 /// lives on that chip. The 9388 shares the JZ47x0 board with the 9588.
 pub fn load_9388(system_dir: &Path) -> Result<Vec<u8>, String> {
-    let model = &crate::model::MODEL_9388;
-    let dir = firmware_dir(system_dir, model).ok_or_else(|| {
-        format!(
-            "firmware directory not found: {}/bbkemu/{}\n\
-             Copy {NAND_9388} into that directory.",
-            system_dir.display(),
-            model.id
-        )
-    })?;
-    let path = exact_child(&dir, NAND_9388)
-        .filter(|path| path.is_file())
-        .ok_or_else(|| format!("missing firmware: {NAND_9388} in {}", dir.display()))?;
-    std::fs::read(&path).map_err(|error| format!("cannot read {}: {error}", path.display()))
+    read_image(system_dir, &crate::model::MODEL_9388, NAND_9388)
 }
 
 /// A100 firmware: the program ROM, the flash chip and the initial RAM image.
@@ -411,18 +361,6 @@ pub fn load_a100(system_dir: &Path) -> Result<FirmwareA100, String> {
     let rom = rom.expect("ROM is present when nothing is missing");
     let flash = flash.expect("flash image is present when nothing is missing");
     let ram = ram.expect("RAM image is present when nothing is missing");
-    for (name, image, expected) in [
-        (ROM_A100, &rom, crate::a100::bus::ROM_SIZE),
-        (FLASH_A100, &flash, crate::a100::bus::FLASH_SIZE),
-        (RAM_A100, &ram, crate::a100::bus::RAM_SIZE),
-    ] {
-        if image.len() != expected {
-            return Err(format!(
-                "A100/{name}: expected {expected} bytes, got {}",
-                image.len()
-            ));
-        }
-    }
     Ok(FirmwareA100 { rom, flash, ram })
 }
 
@@ -448,11 +386,20 @@ mod tests {
         let dir = root.join(CORE_DIR).join(model.id);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("nand.bin");
-        std::fs::write(&path, b"original").unwrap();
-        assert_eq!(load_s1c33(&root, model).unwrap(), b"original");
+        std::fs::File::create(&path)
+            .unwrap()
+            .set_len(crate::s1c33::NAND_SIZE as u64)
+            .unwrap();
+        assert_eq!(
+            load_s1c33(&root, model).unwrap().len(),
+            crate::s1c33::NAND_SIZE
+        );
         let system = dir.join("系统恢复目录/系统");
         std::fs::create_dir_all(system.join("程序")).unwrap();
-        assert_eq!(load_s1c33(&root, model).unwrap(), b"original");
+        assert_eq!(
+            load_s1c33(&root, model).unwrap().len(),
+            crate::s1c33::NAND_SIZE
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -478,12 +425,12 @@ mod tests {
         let root = temp_dir("fixed");
         let dir = root.join("bbkemu").join("4980");
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("8.BIN"), b"font").unwrap();
-        std::fs::write(dir.join("E.BIN"), b"os").unwrap();
+        std::fs::write(dir.join("8.BIN"), vec![1u8; crate::memory::ROM8_SIZE]).unwrap();
+        std::fs::write(dir.join("E.BIN"), vec![2u8; crate::memory::ROME_SIZE]).unwrap();
 
         let firmware = load(&root, &crate::model::MODEL_4980).unwrap();
-        assert_eq!(firmware.font, b"font");
-        assert_eq!(firmware.os, b"os");
+        assert_eq!(firmware.font, vec![1u8; crate::memory::ROM8_SIZE]);
+        assert_eq!(firmware.os, vec![2u8; crate::memory::ROME_SIZE]);
 
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -493,8 +440,8 @@ mod tests {
         let root = temp_dir("case");
         let dir = root.join("bbkemu").join("4980");
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("8.bin"), b"font").unwrap();
-        std::fs::write(dir.join("e.bin"), b"os").unwrap();
+        std::fs::write(dir.join("8.bin"), vec![1u8; crate::memory::ROM8_SIZE]).unwrap();
+        std::fs::write(dir.join("e.bin"), vec![2u8; crate::memory::ROME_SIZE]).unwrap();
 
         let error = load(&root, &crate::model::MODEL_4980).unwrap_err();
         assert!(error.contains("8.BIN"), "{error}");
@@ -508,10 +455,14 @@ mod tests {
         let root = temp_dir("7980");
         let dir = root.join("bbkemu").join("7980");
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("nor.bin"), b"nor").unwrap();
+        std::fs::write(
+            dir.join("nor.bin"),
+            vec![1u8; crate::bbk7980::bus::NOR_SIZE],
+        )
+        .unwrap();
 
         let firmware = load_7980(&root).unwrap();
-        assert_eq!(firmware.nor, b"nor");
+        assert_eq!(firmware.nor, vec![1u8; crate::bbk7980::bus::NOR_SIZE]);
         assert!(firmware.nand.is_none());
 
         let image = vec![0xAA_u8; crate::bbk7980::nand::IMAGE_SIZE];
@@ -530,7 +481,11 @@ mod tests {
         let root = temp_dir("7980-nand-short");
         let dir = root.join("bbkemu").join("7980");
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("nor.bin"), b"nor").unwrap();
+        std::fs::write(
+            dir.join("nor.bin"),
+            vec![1u8; crate::bbk7980::bus::NOR_SIZE],
+        )
+        .unwrap();
         std::fs::write(dir.join("nand.bin"), b"not a device").unwrap();
 
         let error = load_7980(&root).unwrap_err();
@@ -566,7 +521,7 @@ mod tests {
         assert!(error.contains("nand.bin"), "{error}");
 
         std::fs::write(dir.join("nand.bin"), b"short").unwrap();
-        assert_eq!(load_9588(&root).unwrap(), b"short");
+        assert!(load_9588(&root).is_err());
 
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -587,7 +542,7 @@ mod tests {
         assert!(error.contains("nand.bin"), "{error}");
 
         std::fs::write(dir.join("nand.bin"), b"short").unwrap();
-        assert_eq!(load_9388(&root).unwrap(), b"short");
+        assert!(load_9388(&root).is_err());
 
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -640,7 +595,11 @@ mod tests {
         let root = temp_dir("pointread-load");
         let dir = root.join("bbkemu/T800");
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join(POINTREAD_KERNEL), b"kernel").unwrap();
+        std::fs::write(
+            dir.join(POINTREAD_KERNEL),
+            vec![0; crate::bbk9588::machine::T800_KERNEL.0],
+        )
+        .unwrap();
         std::fs::write(dir.join(POINTREAD_MPLAYER), b"mplayer").unwrap();
         std::fs::write(dir.join(POINTREAD_ENGINE), b"engine").unwrap();
         std::fs::write(dir.join(POINTREAD_SYSINFO), vec![0xaa; 2048]).unwrap();
@@ -650,7 +609,7 @@ mod tests {
 
         let save = root.join("save");
         let mut fw = load_pointread(&root, &crate::model::MODEL_T800, Some(&save)).unwrap();
-        assert_eq!(fw.kernel, b"kernel");
+        assert_eq!(fw.kernel, vec![0; crate::bbk9588::machine::T800_KERNEL.0]);
         assert!(fw.sysinfo.is_none());
         assert!(save.join(CORE_DIR).join("T800").is_dir());
         let mut sector = [0u8; 512];

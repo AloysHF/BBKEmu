@@ -9,8 +9,8 @@ use crate::{
 };
 use audio::AudioPort;
 use cpu::Cpu;
-pub use nand::fill_page_ecc;
 use nand::Nand;
+pub use nand::{fill_page_ecc, SIZE as NAND_SIZE};
 
 const SDRAM: u32 = 0x02000000;
 const IO: usize = 0x40000;
@@ -698,7 +698,7 @@ mod tests {
     use crate::model::MODEL_9288;
 
     #[test]
-    #[ignore = "requires 9288T programmer NAND and V1.5 recovery files"]
+    #[ignore = "requires packed 9288T V1.5 NAND"]
     fn boot_9288t_recovery_opens_listening_and_grammar() {
         use BbkKey::*;
         let root = std::path::PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());
@@ -813,12 +813,14 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires BBKEMU_SYSTEM_DIR and 9288T firmware"]
+    #[ignore = "requires BBKEMU_9288T_PROGRAMMER pointing to the bare programmer NAND"]
     fn boot_9288t_shift_light_and_power() {
-        use BbkKey::*;
-        let root = std::path::PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());
         let model = &crate::model::MODEL_9288T;
-        let image = crate::firmware::read_image(&root, model, "nand.bin").unwrap();
+        use BbkKey::*;
+        let image = std::fs::read(
+            std::env::var_os("BBKEMU_9288T_PROGRAMMER").expect("bare 9288T programmer NAND"),
+        )
+        .unwrap();
         let mut m = Machine::new(model, image).unwrap();
         for _ in 0..100 {
             m.run_frame();
@@ -1060,11 +1062,13 @@ mod tests {
         assert!(decoded > 1000 && peak > 0.01);
     }
     #[test]
-    #[ignore = "requires BBKEMU_SYSTEM_DIR and 9288T firmware"]
+    #[ignore = "requires BBKEMU_9288T_PROGRAMMER pointing to the bare programmer NAND"]
     fn boot_9288t_and_select_second_dictionary() {
         let model = &crate::model::MODEL_9288T;
-        let root = std::path::PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());
-        let image = crate::firmware::read_image(&root, model, "nand.bin").unwrap();
+        let image = std::fs::read(
+            std::env::var_os("BBKEMU_9288T_PROGRAMMER").expect("bare 9288T programmer NAND"),
+        )
+        .unwrap();
         let mut m = Machine::new(model, image).unwrap();
         for _ in 0..100 {
             m.run_frame()
@@ -1090,7 +1094,7 @@ mod tests {
         assert_ne!(first.rgb(90, 22), second.rgb(90, 22));
     }
     #[test]
-    #[ignore = "requires BBKEMU_SYSTEM_DIR and the 9288T V1.5 recovery tree"]
+    #[ignore = "requires BBKEMU_SYSTEM_DIR and a packed 9288T V1.5 NAND"]
     fn plays_the_9288t_longman_pronunciation() {
         use BbkKey::*;
         let model = &crate::model::MODEL_9288T;
@@ -1120,11 +1124,13 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires BBKEMU_SYSTEM_DIR and 9288T firmware"]
+    #[ignore = "requires BBKEMU_9288T_PROGRAMMER pointing to the bare programmer NAND"]
     fn boot_9288t_clock_warning_accepts_input_and_exit() {
         let model = &crate::model::MODEL_9288T;
-        let root = std::path::PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());
-        let image = crate::firmware::read_image(&root, model, "nand.bin").unwrap();
+        let image = std::fs::read(
+            std::env::var_os("BBKEMU_9288T_PROGRAMMER").expect("bare 9288T programmer NAND"),
+        )
+        .unwrap();
         let press = |m: &mut Machine, key| {
             m.set_key(Some(key));
             for _ in 0..12 {

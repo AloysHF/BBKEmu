@@ -80,29 +80,12 @@ RetroDroid copies the listed files from `BIOS/bbk/<model>/` to
 | A100 | `rom.bin` (8 MiB), `flash.bin` (2 MiB), `ram.bin` (32 KiB) |
 | T800, T900 | `sec0_kernel.bin`, `sec1_mplayer.bin`, `sec2_engine.bin`, optional `disk_*.img` |
 
-For the 6988, 9188 and 9688, first install the original
-[recovery files](9x88.md) under your desktop system directory.
-RetroDroid synchronizes individual files. Use the standalone emulator
-to convert each recovery image into the same disk image the core uses
-in memory. Run the command for each model you own.
-
-```sh
-bbk-emu --model 6988 --system-dir system --export-retrodroid output
-bbk-emu --model 9188 --system-dir system --export-retrodroid output
-bbk-emu --model 9688 --system-dir system --export-retrodroid output
-```
-
-Copy the generated model folders from `output/` to `BIOS/bbk/` on the
-device. Export creates a new folder per model and refuses to overwrite
-an existing one. It leaves the original files untouched and excludes
-save overlays. For models using `nand.bin`, copy the dump directly to
-its model folder. The single-file picker can assign the same basename
-to multiple models.
+[Pack recovery trees](Firmware.md) on a desktop first. Copy each generated model folder to `BIOS/bbk/`. Optional A-series speech uses `BIOS/bbk/shared/speech.pcm` and the matching dictionary ROMs. Import the shared folder separately if the frontend only synchronizes selected model folders.
 
 ### Core behavior
 
 - The core reads firmware from the system directory supplied by the host.
-  Original recovery directories take precedence over converted images.
+  Only the packed images are loaded.
   RetroArch on Android can use the [desktop layout](RetroArch-Core.md).
 - Saves and in-game files go to the directory answered by
   `RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY`; the content path itself may be a

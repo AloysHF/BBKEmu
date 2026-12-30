@@ -23,7 +23,7 @@ use crate::lcd::Frame;
 /// loader lives at offset 4 (offset 0 is the loader header).
 pub const RESET_PC: u32 = 0x8000_0004;
 /// Size and CRC-32 of the supported T900 kernel build.
-const T900_KERNEL: (usize, u32) = (6_757_888, 0xbc4d_acbf);
+pub const T900_KERNEL: (usize, u32) = (6_757_888, 0xbc4d_acbf);
 
 /// MMIO windows that route into the shared SoC state.
 const SOC_WINDOWS: &[(u32, u32)] = &[
@@ -47,7 +47,7 @@ const SOC_WINDOWS: &[(u32, u32)] = &[
 /// Entry point of the linked T800/T900 OS kernel (`sec0_kernel.bin`).
 pub const POINTREAD_ENTRY: u32 = 0x8000_4000;
 /// Size and CRC-32 of the supported T800 kernel build.
-const T800_KERNEL: (usize, u32) = (6_446_592, 0x0438_3748);
+pub const T800_KERNEL: (usize, u32) = (6_446_592, 0x0438_3748);
 
 /// A running 9588.
 pub struct Machine {

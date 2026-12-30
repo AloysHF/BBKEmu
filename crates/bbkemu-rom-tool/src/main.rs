@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use anyhow::{bail, Context, Result};
 use capstone::prelude::*;
 use clap::{Args, Parser, Subcommand};
+mod check;
 mod pack;
 mod recovery;
 
@@ -24,6 +25,13 @@ enum Action {
         input: PathBuf,
         #[arg(long)]
         output: PathBuf,
+    },
+    /// Check installed firmware or require one model.
+    Check {
+        #[arg(long, default_value = "system")]
+        system_dir: PathBuf,
+        #[arg(long)]
+        model: Option<String>,
     },
     /// Print the size and SHA-256 of one image.
     Info { file: PathBuf },
@@ -107,6 +115,7 @@ fn main() -> Result<()> {
             input,
             output,
         } => return pack::run(&model, &input, &output),
+        Action::Check { system_dir, model } => return check::run(&system_dir, model.as_deref()),
         Action::Info { file } => return info(&file),
         Action::Analyze(cli) => cli,
     };
