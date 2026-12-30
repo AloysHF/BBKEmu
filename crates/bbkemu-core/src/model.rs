@@ -317,6 +317,18 @@ pub const MODEL_768: BbkModel = BbkModel {
     panel_shades: [0x0085_948E, 0x0010_1410, 0, 0],
 };
 
+/// BBK BA777. A shell-only dictionary with a measured shell and no emulated board.
+pub const MODEL_777: BbkModel = BbkModel {
+    id: "777",
+    name: "BA777",
+    lcd_width: 159,
+    lcd_height: 96,
+    bank_sys_d: 0,
+    entry_point: 0,
+    // Sampled from the unpowered glass in res/777.png.
+    panel_shades: [0x0096_A59E, 0x0010_1410, 0, 0],
+};
+
 /// BBK 6988 with a landscape four-shade panel.
 pub const MODEL_6988: BbkModel = BbkModel {
     id: "6988",
@@ -448,6 +460,7 @@ impl BbkModel {
                 | "759"
                 | "767"
                 | "768"
+                | "777"
         )
     }
 
@@ -493,6 +506,7 @@ pub fn from_id(id: &str) -> Option<&'static BbkModel> {
         "759" => Some(&MODEL_759),
         "767" => Some(&MODEL_767),
         "768" => Some(&MODEL_768),
+        "777" => Some(&MODEL_777),
         "9188" => Some(&MODEL_9188),
         "9288" => Some(&MODEL_9288),
         "9288S" | "9288s" => Some(&MODEL_9288S),

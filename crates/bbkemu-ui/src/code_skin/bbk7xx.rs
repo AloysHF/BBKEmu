@@ -206,6 +206,18 @@ pub(super) fn modern(
     spec: &Modern,
     rows: [&[Legend]; 4],
 ) {
+    modern_with(canvas, keys, spec, rows, false);
+}
+
+/// The same layout, with circular oval caps instead of rounded rectangles
+/// (used by the BA777).
+pub(super) fn modern_with(
+    canvas: &mut Canvas,
+    keys: &mut Vec<KeyRegion>,
+    spec: &Modern,
+    rows: [&[Legend]; 4],
+    oval: bool,
+) {
     body(
         canvas,
         spec.outer,
@@ -280,21 +292,36 @@ pub(super) fn modern(
                 2 | 3 => spec.light,
                 _ => spec.dark,
             };
-            rounded_key(
-                canvas,
-                keys,
-                item.code,
-                x,
-                *y,
-                spec.key_w,
-                spec.key_h,
-                spec.key_radius,
-                look,
-                spec.key_rim,
-                item.label,
-                32,
-                item.ink,
-            );
+            if oval {
+                canvas.ellipse(
+                    x,
+                    *y,
+                    (spec.key_w + 4) / 2,
+                    (spec.key_h + 4) / 2,
+                    spec.key_rim,
+                );
+                cap(canvas, x, *y, spec.key_w, spec.key_h, look);
+                if !item.label.is_empty() {
+                    canvas.text_centered(item.label, x, *y, 30, item.ink);
+                }
+                add_key(keys, item.code, x, *y, spec.key_w, spec.key_h);
+            } else {
+                rounded_key(
+                    canvas,
+                    keys,
+                    item.code,
+                    x,
+                    *y,
+                    spec.key_w,
+                    spec.key_h,
+                    spec.key_radius,
+                    look,
+                    spec.key_rim,
+                    item.label,
+                    32,
+                    item.ink,
+                );
+            }
             if !item.sup.is_empty() {
                 let sy = if row == 0 { *y - 30 } else { *y - 34 };
                 canvas.text_centered(item.sup, x + 26, sy, 18, item.sup_ink);
