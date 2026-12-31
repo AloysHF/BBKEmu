@@ -98,13 +98,19 @@ fn info(path: &std::path::Path) -> Result<()> {
     use sha2::{Digest, Sha256};
     let mut file = fs::File::open(path).with_context(|| path.display().to_string())?;
     let mut hash = Sha256::new();
-    let size = std::io::copy(&mut file, &mut hash)?;
-    println!(
-        "{}  {} bytes  SHA-256 {:x}",
-        path.display(),
-        size,
-        hash.finalize()
-    );
+    let mut buffer = [0u8; 64 * 1024];
+    let mut size = 0u64;
+    loop {
+        let read = std::io::Read::read(&mut file, &mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hash.update(&buffer[..read]);
+        size += read as u64;
+    }
+    let digest = hash.finalize();
+    let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    println!("{}  {} bytes  SHA-256 {}", path.display(), size, hex);
     Ok(())
 }
 
