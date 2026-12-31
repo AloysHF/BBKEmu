@@ -92,6 +92,7 @@ fn tint(color: u32, weight: u32) -> u32 {
 // Canvas
 // ---------------------------------------------------------------------------
 
+#[derive(Clone)]
 pub(super) struct Canvas {
     width: usize,
     height: usize,

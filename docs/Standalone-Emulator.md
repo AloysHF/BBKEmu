@@ -105,7 +105,9 @@ cargo run --release -p bbkemu -- --system-dir tmp/roms -m 5988
 bbk-emu -m 5988 --screenshot 5988.png
 ```
 
-The LCD shows the model number and “当前机型未实际支持” (emulation unavailable).
+The LCD shows the model number and “当前机型未实际支持” (emulation unavailable)
+by default; pass `--preview-notice off` to hide that overlay and show the
+unpowered glass instead (useful when comparing against the reference photos).
 The keys highlight when pressed. There is no running CPU, game loading,
 or save data. The preview always shows the whole device, including when
 `--lcd-only` is set. F12, `--frames` and `--screenshot` capture the full
@@ -325,6 +327,7 @@ bbk-emu [OPTIONS] [GAME_PATH]
 | `--cheat <CODE>` | string | — | Cheat code in format `AAAAAAVV` (address=value). Repeatable for multiple cheats. |
 | `-S, --screenshot <PATH>` | path | — | Take a screenshot after N frames and exit (saves as PNG). |
 | `--screenshot-frames <N>` | integer | `30` | Number of frames to run before taking screenshot. |
+| `--preview-notice <on\|off>` | `on`, `off` | `on` | Show or hide the “当前机型未实际支持” overlay on shell-only previews. |
 
 `--screenshot-frames` only has an effect together with `--screenshot`.
 
