@@ -100,6 +100,9 @@ for size in BRAND_SIZES:
 # Standalone shell preview notice, scaled to fit the LCD.
 for ch in "当前机型未实际支持":
     jobs.setdefault((ch, 36), CJK_FONT)
+# BA717 publisher credits, book titles and key legends at their print size.
+for ch in "小商务印书馆国有限公司角度学《》":
+    jobs[(ch, 23)] = CJK_FONT
 # Oversized wordmarks printed on the colour shells (see res/9588.png).
 for ch in "步步高":
     jobs[(ch, 104)] = BRAND_FONT
