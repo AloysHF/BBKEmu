@@ -1,4 +1,4 @@
-//! Drawing primitives shared by the BA739, BA777 and BA3289.
+//! Drawing primitives shared by the BA739, BA777, BA3289 and 9688.
 use super::{mix, Canvas, Rect};
 pub(super) const fn rect(x: usize, y: usize, width: usize, height: usize) -> Rect {
     Rect {
@@ -50,10 +50,13 @@ pub(super) fn brand(c: &mut Canvas, x: i32, y: i32, h: i32, ink: u32) {
     scaled_brand(c, x, y, h, 1, ink);
 }
 pub(super) fn scaled_brand(c: &mut Canvas, x: i32, y: i32, h: i32, scale: i32, ink: u32) {
+    brand_with_width(c, x, y, h, 181 * scale, ink);
+}
+pub(super) fn brand_with_width(c: &mut Canvas, x: i32, y: i32, h: i32, width: i32, ink: u32) {
     let mut stroke = |start: i32, points: &[(i32, i32)]| {
         let pts: Vec<_> = points
             .iter()
-            .map(|&(u, v)| (x + scale * (start + u + (40 - v) / 4), y + v * h / 40))
+            .map(|&(u, v)| (x + width * (start + u + (40 - v) / 4) / 181, y + v * h / 40))
             .collect();
         c.poly(&pts, ink);
     };
