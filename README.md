@@ -46,8 +46,9 @@ BBK (步步高) electronic dictionary game emulator written in Rust. Plays `.gam
 
 Emulated models require their own firmware. Missing firmware is a startup
 error. The standalone app also offers [preview-only models](docs/Standalone-Emulator.md#preview-only-models)
-for models without an emulated board, and `--shell-only` draws any model's
-shell without firmware.
+for models without an emulated board, `--shell-only` draws any model's
+shell without firmware, and `--lcd-only` shows the notice screen when firmware
+is missing.
 
 - **4.BIN** — Four 4 MiB dictionary banks in a single 16 MiB file, required for 5980 and for dictionary lookup on 4980/4988
 - **A.BIN**, **C.BIN** and **shared/speech.pcm** — [original dictionary recordings and playback setup](docs/9x88.md#a-series-speech)
@@ -239,7 +240,6 @@ setup and build instructions.
 - ✅ Input handling (keyboard mapping)
 - ✅ Game loading (.gam files)
 - ✅ Save states
-- ✅ LCD orientation option (portrait/landscape)
 - ✅ Device shell (full keyboard) option and L3 toggle
 - ✅ CPU/Timer clock rate adjustment
 - ✅ SRAM support (flash memory)
@@ -254,7 +254,7 @@ cheats and CPU/timer rate options are available on the A-series only.
 #### Core Options
 
 Configurable from RetroArch's *Quick Menu → Core Options* (device shell,
-LCD orientation, CPU/Timer clock rate, key repeat interval). Press **L3** to
+CPU/Timer clock rate, key repeat interval). Press **L3** to
 toggle between the full device shell and the LCD-only view. See [RetroArch Core](docs/RetroArch-Core.md) for the full list.
 
 #### RetroPad Button Mapping

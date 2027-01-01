@@ -138,8 +138,8 @@ The output bundle is written to `out/bbkemu-emulatorjs.zip`.
 ## Notes and limitations
 
 - The browser build renders the 159×96 LCD through libretro's software path.
-  EmulatorJS scales it, so the LCD theme and swap options still apply.
-- Core options (LCD color, orientation, CPU/timer rate, key repeat) are
+  EmulatorJS scales it, so the LCD theme option still applies.
+- Core options (LCD color, CPU/timer rate, key repeat) are
   available through the EmulatorJS core-options menu.
 - Frontend save states use `retro_serialize`, so they stay in browser storage
   and are not written back to a file.

@@ -115,7 +115,8 @@ selected scale.
 `--lcd-only` shows only the screen at the selected scale. For a preview-only
 model the notice itself is drawn as the screen at the panel size (159×96)
 multiplied by `--scale`; the window, F12, `--frames` and `--screenshot` all use
-that screen image.
+that screen image. It needs no firmware on any model: an emulated model whose
+firmware is not installed also draws the notice screen instead of failing.
 
 `--shell-only` skips firmware and emulation for every model and draws only the
 device shell with a blank glass. F12, `--frames` and `--screenshot` capture the
@@ -125,7 +126,7 @@ are ignored. A GAME argument is rejected.
 
 When no mode flag is given, preview mode is limited to the models listed above.
 A missing firmware file on an emulated model still produces a startup error
-unless `--shell-only` is passed.
+unless `--shell-only` or `--lcd-only` is passed.
 
 To compare a shell with its reference photo, capture a 600-pixel-high
 `--shell-only` preview. The comparison script needs Pillow and
@@ -344,7 +345,7 @@ bbk-emu [OPTIONS] [GAME_PATH]
 | `--frames <N>` | integer | — | Run headless for N frames, save the whole device (or the screen with `--lcd-only`) to `--output`, then exit. |
 | `--save-dir <DIR>` | directory | sibling `saves` | Store device flash, states, NAND changes and point-reader settings under `<DIR>/bbkemu/<model>/`. |
 | `--microphone` | flag | off | Allow T800 and T900 recording through the default input device during interactive use. |
-| `--lcd-only` | flag | off | Show only the screen at `--scale`: the LCD panel, or the “当前机型未实际支持” notice drawn as the screen for preview-only models. |
+| `--lcd-only` | flag | off | Show only the screen at `--scale`: the LCD panel, or the “当前机型未实际支持” notice drawn as the screen when the model is preview-only or its firmware is not installed. |
 | `--shell-only` | flag | off | Show only the device shell with a blank screen; skips firmware and emulation. Mutually exclusive with `--lcd-only`. |
 | `--cpu-rate <N>` | `0.25`–`8.0` | `1.0` | CPU clock rate multiplier. |
 | `--timer-rate <N>` | `0.25`–`8.0` | `1.0` | Timer clock rate multiplier. |

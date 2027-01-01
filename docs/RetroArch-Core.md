@@ -102,7 +102,6 @@ applies on content load.
 | Point-reading Microphone | disabled, enabled | disabled | Allow T800 and T900 capture on frontends providing the libretro microphone interface v1. |
 | BBK Model | 4980, 4988, 5980, 6988, 7980, 9188, 9288, 9288S, 9288T, 9688, 9588, 9388, A100, T800, T900 | 4980 | Machine to emulate; selects the `bbkemu/<model>/` firmware folder |
 | Device Shell (Full Keyboard) | enabled, disabled | enabled | Show the full device shell with its on-screen keys or only the bare LCD (L3 toggles live) |
-| Swap LCD Width/Height | portrait, landscape | portrait | Swap display dimensions for landscape orientation |
 | CPU Clock Rate | 0.25, 0.50, 0.75, 1.00, 1.50, 2.00, 3.00, 4.00, 8.00 | 1.00 | CPU speed multiplier |
 | Timer Clock Rate | 0.25, 0.50, 0.75, 1.00, 1.50, 2.00, 3.00, 4.00, 8.00 | 1.00 | Timer speed multiplier |
 | Key Repeat Interval | 0, 50, 100, 150, 200, 250, 300, 400, 500 | 0 | Minimum interval between repeated key presses (ms); 0 = no limit |
@@ -172,11 +171,6 @@ built-in programs but not the dictionaries, so the dictionary entries answer
 `open file error` and the 背诵 category answers 您需要下载字典数据 — the firmware's
 own response to a chip without downloaded dictionary data, not an emulation
 fault.
-
-### Swap LCD Width/Height
-
-Some BBK games are designed for landscape display. This option swaps the LCD
-dimensions (159×96 becomes 96×159) for better gameplay on widescreen displays.
 
 ### CPU Clock Rate
 

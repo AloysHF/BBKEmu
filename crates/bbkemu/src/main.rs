@@ -258,15 +258,10 @@ fn main() -> Result<()> {
             "{} only supports shell preview and cannot load games",
             bbk_model.id
         );
-        log::info!("{} preview (no firmware or emulation)", bbk_model.id);
         if mode == DisplayMode::LcdOnly {
-            if let Some(path) = headless_path(&cli) {
-                save_notice_png(path, bbk_model, cli.scale)?;
-                log::info!("Preview screen saved to {}", path.display());
-                return Ok(());
-            }
-            return App::new(&cli, bbk_model, None, None, PathBuf::new(), None).run();
+            return show_notice_screen(&cli, bbk_model);
         }
+        log::info!("{} preview (no firmware or emulation)", bbk_model.id);
         let skin = DeviceSkin::code(bbk_model, cli.scale)?;
         if let Some(path) = headless_path(&cli) {
             save_device_png(path, &skin, DeviceScreen::Notice, None)?;
@@ -274,6 +269,14 @@ fn main() -> Result<()> {
             return Ok(());
         }
         return App::new(&cli, bbk_model, None, Some(skin), PathBuf::new(), None).run();
+    }
+    // --lcd-only never requires firmware: a model whose firmware is not
+    // installed falls back to the notice drawn as its screen.
+    if mode == DisplayMode::LcdOnly
+        && cli.game.is_none()
+        && firmware::firmware_dir(&cli.system_dir, bbk_model).is_none()
+    {
+        return show_notice_screen(&cli, bbk_model);
     }
     let is_7980 = bbk_model.id == model::MODEL_7980.id;
     let is_a100 = bbk_model.id == model::MODEL_A100.id;
@@ -514,6 +517,19 @@ fn main() -> Result<()> {
     };
 
     App::new(&cli, bbk_model, Some(machine), skin, save_path, flash_path).run()
+}
+
+/// Show the "当前机型未实际支持" notice as the screen alone, skipping firmware
+/// and emulation. Used by `--lcd-only` for preview-only models and for models
+/// whose firmware is not installed.
+fn show_notice_screen(cli: &Cli, model: &'static BbkModel) -> Result<()> {
+    log::info!("{} screen preview (no firmware or emulation)", model.id);
+    if let Some(path) = headless_path(cli) {
+        save_notice_png(path, model, cli.scale)?;
+        log::info!("Preview screen saved to {}", path.display());
+        return Ok(());
+    }
+    App::new(cli, model, None, None, PathBuf::new(), None).run()
 }
 
 /// Output path for a headless preview or shell-only run: `--frames` writes

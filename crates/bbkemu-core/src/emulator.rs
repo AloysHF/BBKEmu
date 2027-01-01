@@ -8,7 +8,7 @@ use crate::cpu::CpuWrapper;
 use crate::debug::Debugger;
 use crate::gam::GamFile;
 use crate::input::{BbkKey, Input};
-use crate::lcd::{Lcd, LcdOrientation, LcdTheme};
+use crate::lcd::{Lcd, LcdTheme};
 use crate::memory::Memory;
 use crate::model::{BbkModel, MODEL_4980};
 use crate::save::SaveState;
@@ -29,8 +29,6 @@ pub struct Emulator {
     pub cheat: CheatEngine,
     /// Current model
     model: &'static BbkModel,
-    /// LCD display orientation
-    lcd_orientation: LcdOrientation,
     /// LCD color theme
     lcd_theme: LcdTheme,
     /// CPU clock rate multiplier (1.0 = normal speed)
@@ -77,7 +75,6 @@ impl Emulator {
             debug: Debugger::new(),
             cheat: CheatEngine::new(),
             model,
-            lcd_orientation: LcdOrientation::Portrait,
             lcd_theme: LcdTheme::GREY,
             cpu_rate: 1.0,
             timer_rate: 1.0,
@@ -603,16 +600,6 @@ impl Emulator {
         &FB
     }
 
-    /// Set LCD display orientation
-    pub fn set_lcd_orientation(&mut self, orientation: LcdOrientation) {
-        self.lcd_orientation = orientation;
-    }
-
-    /// Get LCD display orientation
-    pub fn lcd_orientation(&self) -> LcdOrientation {
-        self.lcd_orientation
-    }
-
     /// Set LCD color theme
     pub fn set_lcd_theme(&mut self, theme: LcdTheme) {
         self.lcd_theme = theme;
@@ -621,16 +608,6 @@ impl Emulator {
     /// Get LCD color theme
     pub fn lcd_theme(&self) -> &LcdTheme {
         &self.lcd_theme
-    }
-
-    /// Get the display width considering orientation
-    pub fn display_width(&self) -> usize {
-        self.lcd_orientation.width()
-    }
-
-    /// Get the display height considering orientation
-    pub fn display_height(&self) -> usize {
-        self.lcd_orientation.height()
     }
 
     /// Set CPU clock rate multiplier
@@ -706,41 +683,6 @@ impl Emulator {
         } else {
             for i in 0..159 * 96 {
                 buf[i] = if pixels[i] { theme.fg } else { theme.bg };
-            }
-        }
-    }
-
-    /// Render LCD to RGB565 buffer with orientation support
-    pub fn render_lcd_with_orientation(&mut self, buf: &mut [u16], ghosting: bool) {
-        let theme = self.lcd_theme;
-        let pixels = self.render_lcd_buffer();
-
-        match self.lcd_orientation {
-            LcdOrientation::Portrait => {
-                if ghosting {
-                    self.lcd.render_with_ghosting(buf, &pixels, &theme);
-                } else {
-                    for i in 0..159 * 96 {
-                        buf[i] = if pixels[i] { theme.fg } else { theme.bg };
-                    }
-                }
-            }
-            LcdOrientation::Landscape => {
-                let mut portrait = [0u16; 159 * 96];
-                if ghosting {
-                    self.lcd
-                        .render_with_ghosting(&mut portrait, &pixels, &theme);
-                } else {
-                    for i in 0..159 * 96 {
-                        portrait[i] = if pixels[i] { theme.fg } else { theme.bg };
-                    }
-                }
-                // Rotate 90 degrees clockwise: portrait[y*159+x] -> buf[x*96+(95-y)]
-                for y in 0..96 {
-                    for x in 0..159 {
-                        buf[x * 96 + (95 - y)] = portrait[y * 159 + x];
-                    }
-                }
             }
         }
     }
