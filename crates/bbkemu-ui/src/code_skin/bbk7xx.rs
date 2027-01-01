@@ -209,15 +209,9 @@ pub(super) fn modern(
     modern_with(canvas, keys, spec, rows, false);
 }
 
-/// The same layout, with circular oval caps instead of rounded rectangles
-/// (used by the BA777).
-pub(super) fn modern_with(
-    canvas: &mut Canvas,
-    keys: &mut Vec<KeyRegion>,
-    spec: &Modern,
-    rows: [&[Legend]; 4],
-    oval: bool,
-) {
+/// Body, bezel, glass, digit strip, hinge and deck — everything above the key
+/// rows. Models with a non-standard legend layout draw their own rows.
+pub(super) fn chassis(canvas: &mut Canvas, spec: &Modern) {
     body(
         canvas,
         spec.outer,
@@ -280,7 +274,18 @@ pub(super) fn modern_with(
         spec.deck_top,
         spec.deck_bottom,
     );
+}
 
+/// The same layout, with circular oval caps instead of rounded rectangles
+/// (used by the BA777).
+pub(super) fn modern_with(
+    canvas: &mut Canvas,
+    keys: &mut Vec<KeyRegion>,
+    spec: &Modern,
+    rows: [&[Legend]; 4],
+    oval: bool,
+) {
+    chassis(canvas, spec);
     for (row, (items, y)) in rows.iter().zip(spec.key_y.iter()).enumerate() {
         for (col, item) in items.iter().enumerate() {
             if item.style == 255 {
