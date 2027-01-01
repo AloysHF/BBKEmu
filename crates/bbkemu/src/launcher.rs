@@ -11,7 +11,9 @@ use std::path::{Path, PathBuf};
 use bbkemu_core::firmware::{self, layout};
 use bbkemu_core::model;
 use clap::CommandFactory;
-use emu_shell::{ArgCategory, ArgSpec, FirmwareState, LaunchRequest, LauncherSpec, ModelOption};
+use emu_shell::{
+    ArgCategory, ArgSpec, FirmwareState, LaunchRequest, LauncherSpec, ModelOption, SystemDirMode,
+};
 
 const FIRMWARE_MODELS: &[&str] = &[
     "4980", "4988", "5980", "6988", "7980", "9188", "9288", "9288S", "9288T", "9388", "9588",
@@ -83,6 +85,7 @@ fn launcher_spec(default_system_dir: PathBuf) -> LauncherSpec {
             .to_string(),
         models,
         default_model: Some("4980".to_string()),
+        system_dir_mode: SystemDirMode::Required,
         default_system_dir,
         system_dir_label: "固件目录".to_string(),
         firmware_hint: "固件放在 <固件目录>/bbkemu/<机型>/ 下，例如 4980 需要 8.BIN 和 E.BIN；\
@@ -91,6 +94,7 @@ fn launcher_spec(default_system_dir: PathBuf) -> LauncherSpec {
         game_label: "游戏文件 (.gam)".to_string(),
         game_extensions: vec!["gam".to_string()],
         allow_launch_without_game: true,
+        game_accepts_directory: false,
         args: cli_arg_specs(),
         firmware_check: firmware_state,
         build_args,
