@@ -2,6 +2,7 @@
 
 mod audio;
 mod books;
+mod launcher;
 
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -162,6 +163,16 @@ fn prepare_save_dir(system: &Path, dir: &Path) -> Result<()> {
 }
 
 fn main() -> Result<()> {
+    // Bare executable (for example a Windows double-click) opens the shared
+    // launcher instead of printing a CLI error into a console that vanishes.
+    // Any argument keeps the existing command-line behaviour unchanged.
+    if std::env::args_os().len() == 1 {
+        return launcher::run();
+    }
+    run_cli()
+}
+
+fn run_cli() -> Result<()> {
     let cli = Cli::parse();
 
     // Setup logging

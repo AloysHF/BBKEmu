@@ -134,6 +134,12 @@ transfer the core does not implement yet.
 
 Download the latest binary from the [Releases](https://github.com/AloysHF/BBKEmu/releases) page.
 
+Running `bbk-emu` without any arguments opens a GUI launcher (pick model,
+firmware directory and `.gam` file, or drag them in; preview and copy the
+equivalent command line, and add extra CLI arguments via a picker with
+completions and live validation). Passing any argument keeps the command-line
+behaviour below unchanged.
+
 The basic usage is listed below, but there are many more options for controlling the behavior of the emulator. See the [Standalone Emulator](docs/Standalone-Emulator.md) documentation for the full list of options.
 
 ```bash
