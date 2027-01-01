@@ -440,8 +440,10 @@ pub const MODEL_A100: BbkModel = BbkModel {
 };
 
 impl BbkModel {
-    /// Models with a measured shell but no emulated board.
-    pub fn is_shell_only(&self) -> bool {
+    /// Models with a measured shell but no emulated board. The standalone
+    /// frontend runs these as previews: the shell plus the unsupported-model
+    /// notice instead of a live LCD.
+    pub fn is_preview_model(&self) -> bool {
         matches!(
             self.id,
             "3288"
@@ -542,7 +544,7 @@ mod tests {
         let a100 = from_id("A100").expect("A100 is registered");
         assert_eq!((a100.id, a100.name), ("A100", "A100"));
         assert_eq!((a100.lcd_width, a100.lcd_height), (160, 96));
-        assert!(!a100.is_shell_only());
+        assert!(!a100.is_preview_model());
         assert_eq!(from_id("a100").map(|model| model.id), Some("A100"));
     }
 

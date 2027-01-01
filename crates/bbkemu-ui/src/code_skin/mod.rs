@@ -793,6 +793,22 @@ impl Canvas {
     }
 }
 
+/// Draw the standalone preview notice on a screen-sized canvas at panel
+/// resolution: the paper shade behind the model id and message in ink.
+pub(super) fn notice_screen(model: &BbkModel, width: usize, height: usize) -> Vec<u32> {
+    let mut canvas = Canvas::new(width, height, model.panel_shades[0]);
+    canvas.preview_notice(
+        model,
+        Rect {
+            x: 0,
+            y: 0,
+            width,
+            height,
+        },
+    );
+    canvas.pixels
+}
+
 /// Sine of `x` using a Taylor series after reduction to `[-pi, pi]`.
 ///
 /// The Lanczos kernel only evaluates `sin` on arguments up to about `3*pi`, so

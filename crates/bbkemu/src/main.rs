@@ -16,7 +16,7 @@ use clap::Parser;
 
 use bbkemu_core::audio::AUDIO_SAMPLE_RATE;
 use bbkemu_core::input::BbkKey;
-use bbkemu_core::lcd::{Frame, LcdOrientation};
+use bbkemu_core::lcd::Frame;
 use bbkemu_core::save::SaveState;
 use bbkemu_core::{firmware, model, BbkModel, Machine};
 use bbkemu_ui::{panel_geometry, DeviceSkin};
@@ -50,7 +50,7 @@ struct Cli {
     fullscreen: bool,
 
     /// Firmware models: 4980, 4988, 5980, 6988, 7980, 9188, 9288, 9288S, 9288T, 9388, 9588, 9688, A100, T800, T900.
-    /// Shell previews: 3288, 3289, 3680, 3980, 3988, 4668, 4680, 5988, 6980, 717, 739, 757, 758, 759, 767, 768, 777.
+    /// Preview-only models: 3288, 3289, 3680, 3980, 3988, 4668, 4680, 5988, 6980, 717, 739, 757, 758, 759, 767, 768, 777.
     #[arg(short, long, default_value = "4980")]
     model: String,
 
@@ -82,13 +82,14 @@ struct Cli {
     #[arg(long)]
     frames: Option<u64>,
 
-    /// Swap LCD width and height for landscape display
-    #[arg(long)]
-    swap_lcd: bool,
-
-    /// Show only the LCD instead of the whole device
-    #[arg(long = "lcd-only")]
+    /// Show only the screen at the selected scale: the LCD panel, or the
+    /// "当前机型未实际支持" notice for models without an emulator
+    #[arg(long = "lcd-only", conflicts_with = "shell_only")]
     lcd_only: bool,
+
+    /// Show only the device shell with a blank screen; skips firmware and emulation
+    #[arg(long = "shell-only")]
+    shell_only: bool,
 
     /// CPU clock rate multiplier (0.25 - 8.0)
     #[arg(long, default_value = "1.0")]
@@ -113,10 +114,31 @@ struct Cli {
     /// Number of frames to run before taking screenshot (default: 30)
     #[arg(long = "screenshot-frames", default_value = "30")]
     screenshot_frames: u32,
+}
 
-    /// Show the "当前机型未实际支持" notice on shell-only previews
-    #[arg(long, value_name = "on|off", default_value = "on", value_parser = ["on", "off"])]
-    preview_notice: String,
+/// What the frontend draws and saves. The three states are mutually exclusive:
+/// the default whole-device view, `--lcd-only`, and `--shell-only`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DisplayMode {
+    /// Whole device: live LCD on emulated models, the preview notice on
+    /// preview-only models.
+    Default,
+    /// Screen only: the LCD panel, or the preview notice as a screen image.
+    LcdOnly,
+    /// Whole device with a blank screen; no firmware or emulation runs.
+    ShellOnly,
+}
+
+impl DisplayMode {
+    fn from_cli(cli: &Cli) -> Self {
+        if cli.shell_only {
+            Self::ShellOnly
+        } else if cli.lcd_only {
+            Self::LcdOnly
+        } else {
+            Self::Default
+        }
+    }
 }
 
 /// Logger for the frontend.
@@ -191,8 +213,10 @@ fn main() -> Result<()> {
         .clone()
         .unwrap_or_else(|| cli.system_dir.with_file_name("saves"));
     let model_dir = save_root.join(firmware::CORE_DIR).join(bbk_model.id);
+    let mode = DisplayMode::from_cli(&cli);
     if cli.game.is_none()
-        && !bbk_model.is_shell_only()
+        && mode != DisplayMode::ShellOnly
+        && !bbk_model.is_preview_model()
         && firmware::firmware_dir(&cli.system_dir, bbk_model).is_some()
         && (bbk_model.is_s1c33()
             || bbk_model.is_pointread()
@@ -208,17 +232,44 @@ fn main() -> Result<()> {
             cli.import_book.as_deref(),
         );
     }
-    if bbk_model.is_shell_only() {
+    // Shell-only mode never touches firmware or emulation, for any model.
+    // Emulation-only options (--save-dir, --cpu-rate, --timer-rate, --cheat)
+    // are accepted and ignored.
+    if mode == DisplayMode::ShellOnly {
+        anyhow::ensure!(
+            cli.game.is_none(),
+            "--shell-only shows the device shell and cannot load games"
+        );
+        log::info!(
+            "{} shell-only preview (no firmware or emulation)",
+            bbk_model.id
+        );
+        let skin = DeviceSkin::code(bbk_model, cli.scale)?;
+        if let Some(path) = headless_path(&cli) {
+            save_device_png(path, &skin, DeviceScreen::Blank, None)?;
+            log::info!("Shell saved to {}", path.display());
+            return Ok(());
+        }
+        return App::new(&cli, bbk_model, None, Some(skin), PathBuf::new(), None).run();
+    }
+    if bbk_model.is_preview_model() {
         anyhow::ensure!(
             cli.game.is_none(),
             "{} only supports shell preview and cannot load games",
             bbk_model.id
         );
-        log::info!("{} shell preview (no firmware or emulation)", bbk_model.id);
-        let mut skin = DeviceSkin::code(bbk_model, cli.scale)?;
-        skin.set_notice_enabled(cli.preview_notice == "on");
-        if let Some(path) = cli.frames.map(|_| &cli.output).or(cli.screenshot.as_ref()) {
-            save_preview(path, &skin, None)?;
+        log::info!("{} preview (no firmware or emulation)", bbk_model.id);
+        if mode == DisplayMode::LcdOnly {
+            if let Some(path) = headless_path(&cli) {
+                save_notice_png(path, bbk_model, cli.scale)?;
+                log::info!("Preview screen saved to {}", path.display());
+                return Ok(());
+            }
+            return App::new(&cli, bbk_model, None, None, PathBuf::new(), None).run();
+        }
+        let skin = DeviceSkin::code(bbk_model, cli.scale)?;
+        if let Some(path) = headless_path(&cli) {
+            save_device_png(path, &skin, DeviceScreen::Notice, None)?;
             log::info!("Preview saved to {}", path.display());
             return Ok(());
         }
@@ -351,10 +402,6 @@ fn main() -> Result<()> {
         )
     } else {
         let mut emu = bbkemu_core::Emulator::new(bbk_model);
-        if cli.swap_lcd {
-            emu.set_lcd_orientation(LcdOrientation::Landscape);
-            log::info!("LCD orientation: Landscape (swapped)");
-        }
         emu.set_cpu_rate(cli.cpu_rate);
         emu.set_timer_rate(cli.timer_rate);
         emu.set_key_repeat_interval(cli.key_repeat_interval);
@@ -413,8 +460,6 @@ fn main() -> Result<()> {
     log::info!("Starting BBKEmu with model {}", bbk_model.name);
     log::info!("Scale: {}x", cli.scale);
 
-    let shades = bbk_model.panel_shades;
-
     if let Some(frames) = cli.frames {
         for _ in 0..frames {
             machine.run_frame();
@@ -422,13 +467,7 @@ fn main() -> Result<()> {
             machine.mix_audio(&mut block);
         }
         let frame = machine.frame();
-        save_png(
-            &cli.output,
-            &frame,
-            shades,
-            cli.scale,
-            orientation_of(&machine),
-        )?;
+        save_output(&cli.output, bbk_model, mode, &frame, cli.scale)?;
         log::info!(
             "Emulation complete after {frames} frames ({} cycles)",
             machine.cycles()
@@ -450,13 +489,7 @@ fn main() -> Result<()> {
             machine.mix_audio(&mut block);
         }
         let frame = machine.frame();
-        save_png(
-            screenshot_path,
-            &frame,
-            shades,
-            cli.scale,
-            orientation_of(&machine),
-        )?;
+        save_output(screenshot_path, bbk_model, mode, &frame, cli.scale)?;
         log::info!("Screenshot saved to {}", screenshot_path.display());
         write_flash_image(&machine, flash_path.as_deref());
         return Ok(());
@@ -468,10 +501,10 @@ fn main() -> Result<()> {
     }
 
     // Build the code-drawn device skin unless --lcd-only was requested.
-    let skin = if cli.lcd_only {
+    let skin = if mode == DisplayMode::LcdOnly {
         let panel = panel_geometry(bbk_model);
         log::info!(
-            "LCD-only mode: showing the {}x{} display",
+            "LCD-only mode: showing the {}x{} screen",
             panel.width,
             panel.height
         );
@@ -483,18 +516,139 @@ fn main() -> Result<()> {
     App::new(&cli, bbk_model, Some(machine), skin, save_path, flash_path).run()
 }
 
-fn save_preview(path: &Path, skin: &DeviceSkin, pressed: Option<u8>) -> Result<()> {
+/// Output path for a headless preview or shell-only run: `--frames` writes
+/// `--output`, otherwise `--screenshot` writes to its own path.
+fn headless_path(cli: &Cli) -> Option<&PathBuf> {
+    cli.frames.map(|_| &cli.output).or(cli.screenshot.as_ref())
+}
+
+/// Screen content composited into a whole-device image.
+enum DeviceScreen<'a> {
+    /// Blank glass: no LCD and no preview notice.
+    Blank,
+    /// The "当前机型未实际支持" preview notice.
+    Notice,
+    /// A live LCD frame.
+    Lcd(&'a Frame),
+}
+
+/// Save a whole-device PNG for an emulated model, honouring `--lcd-only`.
+fn save_output(
+    path: &Path,
+    model: &'static BbkModel,
+    mode: DisplayMode,
+    frame: &Frame,
+    scale: u32,
+) -> Result<()> {
+    match mode {
+        DisplayMode::LcdOnly => save_screen_png(path, frame, model.panel_shades, scale),
+        DisplayMode::Default | DisplayMode::ShellOnly => {
+            let skin = DeviceSkin::code(model, scale)?;
+            let screen = match mode {
+                DisplayMode::ShellOnly => DeviceScreen::Blank,
+                _ => DeviceScreen::Lcd(frame),
+            };
+            save_device_png(path, &skin, screen, None)
+        }
+    }
+}
+
+/// Render a whole-device PNG: the shell with `screen` composited into it.
+fn save_device_png(
+    path: &Path,
+    skin: &DeviceSkin,
+    screen: DeviceScreen<'_>,
+    pressed: Option<u8>,
+) -> Result<()> {
     let mut pixels = Vec::new();
-    skin.render_preview(pressed, &mut pixels);
+    match screen {
+        DeviceScreen::Blank => skin.render_shell(pressed, &mut pixels),
+        DeviceScreen::Notice => skin.render_preview(pressed, &mut pixels),
+        DeviceScreen::Lcd(frame) => skin.render_into_code(frame, pressed, &mut pixels),
+    }
+    save_pixels(path, skin.width(), skin.height(), &pixels)
+}
+
+/// Convert a panel frame to RGB words in panel pixel space.
+fn frame_pixels(frame: &Frame, shades: [u32; 4]) -> Vec<u32> {
+    let levels = usize::from(frame.levels()).max(2);
+    let color = frame.geometry().is_color();
+    let mut pixels = Vec::with_capacity(frame.width() * frame.height());
+    for y in 0..frame.height() {
+        for x in 0..frame.width() {
+            let pixel = if color {
+                bbkemu_ui::rgb565_to_rgb(frame.rgb(x, y).unwrap_or(0))
+            } else {
+                let shade = usize::from(frame.shade(x, y));
+                shades[shade.min(levels - 1).min(shades.len() - 1)]
+            };
+            pixels.push(pixel);
+        }
+    }
+    pixels
+}
+
+/// Save the bare LCD frame at `panel pixels × scale`.
+fn save_screen_png(path: &Path, frame: &Frame, shades: [u32; 4], scale: u32) -> Result<()> {
+    let pixels = frame_pixels(frame, shades);
+    save_scaled_png(path, &pixels, frame.width(), frame.height(), scale)
+}
+
+/// Save the bare preview notice at `panel pixels × scale`.
+fn save_notice_png(path: &Path, model: &BbkModel, scale: u32) -> Result<()> {
+    let panel = panel_geometry(model);
+    let pixels = bbkemu_ui::notice_screen(model);
+    save_scaled_png(path, &pixels, panel.width, panel.height, scale)
+}
+
+/// Nearest-neighbour integer upscale of a panel-resolution RGB image.
+fn save_scaled_png(
+    path: &Path,
+    pixels: &[u32],
+    width: usize,
+    height: usize,
+    scale: u32,
+) -> Result<()> {
+    let scale = scale as usize;
+    let (out_width, out_height) = (width * scale, height * scale);
+    let mut scaled = vec![0u32; out_width * out_height];
+    for y in 0..out_height {
+        let source_y = y / scale;
+        for x in 0..out_width {
+            scaled[y * out_width + x] = pixels[source_y * width + x / scale];
+        }
+    }
+    save_pixels(path, out_width, out_height, &scaled)
+}
+
+fn save_pixels(path: &Path, width: usize, height: usize, pixels: &[u32]) -> Result<()> {
     image::save_buffer_with_format(
         path,
-        &bbkemu_ui::render_rgb(&pixels),
-        skin.width() as u32,
-        skin.height() as u32,
+        &bbkemu_ui::render_rgb(pixels),
+        width as u32,
+        height as u32,
         image::ColorType::Rgb8,
         image::ImageFormat::Png,
     )?;
     Ok(())
+}
+
+/// Nearest-neighbour scale a panel-resolution image onto the window buffer.
+fn blit_scaled(
+    source: &[u32],
+    source_width: usize,
+    source_height: usize,
+    dest: &mut [u32],
+    width: usize,
+    height: usize,
+) {
+    for y in 0..height {
+        let source_row = (y * source_height / height) * source_width;
+        let row = y * width;
+        for x in 0..width {
+            dest[row + x] = source[source_row + x * source_width / width];
+        }
+    }
 }
 
 /// Write the flash chip back to disk, so the next session resumes the
@@ -523,14 +677,6 @@ fn write_flash_image(machine: &Machine, path: Option<&Path>) {
         Ok(()) => log::info!("Flash image saved to {}", path.display()),
         Err(error) => log::error!("Failed to save flash image: {error}"),
     }
-}
-
-/// LCD orientation of the running machine. The 7980 panel is fixed landscape.
-fn orientation_of(machine: &Machine) -> LcdOrientation {
-    machine
-        .emulator()
-        .map(bbkemu_core::Emulator::lcd_orientation)
-        .unwrap_or(LcdOrientation::Portrait)
 }
 
 #[cfg(target_os = "windows")]
@@ -624,6 +770,7 @@ struct App {
     machine: Option<Machine>,
     model: &'static BbkModel,
     skin: Option<DeviceSkin>,
+    mode: DisplayMode,
     window_buffer: Vec<u32>,
     skin_buffer: Vec<u32>,
     skin_resize: Option<std::thread::JoinHandle<Result<DeviceSkin>>>,
@@ -633,6 +780,8 @@ struct App {
     scale: u32,
     fullscreen: bool,
     pointread_frame: Option<Frame>,
+    /// Panel-resolution preview notice, built lazily for `--lcd-only`.
+    notice_screen: Vec<u32>,
     save_path: PathBuf,
     /// Flash image to write back on exit; only set in dictionary mode.
     flash_path: Option<PathBuf>,
@@ -657,6 +806,7 @@ impl App {
             machine,
             model,
             skin,
+            mode: DisplayMode::from_cli(cli),
             window_buffer: Vec::new(),
             skin_buffer: Vec::new(),
             skin_resize: None,
@@ -666,6 +816,7 @@ impl App {
             scale: cli.scale,
             fullscreen: cli.fullscreen,
             pointread_frame: None,
+            notice_screen: Vec::new(),
             save_path,
             flash_path,
             audio: None,
@@ -986,7 +1137,11 @@ impl App {
             let skin_width = skin.width();
             let skin_height = skin.height();
             if (width, height) == (skin_width, skin_height) {
-                skin.render_to_surface(frame, self.pressed_code, &mut self.window_buffer);
+                if self.mode == DisplayMode::ShellOnly {
+                    skin.render_shell_to_surface(self.pressed_code, &mut self.window_buffer);
+                } else {
+                    skin.render_to_surface(frame, self.pressed_code, &mut self.window_buffer);
+                }
             } else {
                 if self.model.is_pointread() && self.skin_resize.is_none() && can_resize_skin {
                     let model = self.model;
@@ -995,40 +1150,44 @@ impl App {
                     }));
                 }
                 self.skin_buffer.resize(skin_width * skin_height, 0);
-                skin.render_to_surface(frame, self.pressed_code, &mut self.skin_buffer);
-                for y in 0..height {
-                    let source_y = y * skin_height / height;
-                    let row = y * width;
-                    for x in 0..width {
-                        let source_x = x * skin_width / width;
-                        self.window_buffer[row + x] =
-                            self.skin_buffer[source_y * skin_width + source_x];
-                    }
+                if self.mode == DisplayMode::ShellOnly {
+                    skin.render_shell_to_surface(self.pressed_code, &mut self.skin_buffer);
+                } else {
+                    skin.render_to_surface(frame, self.pressed_code, &mut self.skin_buffer);
                 }
+                blit_scaled(
+                    &self.skin_buffer,
+                    skin_width,
+                    skin_height,
+                    &mut self.window_buffer,
+                    width,
+                    height,
+                );
             }
         } else if let Some(machine) = &mut self.machine {
             let frame = machine.frame();
-            let shades = self.model.panel_shades;
-            let (lcd_width, lcd_height) = (frame.width(), frame.height());
-            let landscape = orientation_of(machine) == LcdOrientation::Landscape;
-            for y in 0..height {
-                for x in 0..width {
-                    let (source_x, source_y) = if landscape {
-                        let orig_x = lcd_width - 1 - x * lcd_width / width;
-                        let orig_y = y * lcd_height / height;
-                        (orig_y.min(lcd_width - 1), orig_x.min(lcd_height - 1))
-                    } else {
-                        (x * lcd_width / width, y * lcd_height / height)
-                    };
-                    let pixel = if frame.geometry().is_color() {
-                        bbkemu_ui::rgb565_to_rgb(frame.rgb(source_x, source_y).unwrap_or(0))
-                    } else {
-                        let shade = frame.shade(source_x, source_y) as usize;
-                        shades[shade.min(shades.len() - 1)]
-                    };
-                    self.window_buffer[y * width + x] = pixel;
-                }
+            let pixels = frame_pixels(&frame, self.model.panel_shades);
+            blit_scaled(
+                &pixels,
+                frame.width(),
+                frame.height(),
+                &mut self.window_buffer,
+                width,
+                height,
+            );
+        } else {
+            if self.notice_screen.is_empty() {
+                self.notice_screen = bbkemu_ui::notice_screen(self.model);
             }
+            let panel = panel_geometry(self.model);
+            blit_scaled(
+                &self.notice_screen,
+                panel.width,
+                panel.height,
+                &mut self.window_buffer,
+                width,
+                height,
+            );
         }
     }
 
@@ -1163,18 +1322,25 @@ impl App {
 
     fn screenshot(&mut self) {
         let path = PathBuf::from("bbkemu-screenshot.png");
-        let result = if let Some(machine) = &mut self.machine {
-            save_png(
-                &path,
-                &machine.frame(),
-                self.model.panel_shades,
-                1,
-                orientation_of(machine),
-            )
-        } else if let Some(skin) = &self.skin {
-            save_preview(&path, skin, self.pressed_code)
-        } else {
-            return;
+        let frame = self.machine.as_mut().map(|machine| machine.frame());
+        // Rebuild the skin at --scale so F12 always saves the same image as
+        // --frames/--screenshot, even after a point-reader window resize.
+        let result = match self.mode {
+            DisplayMode::LcdOnly => match &frame {
+                Some(frame) => save_screen_png(&path, frame, self.model.panel_shades, self.scale),
+                None => save_notice_png(&path, self.model, self.scale),
+            },
+            DisplayMode::ShellOnly => DeviceSkin::code(self.model, self.scale).and_then(|skin| {
+                save_device_png(&path, &skin, DeviceScreen::Blank, self.pressed_code)
+            }),
+            DisplayMode::Default => {
+                DeviceSkin::code(self.model, self.scale).and_then(|skin| match &frame {
+                    Some(frame) => {
+                        save_device_png(&path, &skin, DeviceScreen::Lcd(frame), self.pressed_code)
+                    }
+                    None => save_device_png(&path, &skin, DeviceScreen::Notice, self.pressed_code),
+                })
+            }
         };
         match result {
             Ok(()) => log::info!("Screenshot saved to {}", path.display()),
@@ -1304,57 +1470,6 @@ fn map_key_a100(key: Key) -> Option<BbkKey> {
         Key::M => BbkKey::M,
         _ => return None,
     })
-}
-
-fn save_png(
-    path: &PathBuf,
-    frame: &Frame,
-    shades: [u32; 4],
-    scale: u32,
-    orientation: LcdOrientation,
-) -> Result<()> {
-    let levels = usize::from(frame.levels()).max(2);
-    let (panel_width, panel_height) = (frame.width(), frame.height());
-    let (img_width, img_height) = match orientation {
-        LcdOrientation::Portrait => (panel_width as u32 * scale, panel_height as u32 * scale),
-        LcdOrientation::Landscape => (panel_height as u32 * scale, panel_width as u32 * scale),
-    };
-
-    let mut img = image::RgbImage::new(img_width, img_height);
-    for y in 0..img_height {
-        for x in 0..img_width {
-            let (source_x, source_y) = match orientation {
-                LcdOrientation::Portrait => ((x / scale) as usize, (y / scale) as usize),
-                // Rotated 90 degrees clockwise.
-                LcdOrientation::Landscape => (
-                    ((img_height - 1 - y) / scale) as usize,
-                    (x / scale) as usize,
-                ),
-            };
-            let pixel = if frame.geometry().is_color() {
-                let color = bbkemu_ui::rgb565_to_rgb(frame.rgb(source_x, source_y).unwrap_or(0));
-                [
-                    ((color >> 16) & 0xFF) as u8,
-                    ((color >> 8) & 0xFF) as u8,
-                    (color & 0xFF) as u8,
-                ]
-            } else {
-                let shade = usize::from(frame.shade(source_x, source_y));
-                // Shade 0 is the paper and `levels - 1` the ink; the palette
-                // runs from light to dark, so the index is used as-is.
-                let color = shades[shade.min(levels - 1).min(shades.len() - 1)];
-                [
-                    ((color >> 16) & 0xFF) as u8,
-                    ((color >> 8) & 0xFF) as u8,
-                    (color & 0xFF) as u8,
-                ]
-            };
-            img.put_pixel(x, y, image::Rgb(pixel));
-        }
-    }
-
-    img.save(path)?;
-    Ok(())
 }
 
 #[cfg(test)]
@@ -1509,6 +1624,20 @@ mod tests {
     }
 
     #[test]
+    fn shell_only_flag_is_off_by_default_and_can_be_requested() {
+        let cli = Cli::try_parse_from(["bbk-emu"]).expect("default CLI must parse");
+        assert!(!cli.shell_only);
+        let cli =
+            Cli::try_parse_from(["bbk-emu", "--shell-only"]).expect("shell-only CLI must parse");
+        assert!(cli.shell_only);
+    }
+
+    #[test]
+    fn lcd_only_and_shell_only_are_mutually_exclusive() {
+        assert!(Cli::try_parse_from(["bbk-emu", "--lcd-only", "--shell-only"]).is_err());
+    }
+
+    #[test]
     fn a_screenshot_of_the_7980_panel_keeps_all_four_shades() {
         // A deep-to-light ramp across the 240x120 panel: every shade must map
         // to its own palette entry, at 1:1 and without the A-series sizes.
@@ -1522,14 +1651,8 @@ mod tests {
         let frame = Frame::new(geometry, pixels);
         let path =
             std::env::temp_dir().join(format!("bbkemu-7980-ramp-{}.png", std::process::id()));
-        save_png(
-            &path,
-            &frame,
-            model::MODEL_7980.panel_shades,
-            1,
-            LcdOrientation::Portrait,
-        )
-        .expect("panel must render");
+        save_screen_png(&path, &frame, model::MODEL_7980.panel_shades, 1)
+            .expect("panel must render");
         let image = image::open(&path).expect("png must read back").to_rgb8();
         assert_eq!(image.dimensions(), (240, 120));
         for (index, shade) in model::MODEL_7980.panel_shades.iter().enumerate() {

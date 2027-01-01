@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build side-by-side REF / CODE RENDER comparison sheets for drawn shells.
 
-Use notice-off 600 px renders for acceptance MAE. Optional higher-resolution
+Use blank-shell 600 px renders (bbk-emu --shell-only) for acceptance MAE. Optional higher-resolution
 renders and --height affect only the displayed panels. Both the printed score
 and the sheet header use the same unrounded measurement.
 
@@ -40,7 +40,7 @@ def find_font():
 def acceptance_mae(reference, render):
     if render.height != SCORE_H:
         raise ValueError(
-            f"--render-dir requires {SCORE_H}px notice-off renders, got {render.height}px. "
+            f"--render-dir requires {SCORE_H}px shell-only renders, got {render.height}px. "
             "Use --display-dir for high-resolution images."
         )
     scaled = reference.resize(render.size, Image.LANCZOS)
@@ -119,7 +119,7 @@ def main():
         "--render-dir",
         type=Path,
         required=True,
-        help="directory with 600px notice-off renders for MAE",
+        help="directory with 600px shell-only renders for MAE",
     )
     parser.add_argument(
         "--display-dir",

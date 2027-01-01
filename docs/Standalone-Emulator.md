@@ -94,7 +94,7 @@ After initialization, press Enter to dismiss the animation. Choose
 definition. Page Down scrolls the result. For pronunciation, install the
 [A-series speech bank](9x88.md#a-series-speech) and click 发音.
 
-### Shell previews
+### Preview-only models
 
 The standalone app can display the 3288, 3289, 3680, 3980, 3988,
 4668, 4680, 5988, 6980, 717, 739, 757, 758, 759, 767, 768 and 777 without firmware. For example, run the following
@@ -105,27 +105,36 @@ cargo run --release -p bbkemu -- --system-dir tmp/roms -m 5988
 bbk-emu -m 5988 --screenshot 5988.png
 ```
 
-The LCD shows the model number and “当前机型未实际支持” (emulation unavailable)
-by default; pass `--preview-notice off` to hide that overlay and show the
-unpowered glass instead (useful when comparing against the reference photos).
-The keys highlight when pressed. On the A4988, the centre of the directional pad
-and the Enter key both send Enter and highlight together.
-There is no running CPU, game loading,
-or save data. The preview always shows the whole device, including when
-`--lcd-only` is set. F12, `--frames` and `--screenshot` capture the full
-preview at the selected scale.
+By default the window shows the whole device with the model number and
+“当前机型未实际支持” (emulation unavailable) on the screen. The keys highlight
+when pressed. On the A4988, the centre of the directional pad and the Enter key
+both send Enter and highlight together. There is no running CPU, game loading,
+or save data. F12, `--frames` and `--screenshot` capture the whole device at the
+selected scale.
 
-This mode is limited to the models listed above. A missing firmware file
-on an emulated model still produces a startup error.
+`--lcd-only` shows only the screen at the selected scale. For a preview-only
+model the notice itself is drawn as the screen at the panel size (159×96)
+multiplied by `--scale`; the window, F12, `--frames` and `--screenshot` all use
+that screen image.
+
+`--shell-only` skips firmware and emulation for every model and draws only the
+device shell with a blank glass. F12, `--frames` and `--screenshot` capture the
+whole shell at `--scale`. It cannot be combined with `--lcd-only`, and
+emulation-only options (`--save-dir`, `--cpu-rate`, `--timer-rate`, `--cheat`)
+are ignored. A GAME argument is rejected.
+
+When no mode flag is given, preview mode is limited to the models listed above.
+A missing firmware file on an emulated model still produces a startup error
+unless `--shell-only` is passed.
 
 To compare a shell with its reference photo, capture a 600-pixel-high
-preview with the notice disabled. The comparison script needs Pillow and
+`--shell-only` preview. The comparison script needs Pillow and
 NumPy. Run these commands from the repository root with the output
 directories already created.
 
 ```sh
-bbk-emu -m 3288 --scale 4 --preview-notice off --screenshot out/render4/3288.png
-bbk-emu -m 3288 --scale 8 --preview-notice off --screenshot out/render8/3288.png
+bbk-emu -m 3288 --scale 4 --shell-only --screenshot out/render4/3288.png
+bbk-emu -m 3288 --scale 8 --shell-only --screenshot out/render8/3288.png
 python scripts/gen-shell-compare.py --render-dir out/render4 --display-dir out/render8 --out-dir out/compare 3288
 ```
 
@@ -157,9 +166,8 @@ answer 您需要下载字典数据. That is the firmware's own verdict on its co
 the serial download path that would fill the gap is not emulated.
 
 The 7980 has no save state and no cheat engine yet, so `F5`, `F8` and
-`--cheat` do not apply to it; the `--swap-lcd`, `--cpu-rate` and
-`--timer-rate` options are A-series only as well. Its two-channel PSG plays
-through the same audio output.
+`--cheat` do not apply to it; the `--cpu-rate` and `--timer-rate` options are
+A-series only as well. Its two-channel PSG plays through the same audio output.
 
 ### The A100 下载王
 
@@ -206,8 +214,7 @@ The A100's host keyboard follows the legends printed on the device:
 While the A100 is selected, F8, F12 and Escape go to the device instead of
 the frontend's load-state, screenshot and exit shortcuts. The A100 has no
 save state, cheat engine or audio output yet, so F5 and `--cheat` do not
-apply to it; `--swap-lcd`, `--cpu-rate` and `--timer-rate` are A-series only
-as well.
+apply to it; `--cpu-rate` and `--timer-rate` are A-series only as well.
 
 ### The 6988 and 9188 dictionaries
 
@@ -329,23 +336,22 @@ bbk-emu [OPTIONS] [GAME_PATH]
 |---|---|---|---|
 | `<GAME_PATH>` | path | — | Path to the game file (`.gam`). Omit it to boot the firmware as a dictionary. |
 | `--system-dir <DIR>` | path | `system` | Root directory of the firmware tree (`<DIR>/bbkemu/<model>/`). |
-| `-s, --scale <N>` | `1`–`16` | `4` | Integer scaling factor for the window. |
+| `-s, --scale <N>` | `1`–`16` | `4` | Integer scaling factor for the window, screenshots and `--lcd-only` output. |
 | `-f, --fullscreen` | flag | off | Run in a borderless window sized to the detected desktop resolution (800×600 if unavailable). |
-| `-m, --model <MODEL>` | `4980`, `4988`, `5980`, `6988`, `7980`, `9188`, `9288`, `9288S`, `9288T`, `9688`, `9588`, `9388`, `A100`, `T800`, `T900` | `4980` | Select a firmware folder. The [shell preview models](#shell-previews) are also accepted. |
+| `-m, --model <MODEL>` | `4980`, `4988`, `5980`, `6988`, `7980`, `9188`, `9288`, `9288S`, `9288T`, `9688`, `9588`, `9388`, `A100`, `T800`, `T900` | `4980` | Select a firmware folder. The [preview-only models](#preview-only-models) are also accepted. |
 | `-d, --debug` | flag | off | Enable debug logging output. |
 | `-o, --output <PATH>` | path | `output.png` | Output file path for headless mode screenshots. |
-| `--frames <N>` | integer | — | Run headless for N frames, save screenshot, then exit. |
-| `--swap-lcd` | flag | off | Swap LCD width and height for landscape display. |
+| `--frames <N>` | integer | — | Run headless for N frames, save the whole device (or the screen with `--lcd-only`) to `--output`, then exit. |
 | `--save-dir <DIR>` | directory | sibling `saves` | Store device flash, states, NAND changes and point-reader settings under `<DIR>/bbkemu/<model>/`. |
 | `--microphone` | flag | off | Allow T800 and T900 recording through the default input device during interactive use. |
-| `--lcd-only` | flag | off | Show only the LCD (159×96, 240×120 for the 7980, 320×240 for the 9188/9288/T900, 160×240 for the 9288S, 240×160 for the 6988/9288T, 240×320 for the 9588/9388/9688/T800) instead of the whole device. |
+| `--lcd-only` | flag | off | Show only the screen at `--scale`: the LCD panel, or the “当前机型未实际支持” notice drawn as the screen for preview-only models. |
+| `--shell-only` | flag | off | Show only the device shell with a blank screen; skips firmware and emulation. Mutually exclusive with `--lcd-only`. |
 | `--cpu-rate <N>` | `0.25`–`8.0` | `1.0` | CPU clock rate multiplier. |
 | `--timer-rate <N>` | `0.25`–`8.0` | `1.0` | Timer clock rate multiplier. |
 | `--key-repeat-interval <N>` | integer (ms) | `0` | Minimum key repeat interval in milliseconds (0 = no limit). |
 | `--cheat <CODE>` | string | — | Cheat code in format `AAAAAAVV` (address=value). Repeatable for multiple cheats. |
 | `-S, --screenshot <PATH>` | path | — | Take a screenshot after N frames and exit (saves as PNG). |
 | `--screenshot-frames <N>` | integer | `30` | Number of frames to run before taking screenshot. |
-| `--preview-notice <on\|off>` | `on`, `off` | `on` | Show or hide the “当前机型未实际支持” overlay on shell-only previews. |
 
 `--screenshot-frames` only has an effect together with `--screenshot`.
 
@@ -421,22 +427,16 @@ from raster primitives and embedded glyph data (no image assets), with the live
 LCD composited into the screen. Clicking the on-screen keys sends the same BBK
 key events as the keyboard, and the pressed key is highlighted.
 
-Use `--lcd-only` to keep the original display-only window:
+Use `--lcd-only` to show the screen alone at the selected scale:
 
 ```bash
 bbk-emu game.gam --lcd-only
 ```
 
-For emulated models, `--frames` and `--screenshot` save the LCD image.
-[Shell previews](#shell-previews) save the whole device.
-
-## LCD Orientation
-
-Some games are designed for landscape display. Use `--swap-lcd` to rotate the LCD:
-
-```bash
-bbk-emu game.gam --swap-lcd
-```
+`--frames`, `--screenshot` and F12 save what the window shows: the whole device
+with its screen by default, or only the screen with `--lcd-only`, always at
+`--scale`. Use `--shell-only` for a blank-glass shell without firmware or
+emulation.
 
 ## Clock Rate Adjustment
 
@@ -474,8 +474,8 @@ bbk-emu path/to/game.gam
 # 2x scaling with specific model
 bbk-emu --scale 2 --model 4988 --system-dir /path/to/system path/to/game.gam
 
-# Fullscreen with landscape LCD
-bbk-emu --fullscreen --swap-lcd game.gam
+# Fullscreen
+bbk-emu --fullscreen game.gam
 
 # Headless testing
 bbk-emu game.gam --frames 200 --output test.png --debug
