@@ -230,6 +230,105 @@ pub const MODEL_6980: BbkModel = BbkModel {
     panel_shades: [0x005C_655B, 0x0010_1410, 0, 0],
 };
 
+/// BBK BA717. A monochrome flip-top dictionary with a measured shell and no
+/// emulated board; only the id, name, panel size and glass shade are used.
+pub const MODEL_717: BbkModel = BbkModel {
+    id: "717",
+    name: "BA717",
+    lcd_width: 159,
+    lcd_height: 96,
+    bank_sys_d: 0,
+    entry_point: 0,
+    // Sampled from the unpowered glass in res/717.png.
+    panel_shades: [0x003E_4E43, 0x0010_1410, 0, 0],
+};
+
+/// BBK BA739. A blue-rimmed monochrome flip-top dictionary with a measured
+/// shell and no emulated board.
+pub const MODEL_739: BbkModel = BbkModel {
+    id: "739",
+    name: "BA739",
+    lcd_width: 159,
+    lcd_height: 96,
+    bank_sys_d: 0,
+    entry_point: 0,
+    // Sampled from the unpowered glass in res/739.png.
+    panel_shades: [0x00A5_B9B1, 0x0010_1410, 0, 0],
+};
+
+/// BBK BA757. A yellow monochrome flip-top dictionary with a measured shell
+/// and no emulated board.
+pub const MODEL_757: BbkModel = BbkModel {
+    id: "757",
+    name: "BA757",
+    lcd_width: 159,
+    lcd_height: 96,
+    bank_sys_d: 0,
+    entry_point: 0,
+    // Sampled from the unpowered glass in res/757.png.
+    panel_shades: [0x0091_A191, 0x0010_1410, 0, 0],
+};
+
+/// BBK BA758. A shell-only dictionary with a measured shell and no emulated board.
+pub const MODEL_758: BbkModel = BbkModel {
+    id: "758",
+    name: "BA758",
+    lcd_width: 159,
+    lcd_height: 96,
+    bank_sys_d: 0,
+    entry_point: 0,
+    // Sampled from the unpowered glass in res/758.png.
+    panel_shades: [0x00A2_B4AD, 0x0010_1410, 0, 0],
+};
+
+/// BBK BA759. A shell-only dictionary with a measured shell and no emulated board.
+pub const MODEL_759: BbkModel = BbkModel {
+    id: "759",
+    name: "BA759",
+    lcd_width: 159,
+    lcd_height: 96,
+    bank_sys_d: 0,
+    entry_point: 0,
+    // Sampled from the unpowered glass in res/759.png.
+    panel_shades: [0x00A2_AD9D, 0x0010_1410, 0, 0],
+};
+
+/// BBK BA767. A shell-only dictionary with a measured shell and no emulated board.
+pub const MODEL_767: BbkModel = BbkModel {
+    id: "767",
+    name: "BA767",
+    lcd_width: 159,
+    lcd_height: 96,
+    bank_sys_d: 0,
+    entry_point: 0,
+    // Sampled from the unpowered glass in res/767.png.
+    panel_shades: [0x0087_988E, 0x0010_1410, 0, 0],
+};
+
+/// BBK BA768. A shell-only dictionary with a measured shell and no emulated board.
+pub const MODEL_768: BbkModel = BbkModel {
+    id: "768",
+    name: "BA768",
+    lcd_width: 159,
+    lcd_height: 96,
+    bank_sys_d: 0,
+    entry_point: 0,
+    // Sampled from the unpowered glass in res/768.png.
+    panel_shades: [0x0085_948E, 0x0010_1410, 0, 0],
+};
+
+/// BBK BA777. A shell-only dictionary with a measured shell and no emulated board.
+pub const MODEL_777: BbkModel = BbkModel {
+    id: "777",
+    name: "BA777",
+    lcd_width: 159,
+    lcd_height: 96,
+    bank_sys_d: 0,
+    entry_point: 0,
+    // Sampled from the unpowered glass in res/777.png.
+    panel_shades: [0x0096_A59E, 0x0010_1410, 0, 0],
+};
+
 /// BBK 6988 with a landscape four-shade panel.
 pub const MODEL_6988: BbkModel = BbkModel {
     id: "6988",
@@ -345,7 +444,23 @@ impl BbkModel {
     pub fn is_shell_only(&self) -> bool {
         matches!(
             self.id,
-            "3288" | "3289" | "3680" | "3980" | "3988" | "4668" | "4680" | "5988" | "6980"
+            "3288"
+                | "3289"
+                | "3680"
+                | "3980"
+                | "3988"
+                | "4668"
+                | "4680"
+                | "5988"
+                | "6980"
+                | "717"
+                | "739"
+                | "757"
+                | "758"
+                | "759"
+                | "767"
+                | "768"
+                | "777"
         )
     }
 
@@ -384,6 +499,14 @@ pub fn from_id(id: &str) -> Option<&'static BbkModel> {
         "5988" => Some(&MODEL_5988),
         "6980" => Some(&MODEL_6980),
         "6988" => Some(&MODEL_6988),
+        "717" => Some(&MODEL_717),
+        "739" => Some(&MODEL_739),
+        "757" => Some(&MODEL_757),
+        "758" => Some(&MODEL_758),
+        "759" => Some(&MODEL_759),
+        "767" => Some(&MODEL_767),
+        "768" => Some(&MODEL_768),
+        "777" => Some(&MODEL_777),
         "9188" => Some(&MODEL_9188),
         "9288" => Some(&MODEL_9288),
         "9288S" | "9288s" => Some(&MODEL_9288S),

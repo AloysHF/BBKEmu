@@ -32,6 +32,10 @@ BRAND_FONT = find_font(
     "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
     "/usr/share/fonts/truetype/arphic/ukai.ttc",
 )
+ARROW_FONT = find_font(
+    r"C:\Windows\Fonts\seguisym.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+)
 
 # Every character printed on either shell (see res/4980.png, res/4988.png).
 CJK_CHARS = (
@@ -58,6 +62,11 @@ CJK_CHARS = (
     "品质时间见变"
     # 6988 media tiles and deck pills: 一键通.
     "一键"
+    # 7xx deck legends and printed captions.
+    "事值其名增它拼提求测程税算计记课醒验帮音说网络载辞典"
+    "段习语例证短复跳找插修删改码字号格空输英汉双解"
+    # Remaining 7xx legends and captions.
+    "世他华应成汇海版社纪继续群试"
 )
 BRAND_CHARS = "步步高朗文4980"
 
@@ -69,7 +78,8 @@ LATIN_SIZES = [14, 18, 20, 22, 24, 26, 28, 30, 32, 34, 36, 38, 42, 44, 54]
 LATIN_CHARS = (
     "".join(chr(c) for c in range(0x20, 0x7F))
     + "·®°±×÷√−¹²³⁴⁵⁶⁷⁸⁹⁰ˣⁿ⁻πʸ"
-    + "‘’“”"
+    + "‘’“”《》"
+    + "▪▲△▶▼▽◀●■○◆◇"
 )
 
 # (char, size) -> (face, file); brand face wins for brand-sized CJK glyphs.
@@ -80,12 +90,26 @@ for size in LATIN_SIZES:
 for size in CJK_SIZES:
     for ch in CJK_CHARS:
         jobs.setdefault((ch, size), CJK_FONT)
+# Arial lacks the geometric arrows; the symbol face renders all of them.
+for size in LATIN_SIZES:
+    for ch in "◀▶△▽":
+        jobs[(ch, size)] = ARROW_FONT
 for size in BRAND_SIZES:
     for ch in BRAND_CHARS:
         jobs[(ch, size)] = BRAND_FONT
 # Standalone shell preview notice, scaled to fit the LCD.
 for ch in "当前机型未实际支持":
     jobs.setdefault((ch, 36), CJK_FONT)
+# BA717 publisher credits, book titles and key legends at their print size.
+for ch in "小商务印书馆国有限公司角度学《》":
+    jobs[(ch, 23)] = CJK_FONT
+# BA739 panel and dictionary cover.
+for ch in "真人订":
+    jobs[(ch, 23)] = CJK_FONT
+# BA3680 uses the traditional form on the delete key.
+jobs[("刪", 43)] = CJK_FONT
+# BA3988 bookmark key.
+jobs[("书", 39)] = CJK_FONT
 # Oversized wordmarks printed on the colour shells (see res/9588.png).
 for ch in "步步高":
     jobs[(ch, 104)] = BRAND_FONT

@@ -50,7 +50,7 @@ struct Cli {
     fullscreen: bool,
 
     /// Firmware models: 4980, 4988, 5980, 6988, 7980, 9188, 9288, 9288S, 9288T, 9388, 9588, 9688, A100, T800, T900.
-    /// Shell previews: 3288, 3289, 3680, 3980, 3988, 4668, 4680, 5988, 6980.
+    /// Shell previews: 3288, 3289, 3680, 3980, 3988, 4668, 4680, 5988, 6980, 717, 739, 757, 758, 759, 767, 768, 777.
     #[arg(short, long, default_value = "4980")]
     model: String,
 
@@ -113,6 +113,10 @@ struct Cli {
     /// Number of frames to run before taking screenshot (default: 30)
     #[arg(long = "screenshot-frames", default_value = "30")]
     screenshot_frames: u32,
+
+    /// Show the "当前机型未实际支持" notice on shell-only previews
+    #[arg(long, value_name = "on|off", default_value = "on", value_parser = ["on", "off"])]
+    preview_notice: String,
 }
 
 /// Logger for the frontend.
@@ -211,7 +215,8 @@ fn main() -> Result<()> {
             bbk_model.id
         );
         log::info!("{} shell preview (no firmware or emulation)", bbk_model.id);
-        let skin = DeviceSkin::code(bbk_model, cli.scale)?;
+        let mut skin = DeviceSkin::code(bbk_model, cli.scale)?;
+        skin.set_notice_enabled(cli.preview_notice == "on");
         if let Some(path) = cli.frames.map(|_| &cli.output).or(cli.screenshot.as_ref()) {
             save_preview(path, &skin, None)?;
             log::info!("Preview saved to {}", path.display());

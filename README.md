@@ -23,7 +23,7 @@ BBK (步步高) electronic dictionary game emulator written in Rust. Plays `.gam
 - **Complete 6502 CPU emulation** — using the mos6502 crate for accurate instruction execution
 - **Bank-switched memory** — full memory map with flash, RAM, and ROM support
 - **LCD display** — 159×96 monochrome framebuffer with ghosting effects
-- **Device display** — code-drawn A4980 shell with live LCD and clickable keys (`--lcd-only` shows the LCD alone)
+- **Device display** — code-drawn A4980 and A4988 shells with live LCDs and clickable keys (`--lcd-only` shows the LCD alone)
 - **Keyboard input** — model-specific keyboard matrices and front-panel buttons
 - **Audio system** — [A-series dictionary recordings](docs/9x88.md#a-series-speech), 7980 dual-channel PSG, S1C33 WAV decoding, 9188 dictionary PCM and JZ4740 AIC playback at 44.1 kHz, plus stereo PCM on T800 and T900
 - **GAM file support** — loads BBK game files with automatic header parsing

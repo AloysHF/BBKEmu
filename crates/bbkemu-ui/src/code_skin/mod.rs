@@ -23,7 +23,16 @@ mod bbk5980;
 mod bbk5988;
 mod bbk6980;
 mod bbk6988;
+mod bbk717;
+mod bbk739;
+mod bbk757;
+mod bbk758;
+mod bbk759;
+mod bbk767;
+mod bbk768;
+mod bbk777;
 mod bbk7980;
+mod bbk7xx;
 mod bbk9188;
 mod bbk9288;
 mod bbk9288s;
@@ -83,6 +92,7 @@ fn tint(color: u32, weight: u32) -> u32 {
 // Canvas
 // ---------------------------------------------------------------------------
 
+#[derive(Clone)]
 pub(super) struct Canvas {
     width: usize,
     height: usize,
@@ -1067,78 +1077,6 @@ pub(super) struct KeyText<'a> {
     pub(super) superscript: &'a str,
 }
 
-/// A capsule key with a big letter on the left and a small suffix at the
-/// bottom right, exactly like the printed letter keys. `stretch` widens the
-/// letter face, `sub_size` and `sup_size` scale with the source photo the
-/// shell is drawn in.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn letter_cap(
-    canvas: &mut Canvas,
-    center_x: i32,
-    center_y: i32,
-    width: i32,
-    height: i32,
-    size: u8,
-    stretch: f32,
-    sub_size: u8,
-    sup_size: u8,
-    style: CapStyle,
-    ink: u32,
-    text: KeyText<'_>,
-) {
-    let KeyText {
-        glyph: letter,
-        suffix,
-        superscript,
-    } = text;
-    cap(canvas, center_x, center_y, width, height, style);
-    let letter_width = (Canvas::text_width(letter, size) as f32 * stretch).round() as i32;
-    let suffix_width = if suffix.is_empty() {
-        0
-    } else {
-        Canvas::text_width(suffix, sub_size)
-    };
-    let sup_width = if superscript.is_empty() {
-        0
-    } else {
-        Canvas::text_width(superscript, sup_size)
-    };
-    let total = letter_width + suffix_width + sup_width + 2;
-    let left = center_x - total / 2;
-    let baseline = center_y + height * 13 / 100;
-    // The printed legends lean slightly to the right and are printed in a
-    // heavy face, so the glyphs are stamped on a small grid to thicken them.
-    for dy in 0..2 {
-        for dx in 0..3 {
-            canvas.text_sheared_scaled(letter, left + dx, baseline + dy, size, ink, 0.08, stretch);
-        }
-    }
-    if !suffix.is_empty() {
-        for dy in 0..2 {
-            for dx in 0..2 {
-                canvas.text(
-                    suffix,
-                    left + letter_width + 1 + dx,
-                    baseline + height * 2 / 100 + dy,
-                    sub_size,
-                    ink,
-                );
-            }
-        }
-    }
-    if !superscript.is_empty() {
-        for dx in 0..2 {
-            canvas.text(
-                superscript,
-                left + letter_width + suffix_width + dx,
-                center_y + height * 4 / 100,
-                sup_size,
-                ink,
-            );
-        }
-    }
-}
-
 /// Centred label with a raised superscript, e.g. "sin⁻¹" or "10ˣ".
 #[allow(clippy::too_many_arguments)]
 pub(super) fn superscript_label(
@@ -1408,6 +1346,14 @@ new_shells! {
     bbk3680 => "3680",
     bbk3289 => "3289",
     bbk3288 => "3288",
+    bbk717 => "717",
+    bbk739 => "739",
+    bbk757 => "757",
+    bbk758 => "758",
+    bbk759 => "759",
+    bbk767 => "767",
+    bbk768 => "768",
+    bbk777 => "777",
 }
 
 /// Draw the 9388 shell. Like the 9588 it runs its own JZ47x0 machine and has

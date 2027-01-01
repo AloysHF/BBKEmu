@@ -97,7 +97,7 @@ definition. Page Down scrolls the result. For pronunciation, install the
 ### Shell previews
 
 The standalone app can display the 3288, 3289, 3680, 3980, 3988,
-4668, 4680, 5988 and 6980 without firmware. For example, run the following
+4668, 4680, 5988, 6980, 717, 739, 757, 758, 759, 767, 768 and 777 without firmware. For example, run the following
 from the repository root.
 
 ```sh
@@ -105,14 +105,34 @@ cargo run --release -p bbkemu -- --system-dir tmp/roms -m 5988
 bbk-emu -m 5988 --screenshot 5988.png
 ```
 
-The LCD shows the model number and “当前机型未实际支持” (emulation unavailable).
-The keys highlight when pressed. There is no running CPU, game loading,
+The LCD shows the model number and “当前机型未实际支持” (emulation unavailable)
+by default; pass `--preview-notice off` to hide that overlay and show the
+unpowered glass instead (useful when comparing against the reference photos).
+The keys highlight when pressed. On the A4988, the centre of the directional pad
+and the Enter key both send Enter and highlight together.
+There is no running CPU, game loading,
 or save data. The preview always shows the whole device, including when
 `--lcd-only` is set. F12, `--frames` and `--screenshot` capture the full
 preview at the selected scale.
 
 This mode is limited to the models listed above. A missing firmware file
 on an emulated model still produces a startup error.
+
+To compare a shell with its reference photo, capture a 600-pixel-high
+preview with the notice disabled. The comparison script needs Pillow and
+NumPy. Run these commands from the repository root with the output
+directories already created.
+
+```sh
+bbk-emu -m 3288 --scale 4 --preview-notice off --screenshot out/render4/3288.png
+bbk-emu -m 3288 --scale 8 --preview-notice off --screenshot out/render8/3288.png
+python scripts/gen-shell-compare.py --render-dir out/render4 --display-dir out/render8 --out-dir out/compare 3288
+```
+
+The sheet header and terminal report the same mean absolute error (MAE)
+from the 600 px image in `--render-dir`. The optional `--display-dir` supplies
+sharper images for visual inspection. Changing `--height` only resizes the
+displayed panels.
 
 ### The 7980 study machine
 
@@ -325,6 +345,7 @@ bbk-emu [OPTIONS] [GAME_PATH]
 | `--cheat <CODE>` | string | — | Cheat code in format `AAAAAAVV` (address=value). Repeatable for multiple cheats. |
 | `-S, --screenshot <PATH>` | path | — | Take a screenshot after N frames and exit (saves as PNG). |
 | `--screenshot-frames <N>` | integer | `30` | Number of frames to run before taking screenshot. |
+| `--preview-notice <on\|off>` | `on`, `off` | `on` | Show or hide the “当前机型未实际支持” overlay on shell-only previews. |
 
 `--screenshot-frames` only has an effect together with `--screenshot`.
 

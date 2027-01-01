@@ -83,9 +83,7 @@ fn spec(model: &BbkModel) -> SkinSpec {
     } else if model.id == MODEL_9388.id {
         spec_9388()
     } else if model.id == MODEL_4988.id {
-        // Measured on res/4988.png (2220x2666), device from (2,2); the glass
-        // spans x=314..1906, y=220..956 and the active panel sits 10 px inside
-        // it, leaving the glass edge and its soft inner shadow visible.
+        // Keep the active LCD inside the recessed A4988 glass.
         SkinSpec {
             source: Rect {
                 x: 0,
@@ -118,10 +116,10 @@ fn spec(model: &BbkModel) -> SkinSpec {
                 height: 2683,
             },
             device: Rect {
-                x: 10,
-                y: 5,
-                width: 2218,
-                height: 2674,
+                x: 0,
+                y: 0,
+                width: 2237,
+                height: 2682,
             },
             screen: Rect {
                 x: 324,
@@ -271,6 +269,13 @@ pub struct DeviceSkin {
     /// Source-space rectangle of the two-page touch board, on models that
     /// have one (T800/T900).
     board: Option<Rect>,
+    /// Screen-area overlay with the "当前机型未实际支持" notice, rendered only
+    /// for shell-only models. Occupies the same screen slot as `render_lcd` and
+    /// is toggled by `notice_enabled`.
+    notice: Option<Vec<u32>>,
+    /// Whether to show the preview notice when no LCD frame is present.
+    /// Defaults to `true` so the interactive frontend keeps its UX.
+    notice_enabled: bool,
 }
 
 impl DeviceSkin {
@@ -311,6 +316,8 @@ impl DeviceSkin {
             panel: panel_geometry(model),
             keys,
             board: None,
+            notice: None,
+            notice_enabled: true,
         })
     }
 
@@ -344,19 +351,38 @@ impl DeviceSkin {
             None => code_skin::Canvas::new(spec.source.width, spec.source.height, 0x00EF_F1F4),
         };
         let keys = (shell.draw)(&mut canvas);
-        if model.is_shell_only() {
-            canvas.preview_notice(model, spec.screen);
-        }
-        let pixels = canvas.resize(
-            (
-                spec.device.x,
-                spec.device.y,
-                spec.device.width,
-                spec.device.height,
-            ),
-            width,
-            height,
+        let crop = (
+            spec.device.x,
+            spec.device.y,
+            spec.device.width,
+            spec.device.height,
         );
+        // Render the notice on a cloned canvas and resize the whole frame the
+        // same way as `pixels` below, then keep only the screen rectangle. This
+        // keeps `pixels` clean while producing byte-for-byte the same notice
+        // pixels as when the text was baked into the shell.
+        let notice = if model.is_shell_only() {
+            let mut overlay = canvas.clone();
+            overlay.preview_notice(model, spec.screen);
+            let full = overlay.resize(crop, width, height);
+            let screen = spec.screen;
+            let x0 = screen.x.saturating_sub(spec.device.x) * width / spec.device.width;
+            let y0 = screen.y.saturating_sub(spec.device.y) * height / spec.device.height;
+            let x1 =
+                (screen.x + screen.width).saturating_sub(spec.device.x) * width / spec.device.width;
+            let y1 = (screen.y + screen.height).saturating_sub(spec.device.y) * height
+                / spec.device.height;
+            let row_width = x1 - x0;
+            let mut screen_pixels = Vec::with_capacity(row_width * (y1 - y0));
+            for y in y0..y1 {
+                let start = y * width + x0;
+                screen_pixels.extend_from_slice(&full[start..start + row_width]);
+            }
+            Some(screen_pixels)
+        } else {
+            None
+        };
+        let pixels = canvas.resize(crop, width, height);
         Ok(Self {
             model_id: model.id,
             width,
@@ -366,6 +392,8 @@ impl DeviceSkin {
             panel: panel_geometry(model),
             keys,
             board: shell.board,
+            notice,
+            notice_enabled: true,
         })
     }
 
@@ -417,6 +445,8 @@ impl DeviceSkin {
             panel: panel_geometry_9588(),
             keys,
             board: None,
+            notice: None,
+            notice_enabled: true,
         })
     }
 
@@ -460,6 +490,8 @@ impl DeviceSkin {
             panel: panel_geometry_9388(),
             keys,
             board: None,
+            notice: None,
+            notice_enabled: true,
         })
     }
 
@@ -495,9 +527,21 @@ impl DeviceSkin {
         self.composite(Some(lcd), pressed, output);
     }
 
-    /// Keep the preview notice visible instead of overlaying a live panel.
+    /// Render the shell without a live LCD frame, showing the preview notice
+    /// for shell-only models when it is enabled (see [`Self::set_notice_enabled`]).
     pub fn render_preview(&self, pressed: Option<u8>, output: &mut Vec<u32>) {
         self.composite(None, pressed, output);
+    }
+
+    /// Toggle the "当前机型未实际支持" notice shown on shell-only previews.
+    /// Has no effect on models with a real LCD frame.
+    pub fn set_notice_enabled(&mut self, enabled: bool) {
+        self.notice_enabled = enabled;
+    }
+
+    /// Whether the preview notice is currently shown.
+    pub fn notice_enabled(&self) -> bool {
+        self.notice_enabled
     }
 
     fn composite(&self, lcd: Option<&Frame>, pressed: Option<u8>, output: &mut Vec<u32>) {
@@ -506,10 +550,15 @@ impl DeviceSkin {
     }
 
     /// Composite directly onto a surface with the same dimensions as this skin.
+    /// A live LCD frame and the shell-only preview notice occupy the same
+    /// screen slot: the frame wins when present, otherwise the notice is drawn
+    /// if enabled.
     pub fn render_to_surface(&self, lcd: Option<&Frame>, pressed: Option<u8>, output: &mut [u32]) {
         output.copy_from_slice(&self.pixels);
         if let Some(lcd) = lcd {
             self.render_lcd(output, lcd);
+        } else if self.notice_enabled {
+            self.render_notice(output);
         }
         if let Some(code) = pressed {
             self.darken(output, code);
@@ -597,11 +646,36 @@ impl DeviceSkin {
         }
     }
 
-    fn darken(&self, output: &mut [u32], code: u8) {
-        let Some(region) = self.keys.iter().find(|region| region.code == code) else {
+    /// Overlay the pre-rendered preview notice onto the screen rectangle,
+    /// using the same geometry as `render_lcd`.
+    fn render_notice(&self, output: &mut [u32]) {
+        let Some(notice) = &self.notice else {
             return;
         };
-        let rect = region.rect;
+        let screen = self.spec.screen;
+        let x0 = self.scale_x(screen.x);
+        let y0 = self.scale_y(screen.y);
+        let x1 = self.scale_x(screen.x + screen.width);
+        let y1 = self.scale_y(screen.y + screen.height);
+        let row_width = x1 - x0;
+        for y in y0..y1 {
+            let src = (y - y0) * row_width;
+            let dst = y * self.width + x0;
+            output[dst..dst + row_width].copy_from_slice(&notice[src..src + row_width]);
+        }
+    }
+
+    fn darken(&self, output: &mut [u32], code: u8) {
+        // The A4988 confirm pad and Enter key share a firmware contact.
+        for region in self.keys.iter().filter(|region| region.code == code) {
+            self.darken_rect(output, region.rect);
+            if self.model_id != MODEL_4988.id {
+                break;
+            }
+        }
+    }
+
+    fn darken_rect(&self, output: &mut [u32], rect: Rect) {
         let x0 = self.scale_x(rect.x);
         let y0 = self.scale_y(rect.y);
         let x1 = self.scale_x(rect.x + rect.width).min(self.width);
@@ -1038,9 +1112,10 @@ mod tests {
 
     /// Models whose shells are measured from the newer reference art and
     /// registered in `BbkModel`.
-    const NEW_MODEL_IDS: [&str; 19] = [
+    const NEW_MODEL_IDS: [&str; 27] = [
         "A100", "3288", "3289", "3680", "3980", "3988", "4668", "4680", "5980", "5988", "6980",
-        "6988", "9188", "9288", "9288S", "9288T", "9688", "T800", "T900",
+        "6988", "9188", "9288", "9288S", "9288T", "9688", "T800", "T900", "717", "739", "757",
+        "758", "759", "767", "768", "777",
     ];
 
     fn new_models() -> Vec<&'static BbkModel> {
@@ -1551,5 +1626,53 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn preview_notice_toggles_only_the_shell_only_screen_overlay() {
+        use bbkemu_core::model::{MODEL_4980, MODEL_717};
+
+        let mut shell = DeviceSkin::code(&MODEL_717, 4).expect("skin");
+        assert!(shell.notice_enabled());
+        assert!(shell.notice.is_some());
+
+        let mut on = Vec::new();
+        shell.render_preview(None, &mut on);
+        shell.set_notice_enabled(false);
+        assert!(!shell.notice_enabled());
+        let mut off = Vec::new();
+        shell.render_preview(None, &mut off);
+
+        assert_ne!(on, off, "the notice must change the shell-only preview");
+        assert_eq!(off, shell.pixels, "notice off must yield the clean shell");
+
+        let screen = shell.spec.screen;
+        let x0 = shell.scale_x(screen.x);
+        let y0 = shell.scale_y(screen.y);
+        let x1 = shell.scale_x(screen.x + screen.width);
+        let y1 = shell.scale_y(screen.y + screen.height);
+        let mut changed = 0;
+        for y in 0..shell.height() {
+            for x in 0..shell.width() {
+                if on[y * shell.width() + x] != off[y * shell.width() + x] {
+                    assert!(
+                        (x0..x1).contains(&x) && (y0..y1).contains(&y),
+                        "notice changed pixels outside the screen at ({x},{y})"
+                    );
+                    changed += 1;
+                }
+            }
+        }
+        assert!(changed > 0, "the notice must draw text");
+
+        let mut firmware = DeviceSkin::code(&MODEL_4980, 4).expect("skin");
+        assert!(firmware.notice.is_none());
+        let mut before = Vec::new();
+        firmware.render_preview(None, &mut before);
+        firmware.set_notice_enabled(false);
+        let mut after = Vec::new();
+        firmware.render_preview(None, &mut after);
+        assert_eq!(before, after, "firmware models have no notice to toggle");
+        assert_eq!(before, firmware.pixels);
     }
 }
