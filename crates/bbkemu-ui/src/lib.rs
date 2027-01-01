@@ -118,10 +118,10 @@ fn spec(model: &BbkModel) -> SkinSpec {
                 height: 2683,
             },
             device: Rect {
-                x: 10,
-                y: 5,
-                width: 2218,
-                height: 2674,
+                x: 0,
+                y: 0,
+                width: 2237,
+                height: 2682,
             },
             screen: Rect {
                 x: 324,
