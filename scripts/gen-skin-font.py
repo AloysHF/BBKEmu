@@ -106,6 +106,8 @@ for ch in "小商务印书馆国有限公司角度学《》":
 # BA739 panel and dictionary cover.
 for ch in "真人订":
     jobs[(ch, 23)] = CJK_FONT
+# BA3680 uses the traditional form on the delete key.
+jobs[("刪", 43)] = CJK_FONT
 # BA3988 bookmark key.
 jobs[("书", 39)] = CJK_FONT
 # Oversized wordmarks printed on the colour shells (see res/9588.png).
