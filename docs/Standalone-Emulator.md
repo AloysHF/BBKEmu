@@ -118,6 +118,22 @@ preview at the selected scale.
 This mode is limited to the models listed above. A missing firmware file
 on an emulated model still produces a startup error.
 
+To compare a shell with its reference photo, capture a 600-pixel-high
+preview with the notice disabled. The comparison script needs Pillow and
+NumPy. Run these commands from the repository root with the output
+directories already created.
+
+```sh
+bbk-emu -m 3288 --scale 4 --preview-notice off --screenshot out/render4/3288.png
+bbk-emu -m 3288 --scale 8 --preview-notice off --screenshot out/render8/3288.png
+python scripts/gen-shell-compare.py --render-dir out/render4 --display-dir out/render8 --out-dir out/compare 3288
+```
+
+The sheet header and terminal report the same mean absolute error (MAE)
+from the 600 px image in `--render-dir`. The optional `--display-dir` supplies
+sharper images for visual inspection. Changing `--height` only resizes the
+displayed panels.
+
 ### The 7980 study machine
 
 The 7980 has no game-card slot: it boots its own firmware and runs the

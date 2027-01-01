@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
 """Build side-by-side REF / CODE RENDER comparison sheets for drawn shells.
 
-For each model id the reference photo in res/<id>.png is composited on the
-preview background, cropped to its opaque area and scaled to the render height.
-The render comes from --render-dir and the resulting sheet is written to
---out-dir, with each panel's MAE (render vs. scaled reference) in the header.
+Use notice-off 600 px renders for acceptance MAE. Optional higher-resolution
+renders and --height affect only the displayed panels. Both the printed score
+and the sheet header use the same unrounded measurement.
 
 Run from the repository root, e.g.:
     python scripts/gen-shell-compare.py --render-dir tmp/render4 3288
-    python scripts/gen-shell-compare.py --render-dir out/render4 --out-dir out/cmp
+    python scripts/gen-shell-compare.py --render-dir out/render4 --display-dir out/render8
 """
 import argparse
 from pathlib import Path
@@ -21,6 +20,7 @@ REF_BG = (0xEF, 0xF1, 0xF4)
 PAGE_BG = (245, 246, 248)
 INK = (32, 36, 43)
 HEADER_H = 44
+SCORE_H = 600
 PANEL_H = 1000
 GAP = 16
 
@@ -37,7 +37,19 @@ def find_font():
     return None
 
 
-def build(model, res_dir, render_dir, out_dir, height):
+def acceptance_mae(reference, render):
+    if render.height != SCORE_H:
+        raise ValueError(
+            f"--render-dir requires {SCORE_H}px notice-off renders, got {render.height}px. "
+            "Use --display-dir for high-resolution images."
+        )
+    scaled = reference.resize(render.size, Image.LANCZOS)
+    return float(np.abs(
+        np.asarray(scaled, dtype=np.float32) - np.asarray(render, dtype=np.float32)
+    ).mean())
+
+
+def build(model, res_dir, render_dir, out_dir, height, display_dir=None):
     res_path = res_dir / f"{model}.png"
     render_path = render_dir / f"{model}.png"
     if not res_path.exists():
@@ -49,17 +61,16 @@ def build(model, res_dir, render_dir, out_dir, height):
     bbox = reference.getchannel("A").point(lambda v: 255 if v > 16 else 0).getbbox()
     if bbox is None:
         raise ValueError(f"{res_path}: reference image is fully transparent")
-    base = Image.new("RGB", reference.size, REF_BG)
-    base.paste(reference, (0, 0), reference)
-    ref_crop = base.crop(bbox)
+    base = Image.new("RGBA", reference.size, (*REF_BG, 255))
+    base.alpha_composite(reference)
+    ref_crop = base.convert("RGB").crop(bbox)
 
     render = Image.open(render_path).convert("RGB")
-    mae = float(
-        np.abs(
-            np.asarray(ref_crop.resize(render.size, Image.LANCZOS), dtype=np.float32)
-            - np.asarray(render, dtype=np.float32)
-        ).mean()
-    )
+    score = f"MAE {acceptance_mae(ref_crop, render):.2f} ({SCORE_H}px)"
+    if display_dir is not None:
+        display_path = display_dir / render_path.name
+        if display_path.exists():
+            render = Image.open(display_path).convert("RGB")
     width = round(render.width / render.height * height)
     ref = ref_crop.resize((width, height), Image.LANCZOS)
     render = render.resize((width, height), Image.LANCZOS)
@@ -70,16 +81,17 @@ def build(model, res_dir, render_dir, out_dir, height):
     page.paste(render, (width + GAP, HEADER_H))
 
     font_path = find_font()
+    font_size = min(21, max(8, (width - 26) // 20))
     font = (
-        ImageFont.truetype(font_path, 21)
+        ImageFont.truetype(font_path, font_size)
         if font_path
-        else ImageFont.load_default(size=21)
+        else ImageFont.load_default(size=font_size)
     )
     draw = ImageDraw.Draw(page)
     draw.text((13, 9), f"BA{model}  REF (res)", font=font, fill=INK)
     draw.text(
         (width + GAP + 13, 9),
-        f"CODE RENDER  |  MAE {mae:.2f}",
+        f"CODE RENDER  |  {score}",
         font=font,
         fill=INK,
     )
@@ -87,7 +99,7 @@ def build(model, res_dir, render_dir, out_dir, height):
     out_dir.mkdir(parents=True, exist_ok=True)
     out_path = out_dir / f"{model}.png"
     page.save(out_path)
-    print(f"{model}: MAE {mae:.2f} -> {out_path} ({page.width}x{page.height})")
+    print(f"{model}: {score} -> {out_path} ({page.width}x{page.height})")
 
 
 def main():
@@ -107,7 +119,12 @@ def main():
         "--render-dir",
         type=Path,
         required=True,
-        help="directory with code-rendered <model>.png images",
+        help="directory with 600px notice-off renders for MAE",
+    )
+    parser.add_argument(
+        "--display-dir",
+        type=Path,
+        help="optional HD renders for display only (missing models use --render-dir)",
     )
     parser.add_argument(
         "--out-dir",
@@ -123,6 +140,8 @@ def main():
     )
     args = parser.parse_args()
 
+    if args.display_dir is not None and not args.display_dir.is_dir():
+        parser.error(f"missing display directory: {args.display_dir}")
     models = args.models or sorted(
         path.stem
         for path in args.render_dir.glob("*.png")
@@ -131,7 +150,10 @@ def main():
     if not models:
         parser.error(f"no matching <model>.png found in {args.render_dir} and {args.res_dir}")
     for model in models:
-        build(model, args.res_dir, args.render_dir, args.out_dir, args.height)
+        try:
+            build(model, args.res_dir, args.render_dir, args.out_dir, args.height, args.display_dir)
+        except ValueError as error:
+            parser.error(f"{model}: {error}")
 
 
 if __name__ == "__main__":
