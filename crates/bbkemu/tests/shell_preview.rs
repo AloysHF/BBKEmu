@@ -48,7 +48,7 @@ fn preview_5988_without_firmware() {
 }
 
 #[test]
-fn shell_only_skips_firmware_and_emulation_for_every_model() {
+fn shell_only_skips_firmware_and_emulation_across_model_families() {
     let root = std::env::temp_dir().join(format!("bbkemu-shell-only-{}", std::process::id()));
     std::fs::create_dir_all(&root).unwrap();
     for id in [
@@ -185,13 +185,10 @@ fn lcd_only_previews_the_notice_at_panel_scale() {
 }
 
 #[test]
-fn lcd_only_draws_the_notice_without_firmware_on_emulated_models() {
+fn lcd_only_still_requires_firmware_for_emulated_models() {
     let dir = std::env::temp_dir().join(format!("bbkemu-lcd-firmware-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    for id in ["4980", "7980", "9588", "A100"] {
-        let model = from_id(id).unwrap();
-        let panel = bbkemu_ui::panel_geometry(model);
-        let output = format!("{id}.png");
+    for id in ["4980", "7980", "9588", "9688", "A100", "T800"] {
         let result = run_in(
             &dir,
             &[
@@ -199,26 +196,19 @@ fn lcd_only_draws_the_notice_without_firmware_on_emulated_models() {
                 "missing",
                 "-m",
                 id,
-                "--scale",
-                "2",
                 "--lcd-only",
                 "--frames",
                 "0",
-                "--output",
-                &output,
             ],
         );
         assert!(
-            result.status.success(),
-            "{id}: {}",
-            String::from_utf8_lossy(&result.stderr)
+            !result.status.success(),
+            "{id} must not fall back to the notice screen"
         );
-        assert!(!dir.join("missing").exists(), "{id} read the system dir");
-        let image = image::open(dir.join(&output)).unwrap().into_rgb8();
-        assert_eq!(
-            image.dimensions(),
-            ((panel.width as u32) * 2, (panel.height as u32) * 2),
-            "{id}"
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            stderr.contains("firmware") || stderr.contains("nand.bin"),
+            "{id}: {stderr}"
         );
     }
     std::fs::remove_dir_all(dir).unwrap();

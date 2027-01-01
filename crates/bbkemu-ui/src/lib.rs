@@ -231,7 +231,7 @@ pub fn panel_geometry_9388() -> Geometry {
 /// Render the "当前机型未实际支持" preview notice as a standalone screen image
 /// in panel pixel space: `panel_geometry(model)` RGB pixels, paper background
 /// and the model id plus message in ink. Used when the screen itself is shown
-/// (`--lcd-only`) for a model without an emulator.
+/// (`--lcd-only`) for a preview-only model.
 pub fn notice_screen(model: &BbkModel) -> Vec<u32> {
     let panel = panel_geometry(model);
     code_skin::notice_screen(model, panel.width, panel.height)

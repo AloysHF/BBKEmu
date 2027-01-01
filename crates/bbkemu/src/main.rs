@@ -83,7 +83,7 @@ struct Cli {
     frames: Option<u64>,
 
     /// Show only the screen at the selected scale: the LCD panel, or the
-    /// "当前机型未实际支持" notice for models without an emulator
+    /// "当前机型未实际支持" notice for preview-only models
     #[arg(long = "lcd-only", conflicts_with = "shell_only")]
     lcd_only: bool,
 
@@ -269,14 +269,6 @@ fn main() -> Result<()> {
             return Ok(());
         }
         return App::new(&cli, bbk_model, None, Some(skin), PathBuf::new(), None).run();
-    }
-    // --lcd-only never requires firmware: a model whose firmware is not
-    // installed falls back to the notice drawn as its screen.
-    if mode == DisplayMode::LcdOnly
-        && cli.game.is_none()
-        && firmware::firmware_dir(&cli.system_dir, bbk_model).is_none()
-    {
-        return show_notice_screen(&cli, bbk_model);
     }
     let is_7980 = bbk_model.id == model::MODEL_7980.id;
     let is_a100 = bbk_model.id == model::MODEL_A100.id;
@@ -520,8 +512,7 @@ fn main() -> Result<()> {
 }
 
 /// Show the "当前机型未实际支持" notice as the screen alone, skipping firmware
-/// and emulation. Used by `--lcd-only` for preview-only models and for models
-/// whose firmware is not installed.
+/// and emulation. Used by `--lcd-only` for preview-only models.
 fn show_notice_screen(cli: &Cli, model: &'static BbkModel) -> Result<()> {
     log::info!("{} screen preview (no firmware or emulation)", model.id);
     if let Some(path) = headless_path(cli) {

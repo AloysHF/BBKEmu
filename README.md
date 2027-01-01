@@ -44,11 +44,10 @@ BBK (步步高) electronic dictionary game emulator written in Rust. Plays `.gam
 
 ## Requirements
 
-Emulated models require their own firmware. Missing firmware is a startup
-error. The standalone app also offers [preview-only models](docs/Standalone-Emulator.md#preview-only-models)
-for models without an emulated board, `--shell-only` draws any model's
-shell without firmware, and `--lcd-only` shows the notice screen when firmware
-is missing.
+Emulated models require their own firmware; otherwise startup reports the
+missing files. The standalone app also offers [preview-only models](docs/Standalone-Emulator.md#preview-only-models)
+for models without an emulated board, while `--shell-only` draws any model's
+shell without firmware and `--lcd-only` draws the notice screen for them.
 
 - **4.BIN** — Four 4 MiB dictionary banks in a single 16 MiB file, required for 5980 and for dictionary lookup on 4980/4988
 - **A.BIN**, **C.BIN** and **shared/speech.pcm** — [original dictionary recordings and playback setup](docs/9x88.md#a-series-speech)
