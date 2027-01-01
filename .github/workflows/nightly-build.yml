@@ -118,8 +118,8 @@ jobs:
           key: nightly-${{ matrix.target }}
 
       - name: Build standalone
-        # The standalone frontend pulls in winit/softbuffer/cpal, which would
-        # need a full set of 32-bit X11/ALSA dev packages; the 32-bit targets
+        # The standalone frontend pulls in minifb/cpal, which would need the
+        # target desktop and audio development libraries; 32-bit targets
         # exist for RetroArch, so they build the core only, as on GitLab.
         if: ${{ !matrix.libretro_only }}
         run: cargo build -p bbkemu --release --target ${{ matrix.target }}

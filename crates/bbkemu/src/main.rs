@@ -3,9 +3,10 @@
 mod audio;
 mod books;
 
+use std::cell::RefCell;
+use std::collections::HashSet;
 use std::fs;
 use std::io::ErrorKind;
-use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -19,13 +20,7 @@ use bbkemu_core::lcd::{Frame, LcdOrientation};
 use bbkemu_core::save::SaveState;
 use bbkemu_core::{firmware, model, BbkModel, Machine};
 use bbkemu_ui::{panel_geometry, DeviceSkin};
-use softbuffer::{Context, Surface};
-use winit::application::ApplicationHandler;
-use winit::dpi::LogicalSize;
-use winit::event::{ElementState, MouseButton, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{Fullscreen, Window, WindowId};
+use minifb::{InputCallback, Key, MouseButton, MouseMode, ScaleMode, Window, WindowOptions};
 
 /// Flash image kept in the device save directory: the dictionary's own memory.
 const FLASH_IMAGE: &str = "flash.bin";
@@ -533,22 +528,105 @@ fn orientation_of(machine: &Machine) -> LcdOrientation {
         .unwrap_or(LcdOrientation::Portrait)
 }
 
+#[cfg(target_os = "windows")]
+mod screen {
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetSystemMetrics(index: i32) -> i32;
+    }
+
+    pub fn size() -> Option<(usize, usize)> {
+        unsafe {
+            Some((
+                GetSystemMetrics(0).max(1) as usize,
+                GetSystemMetrics(1).max(1) as usize,
+            ))
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod screen {
+    use x11_dl::xlib;
+
+    pub fn size() -> Option<(usize, usize)> {
+        let Ok(xlib) = xlib::Xlib::open() else {
+            return None;
+        };
+        unsafe {
+            let display = (xlib.XOpenDisplay)(std::ptr::null());
+            if display.is_null() {
+                return None;
+            }
+            let screen = (xlib.XDefaultScreen)(display);
+            let size = (
+                (xlib.XDisplayWidth)(display, screen).max(1) as usize,
+                (xlib.XDisplayHeight)(display, screen).max(1) as usize,
+            );
+            (xlib.XCloseDisplay)(display);
+            Some(size)
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod screen {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGMainDisplayID() -> u32;
+        fn CGDisplayPixelsWide(display: u32) -> usize;
+        fn CGDisplayPixelsHigh(display: u32) -> usize;
+    }
+
+    pub fn size() -> Option<(usize, usize)> {
+        unsafe {
+            let display = CGMainDisplayID();
+            Some((
+                CGDisplayPixelsWide(display).max(1),
+                CGDisplayPixelsHigh(display).max(1),
+            ))
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+mod screen {
+    pub fn size() -> Option<(usize, usize)> {
+        Some((800, 600))
+    }
+}
+
+fn update_held_key(held_keys: &mut HashSet<Key>, key: Key, down: bool) -> bool {
+    if down {
+        !held_keys.insert(key)
+    } else {
+        held_keys.remove(&key);
+        false
+    }
+}
+
+struct KeyEvents(Rc<RefCell<Vec<(Key, bool)>>>);
+
+impl InputCallback for KeyEvents {
+    fn add_char(&mut self, _codepoint: u32) {}
+
+    fn set_key_state(&mut self, key: Key, down: bool) {
+        self.0.borrow_mut().push((key, down));
+    }
+}
+
 struct App {
     machine: Option<Machine>,
     model: &'static BbkModel,
     skin: Option<DeviceSkin>,
+    window_buffer: Vec<u32>,
     skin_buffer: Vec<u32>,
     skin_resize: Option<std::thread::JoinHandle<Result<DeviceSkin>>>,
     pressed_code: Option<u8>,
     mouse_code: Option<u8>,
     dragging_panel: bool,
-    cursor_position: Option<(f64, f64)>,
     scale: u32,
     fullscreen: bool,
-    window: Option<Rc<Window>>,
-    context: Option<Context<Rc<Window>>>,
-    surface: Option<Surface<Rc<Window>, Rc<Window>>>,
-    next_frame: Instant,
     pointread_frame: Option<Frame>,
     save_path: PathBuf,
     /// Flash image to write back on exit; only set in dictionary mode.
@@ -574,18 +652,14 @@ impl App {
             machine,
             model,
             skin,
+            window_buffer: Vec::new(),
             skin_buffer: Vec::new(),
             skin_resize: None,
             pressed_code: None,
             mouse_code: None,
             dragging_panel: false,
-            cursor_position: None,
             scale: cli.scale,
             fullscreen: cli.fullscreen,
-            window: None,
-            context: None,
-            surface: None,
-            next_frame: Instant::now(),
             pointread_frame: None,
             save_path,
             flash_path,
@@ -597,84 +671,349 @@ impl App {
     }
 
     fn run(mut self) -> Result<()> {
-        let event_loop = EventLoop::new()?;
-        event_loop.set_control_flow(ControlFlow::Wait);
-        event_loop.run_app(&mut self)?;
+        let (window_width, window_height) = if self.fullscreen {
+            screen::size().unwrap_or_else(|| {
+                log::warn!("Could not query the desktop size; fullscreen uses 800x600");
+                (800, 600)
+            })
+        } else if let Some(skin) = &self.skin {
+            (skin.width(), skin.height())
+        } else {
+            let panel = panel_geometry(self.model);
+            (
+                panel.width * self.scale as usize,
+                panel.height * self.scale as usize,
+            )
+        };
+        let options = WindowOptions {
+            borderless: self.fullscreen,
+            resize: !self.fullscreen,
+            topmost: self.fullscreen,
+            scale_mode: ScaleMode::Stretch,
+            ..WindowOptions::default()
+        };
+        let mut window = match Window::new("BBKEmu", window_width, window_height, options) {
+            Ok(window) => window,
+            Err(error) => {
+                log::error!("Failed to create window: {error}");
+                if let Some(machine) = &self.machine {
+                    write_flash_image(machine, self.flash_path.as_deref());
+                }
+                return Ok(());
+            }
+        };
+        if self.fullscreen {
+            window.topmost(true);
+            window.set_position(0, 0);
+        }
+        // Pacing stays in this loop so point-reader boards can carry small
+        // frame-time debt without minifb's independent rate limiter drifting.
+        window.set_target_fps(0);
+        let key_events = Rc::new(RefCell::new(Vec::new()));
+        window.set_input_callback(Box::new(KeyEvents(Rc::clone(&key_events))));
+        if self.machine.is_some() && self.audio.is_none() {
+            match audio::AudioOutput::start(self.model.id == "T900") {
+                Ok(output) => self.audio = Some(output),
+                Err(error) => log::warn!("Audio output unavailable: {error}"),
+            }
+        }
+
+        let period = Duration::from_nanos(16_666_667);
+        let mut next_frame = Instant::now();
+        let mut held_keys = HashSet::new();
+        let mut was_active = window.is_active();
+        let mut left_down = false;
+        let mut mouse_armed = true;
+        let mut rendered_size = (0, 0);
+        let mut rendered_pressed = None;
+        let mut buffer_valid = false;
+        let mut exit = false;
+
+        while window.is_open() && !exit {
+            let now = Instant::now();
+            let (raw_width, raw_height) = window.get_size();
+            let (width, height) = (raw_width.max(1), raw_height.max(1));
+            let active = window.is_active();
+            if was_active && !active {
+                self.focus_lost(&mut held_keys);
+                if left_down {
+                    mouse_armed = false;
+                }
+            }
+            was_active = active;
+
+            {
+                let mut events = key_events.borrow_mut();
+                if active {
+                    for (key, down) in events.drain(..) {
+                        let repeat = update_held_key(&mut held_keys, key, down);
+                        if self.model.id == "9288T" {
+                            let shift = held_keys.contains(&Key::LeftShift)
+                                || held_keys.contains(&Key::RightShift);
+                            if let Some(machine) = &mut self.machine {
+                                machine.set_9288t_shift(shift);
+                            }
+                        }
+                        exit = self.key_event(key, down, repeat);
+                        if exit {
+                            break;
+                        }
+                    }
+                } else {
+                    events.clear();
+                }
+            }
+            if exit {
+                break;
+            }
+
+            let mouse_relevant = self.skin.is_some() || self.model.has_touch();
+            let raw_mouse_down = window.get_mouse_down(MouseButton::Left);
+            if !raw_mouse_down {
+                mouse_armed = true;
+            } else if !active {
+                mouse_armed = false;
+            }
+            let mouse_down = active && mouse_relevant && raw_mouse_down && mouse_armed;
+            let mouse_position = window
+                .get_unscaled_mouse_pos(MouseMode::Clamp)
+                .map(|(x, y)| (x as f64, y as f64));
+            if mouse_down && !left_down {
+                if let Some((x, y)) = mouse_position {
+                    self.press_at(x, y, width, height);
+                }
+                left_down = true;
+            } else if !mouse_down && left_down {
+                left_down = false;
+                self.dragging_panel = false;
+                let code = self.mouse_code.take();
+                self.release_key(code);
+            } else if mouse_down && self.dragging_panel {
+                if let Some((x, y)) = mouse_position {
+                    self.press_at(x, y, width, height);
+                }
+            }
+
+            if self.machine.is_none() {
+                next_frame = now + period;
+            }
+
+            let mut frame_changed = false;
+            if let Some(machine) = &mut self.machine {
+                if now >= next_frame {
+                    if self.microphone_enabled && machine.microphone_active() {
+                        if self.microphone.is_none() {
+                            match audio::Microphone::start() {
+                                Ok(input) => self.microphone = Some(input),
+                                Err(error) => {
+                                    log::warn!("Cannot start microphone: {error}");
+                                    self.microphone_enabled = false;
+                                }
+                            }
+                        }
+                        if let Some(input) = &self.microphone {
+                            input.drain(machine);
+                        }
+                    } else {
+                        self.microphone = None;
+                    }
+                    machine.run_frame();
+                    let mut block = [0.0f32; AUDIO_FRAMES_PER_VIDEO_FRAME];
+                    self.audio_buffer.clear();
+                    if let Some((rate, channels)) = machine.take_audio(&mut self.audio_buffer) {
+                        if let Some(output) = &self.audio {
+                            output.push(&self.audio_buffer, rate, channels);
+                        }
+                    } else {
+                        machine.mix_audio(&mut block);
+                        if let Some(output) = &self.audio {
+                            self.audio_buffer.extend(
+                                block.iter().map(|&sample| {
+                                    (sample.clamp(-1.0, 1.0) * i16::MAX as f32) as i16
+                                }),
+                            );
+                            output.push(&self.audio_buffer, AUDIO_SAMPLE_RATE, 1);
+                        }
+                    }
+                    if self.model.is_pointread() && self.skin.is_some() {
+                        let frame = machine.frame();
+                        frame_changed = self
+                            .pointread_frame
+                            .as_ref()
+                            .is_none_or(|old| old.pixels != frame.pixels);
+                        if frame_changed {
+                            self.pointread_frame = Some(frame);
+                        }
+                    } else {
+                        frame_changed = true;
+                    }
+                    if self.model.is_pointread()
+                        && now.duration_since(next_frame) < Duration::from_millis(150)
+                    {
+                        next_frame += period;
+                    } else {
+                        next_frame = now + period;
+                    }
+                }
+            }
+
+            let mut skin_resize_finished = false;
+            if self
+                .skin_resize
+                .as_ref()
+                .is_some_and(|job| job.is_finished())
+            {
+                let result = self.skin_resize.take().unwrap().join();
+                match result {
+                    Ok(Ok(skin)) => {
+                        if (skin.width(), skin.height()) == (width, height) {
+                            log::debug!("Updated {} shell at {}x{}", self.model.id, width, height);
+                            self.skin = Some(skin);
+                            self.skin_buffer = Vec::new();
+                        }
+                    }
+                    Ok(Err(error)) => log::warn!("Failed to resize shell: {error}"),
+                    Err(_) => log::warn!("Shell resize worker panicked"),
+                }
+                skin_resize_finished = true;
+            }
+
+            let size = (width, height);
+            let needs_render = !buffer_valid
+                || size != rendered_size
+                || self.pressed_code != rendered_pressed
+                || frame_changed
+                || skin_resize_finished;
+            if needs_render {
+                self.render(width, height, raw_width != 0 && raw_height != 0);
+                rendered_size = size;
+                rendered_pressed = self.pressed_code;
+                buffer_valid = true;
+            }
+            if let Err(error) = window.update_with_buffer(&self.window_buffer, width, height) {
+                log::error!("Failed to render frame: {error}");
+                break;
+            }
+
+            let wait = next_frame.saturating_duration_since(Instant::now());
+            if !wait.is_zero() {
+                std::thread::sleep(wait);
+            }
+        }
+
+        if let Some(machine) = &self.machine {
+            write_flash_image(machine, self.flash_path.as_deref());
+        }
         Ok(())
     }
 
-    fn draw(&mut self) -> std::result::Result<(), String> {
-        let window = self.window.as_ref().expect("window must exist");
-        let surface = self.surface.as_mut().expect("surface must exist");
-        let size = window.inner_size();
-        let width = size.width.max(1);
-        let height = size.height.max(1);
-        surface
-            .resize(
-                NonZeroU32::new(width).unwrap(),
-                NonZeroU32::new(height).unwrap(),
-            )
-            .map_err(|error| error.to_string())?;
+    fn key_event(&mut self, key: Key, down: bool, repeat: bool) -> bool {
+        let a100 = self.model.id == model::MODEL_A100.id;
+        if !a100 && down {
+            match key {
+                Key::F5 => {
+                    self.save_state();
+                    return false;
+                }
+                Key::F8 => {
+                    self.load_state();
+                    return false;
+                }
+                Key::F12 => {
+                    self.screenshot();
+                    return false;
+                }
+                Key::Escape => return true,
+                _ => {}
+            }
+        }
+        let mapped_key = if a100 {
+            map_key_a100(key)
+        } else {
+            map_key(key)
+        };
+        let Some(bbk_key) = mapped_key else {
+            return false;
+        };
+        if repeat && bbk_key == BbkKey::OnOff {
+            return false;
+        }
+        if let Some(machine) = self.machine.as_mut().filter(|machine| machine.is_jz47x0()) {
+            if !repeat {
+                machine.set_panel_keyboard(bbk_key, down);
+                if let Some(code) = machine.key_code(bbk_key) {
+                    if down {
+                        self.pressed_code = Some(code);
+                    } else if self.pressed_code == Some(code) {
+                        self.pressed_code = self.mouse_code;
+                    }
+                }
+            }
+            return false;
+        }
+        if down {
+            self.pressed_code = if let Some(machine) = &mut self.machine {
+                machine.key_down(bbk_key);
+                machine.key_code(bbk_key)
+            } else {
+                Some(bbk_key as u8)
+            };
+        } else {
+            self.release_key(self.pressed_code);
+        }
+        false
+    }
 
-        let mut buffer = surface.buffer_mut().map_err(|error| error.to_string())?;
+    fn render(&mut self, width: usize, height: usize, can_resize_skin: bool) {
+        self.window_buffer.resize(width * height, 0);
         if let Some(skin) = &self.skin {
             let fresh;
             let frame = if let Some(machine) = &mut self.machine {
-                let frame = if let Some(frame) = &self.pointread_frame {
-                    frame
+                if let Some(frame) = &self.pointread_frame {
+                    Some(frame)
                 } else {
                     fresh = machine.frame();
-                    &fresh
-                };
-                Some(frame)
+                    Some(&fresh)
+                }
             } else {
                 None
             };
             let skin_width = skin.width();
             let skin_height = skin.height();
-            if (width as usize, height as usize) == (skin_width, skin_height) {
-                skin.render_to_surface(frame, self.pressed_code, &mut buffer);
+            if (width, height) == (skin_width, skin_height) {
+                skin.render_to_surface(frame, self.pressed_code, &mut self.window_buffer);
             } else {
-                // Keep the previous shell interactive while one resample is in flight.
-                if self.model.is_pointread()
-                    && self.skin_resize.is_none()
-                    && size.width != 0
-                    && size.height != 0
-                {
+                if self.model.is_pointread() && self.skin_resize.is_none() && can_resize_skin {
                     let model = self.model;
                     self.skin_resize = Some(std::thread::spawn(move || {
-                        DeviceSkin::pointread_at_size(model, width as usize, height as usize)
+                        DeviceSkin::pointread_at_size(model, width, height)
                     }));
                 }
                 self.skin_buffer.resize(skin_width * skin_height, 0);
                 skin.render_to_surface(frame, self.pressed_code, &mut self.skin_buffer);
-                for y in 0..height as usize {
-                    let source_y = y * skin_height / height as usize;
-                    for x in 0..width as usize {
-                        let source_x = x * skin_width / width as usize;
-                        buffer[y * width as usize + x] =
+                for y in 0..height {
+                    let source_y = y * skin_height / height;
+                    let row = y * width;
+                    for x in 0..width {
+                        let source_x = x * skin_width / width;
+                        self.window_buffer[row + x] =
                             self.skin_buffer[source_y * skin_width + source_x];
                     }
                 }
             }
         } else if let Some(machine) = &mut self.machine {
             let frame = machine.frame();
-            // LCD-only mode: draw the panel itself, honouring the A-series
-            // landscape swap.
             let shades = self.model.panel_shades;
             let (lcd_width, lcd_height) = (frame.width(), frame.height());
             let landscape = orientation_of(machine) == LcdOrientation::Landscape;
-            for y in 0..height as usize {
-                for x in 0..width as usize {
+            for y in 0..height {
+                for x in 0..width {
                     let (source_x, source_y) = if landscape {
-                        let orig_x = lcd_width - 1 - x * lcd_width / width as usize;
-                        let orig_y = y * lcd_height / height as usize;
+                        let orig_x = lcd_width - 1 - x * lcd_width / width;
+                        let orig_y = y * lcd_height / height;
                         (orig_y.min(lcd_width - 1), orig_x.min(lcd_height - 1))
                     } else {
-                        (
-                            x * lcd_width / width as usize,
-                            y * lcd_height / height as usize,
-                        )
+                        (x * lcd_width / width, y * lcd_height / height)
                     };
                     let pixel = if frame.geometry().is_color() {
                         bbkemu_ui::rgb565_to_rgb(frame.rgb(source_x, source_y).unwrap_or(0))
@@ -682,39 +1021,28 @@ impl App {
                         let shade = frame.shade(source_x, source_y) as usize;
                         shades[shade.min(shades.len() - 1)]
                     };
-                    buffer[y * width as usize + x] = pixel;
+                    self.window_buffer[y * width + x] = pixel;
                 }
             }
         }
-        buffer.present().map_err(|error| error.to_string())?;
-        Ok(())
     }
 
-    /// Translate a physical window coordinate into a virtual key press.
-    fn press_at(&mut self, x: f64, y: f64) {
-        let (x, y) = match (&self.skin, &self.window) {
-            (Some(skin), Some(window)) => {
-                let size = window.inner_size();
-                (
-                    x * skin.width() as f64 / size.width.max(1) as f64,
-                    y * skin.height() as f64 / size.height.max(1) as f64,
-                )
-            }
-            _ => (x, y),
+    /// Translate a window coordinate into a virtual key or touchscreen press.
+    fn press_at(&mut self, x: f64, y: f64, width: usize, height: usize) {
+        let (x, y) = match &self.skin {
+            Some(skin) => (
+                x * skin.width() as f64 / width as f64,
+                y * skin.height() as f64 / height as f64,
+            ),
+            None => (x, y),
         };
         if let Some(machine) = self.machine.as_mut().filter(|_| self.model.has_touch()) {
             let point = match &self.skin {
                 Some(skin) => skin.panel_point(x as usize, y as usize),
-                None => self.window.as_ref().and_then(|window| {
-                    let size = window.inner_size();
-                    if size.width == 0 || size.height == 0 {
-                        return None;
-                    }
-                    Some((
-                        x as usize * self.model.lcd_width as usize / size.width as usize,
-                        y as usize * self.model.lcd_height as usize / size.height as usize,
-                    ))
-                }),
+                None => Some((
+                    x as usize * self.model.lcd_width as usize / width,
+                    y as usize * self.model.lcd_height as usize / height,
+                )),
             };
             if point.is_some() {
                 self.dragging_panel = true;
@@ -741,8 +1069,6 @@ impl App {
             self.mouse_code = Some(code);
             return;
         }
-        // Not the screen and not a key: the two book pages are the
-        // electromagnetic point board.
         if let Some((bx, by)) = skin.point_board(x as usize, y as usize) {
             log::debug!("point board click: cell ({bx}, {by})");
             if let Some(machine) = &mut self.machine {
@@ -763,6 +1089,30 @@ impl App {
                 None if !machine.is_jz47x0() => machine.key_up(),
                 None => {}
             }
+        }
+    }
+
+    fn focus_lost(&mut self, held_keys: &mut HashSet<Key>) {
+        if self.model.is_pointread() {
+            if let Some(machine) = &mut self.machine {
+                machine.release_pointread_inputs();
+            }
+        }
+        if self.model.id == "9288T" {
+            if let Some(machine) = &mut self.machine {
+                machine.set_9288t_shift(false);
+            }
+        }
+        if let Some(code) = self.mouse_code.take() {
+            self.release_key(Some(code));
+        }
+        for key in std::mem::take(held_keys) {
+            self.key_event(key, false, false);
+        }
+        self.pressed_code = None;
+        self.dragging_panel = false;
+        if let Some(machine) = &mut self.machine {
+            machine.set_touch(None);
         }
     }
 
@@ -789,7 +1139,7 @@ impl App {
         let bytes = match fs::read(&self.save_path) {
             Ok(bytes) => bytes,
             Err(error) => {
-                log::error!("Failed to read save file: {error}");
+                log::error!("Failed to read state: {error}");
                 return;
             }
         };
@@ -828,378 +1178,55 @@ impl App {
     }
 }
 
-impl ApplicationHandler for App {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_some() {
-            return;
-        }
-        let (window_width, min_width, min_height) = match &self.skin {
-            Some(skin) => (
-                skin.width() as u32,
-                skin.width() as u32,
-                skin.height() as u32,
-            ),
-            None => {
-                let panel = panel_geometry(self.model);
-                (
-                    panel.width as u32 * self.scale,
-                    panel.width as u32,
-                    panel.height as u32,
-                )
-            }
-        };
-        let window_height = match &self.skin {
-            Some(skin) => skin.height() as u32,
-            None => panel_geometry(self.model).height as u32 * self.scale,
-        };
-        let mut attributes = Window::default_attributes()
-            .with_title("BBKEmu")
-            .with_inner_size(LogicalSize::new(window_width as f64, window_height as f64))
-            .with_min_inner_size(LogicalSize::new(min_width as f64, min_height as f64));
-        if self.fullscreen {
-            attributes = attributes.with_fullscreen(Some(Fullscreen::Borderless(None)));
-        }
-
-        let window = match event_loop.create_window(attributes) {
-            Ok(window) => Rc::new(window),
-            Err(error) => {
-                log::error!("Failed to create window: {error}");
-                event_loop.exit();
-                return;
-            }
-        };
-        let context = match Context::new(window.clone()) {
-            Ok(context) => context,
-            Err(error) => {
-                log::error!("Failed to create display context: {error}");
-                event_loop.exit();
-                return;
-            }
-        };
-        let surface = match Surface::new(&context, window.clone()) {
-            Ok(surface) => surface,
-            Err(error) => {
-                log::error!("Failed to create display surface: {error}");
-                event_loop.exit();
-                return;
-            }
-        };
-        if self.machine.is_some() && self.audio.is_none() {
-            match audio::AudioOutput::start(self.model.id == "T900") {
-                Ok(output) => self.audio = Some(output),
-                Err(error) => log::warn!("Audio output unavailable: {error}"),
-            }
-        }
-        window.request_redraw();
-        self.window = Some(window);
-        self.context = Some(context);
-        self.surface = Some(surface);
-        self.next_frame = Instant::now();
-    }
-
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
-        let previous_key = self.pressed_code;
-        match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
-            WindowEvent::Resized(_) => {
-                if let Some(window) = &self.window {
-                    window.request_redraw();
-                }
-            }
-            WindowEvent::RedrawRequested => {
-                if let Err(error) = self.draw() {
-                    log::error!("Failed to render frame: {error}");
-                    event_loop.exit();
-                }
-            }
-            WindowEvent::CursorMoved { position, .. } => {
-                // Convert from window pixels to skin coordinates on press.
-                if self.skin.is_some() || self.model.has_touch() {
-                    self.cursor_position = Some((position.x, position.y));
-                    if self.dragging_panel {
-                        self.press_at(position.x, position.y);
-                    }
-                }
-            }
-            WindowEvent::Focused(false) if self.dragging_panel || self.model.is_pointread() => {
-                if self.model.is_pointread() {
-                    self.pressed_code = None;
-                    self.mouse_code = None;
-                    if let Some(machine) = &mut self.machine {
-                        machine.release_pointread_inputs();
-                    }
-                }
-                self.dragging_panel = false;
-                self.release_key(None);
-            }
-            WindowEvent::MouseInput {
-                state,
-                button: MouseButton::Left,
-                ..
-            } => {
-                if self.skin.is_none() && !self.model.has_touch() {
-                    return;
-                }
-                match state {
-                    ElementState::Pressed => {
-                        if let Some((x, y)) = self.cursor_position {
-                            self.press_at(x, y);
-                        }
-                    }
-                    ElementState::Released => {
-                        self.dragging_panel = false;
-                        let code = self.mouse_code.take();
-                        self.release_key(code);
-                    }
-                }
-            }
-            WindowEvent::ModifiersChanged(modifiers) if self.model.id == "9288T" => {
-                if let Some(machine) = &mut self.machine {
-                    machine.set_9288t_shift(modifiers.state().shift_key());
-                }
-            }
-            WindowEvent::Focused(false) if self.model.id == "9288T" => {
-                if let Some(machine) = &mut self.machine {
-                    machine.set_9288t_shift(false);
-                }
-                self.mouse_code = None;
-                self.release_key(self.pressed_code);
-            }
-            WindowEvent::KeyboardInput { event, .. } => {
-                let PhysicalKey::Code(code) = event.physical_key else {
-                    return;
-                };
-                let a100 = self.model.id == model::MODEL_A100.id;
-                // The A100's own legends claim F8, F12 and Escape, so the
-                // frontend shortcuts step aside while it is selected.
-                if !a100 {
-                    if code == KeyCode::F5 && event.state == ElementState::Pressed {
-                        self.save_state();
-                        return;
-                    }
-                    if code == KeyCode::F8 && event.state == ElementState::Pressed {
-                        self.load_state();
-                        return;
-                    }
-                    if code == KeyCode::F12 && event.state == ElementState::Pressed {
-                        self.screenshot();
-                        return;
-                    }
-                    if code == KeyCode::Escape && event.state == ElementState::Pressed {
-                        event_loop.exit();
-                        return;
-                    }
-                }
-                if let Some(key) = if a100 {
-                    map_key_a100(code)
-                } else {
-                    map_key(code)
-                } {
-                    // Auto-repeat must not flip the power switch back and forth
-                    // while the key is held down.
-                    if event.repeat && key == BbkKey::OnOff {
-                        return;
-                    }
-                    if let Some(machine) = self.machine.as_mut().filter(|m| m.is_jz47x0()) {
-                        if !event.repeat {
-                            let down = event.state == ElementState::Pressed;
-                            machine.set_panel_keyboard(key, down);
-                            if let Some(code) = machine.key_code(key) {
-                                if down {
-                                    self.pressed_code = Some(code);
-                                } else if self.pressed_code == Some(code) {
-                                    self.pressed_code = self.mouse_code;
-                                }
-                            }
-                        }
-                        return;
-                    }
-                    match event.state {
-                        ElementState::Pressed => {
-                            self.pressed_code = if let Some(machine) = &mut self.machine {
-                                machine.key_down(key);
-                                machine.key_code(key)
-                            } else {
-                                Some(key as u8)
-                            };
-                        }
-                        ElementState::Released => self.release_key(self.pressed_code),
-                    }
-                }
-            }
-            _ => {}
-        }
-        if (self.machine.is_none() || self.model.is_pointread())
-            && previous_key != self.pressed_code
-        {
-            if let Some(window) = &self.window {
-                window.request_redraw();
-            }
-        }
-    }
-
-    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        if self
-            .skin_resize
-            .as_ref()
-            .is_some_and(|job| job.is_finished())
-        {
-            let result = self.skin_resize.take().unwrap().join();
-            if let Some(window) = &self.window {
-                match result {
-                    Ok(Ok(skin)) => {
-                        let size = window.inner_size();
-                        // A newer resize may have superseded this result.
-                        if (skin.width(), skin.height())
-                            == (size.width as usize, size.height as usize)
-                        {
-                            log::debug!(
-                                "Updated {} shell at {}x{}",
-                                self.model.id,
-                                size.width,
-                                size.height
-                            );
-                            self.skin = Some(skin);
-                            self.skin_buffer = Vec::new();
-                        }
-                        window.request_redraw();
-                    }
-                    Ok(Err(error)) => log::warn!("Failed to resize shell: {error}"),
-                    Err(_) => log::warn!("Shell resize worker panicked"),
-                }
-            }
-        }
-        let Some(machine) = &mut self.machine else {
-            return;
-        };
-        let now = Instant::now();
-        if now >= self.next_frame {
-            if self.microphone_enabled && machine.microphone_active() {
-                if self.microphone.is_none() {
-                    match audio::Microphone::start() {
-                        Ok(input) => self.microphone = Some(input),
-                        Err(e) => {
-                            log::warn!("Cannot start microphone: {e}");
-                            self.microphone_enabled = false;
-                        }
-                    }
-                }
-                if let Some(input) = &self.microphone {
-                    input.drain(machine);
-                }
-            } else {
-                self.microphone = None;
-            }
-            machine.run_frame();
-            let mut block = [0.0f32; AUDIO_FRAMES_PER_VIDEO_FRAME];
-            self.audio_buffer.clear();
-            if let Some((rate, channels)) = machine.take_audio(&mut self.audio_buffer) {
-                if let Some(output) = &self.audio {
-                    output.push(&self.audio_buffer, rate, channels);
-                }
-            } else {
-                machine.mix_audio(&mut block);
-                if let Some(output) = &self.audio {
-                    self.audio_buffer.extend(
-                        block
-                            .iter()
-                            .map(|&sample| (sample.clamp(-1.0, 1.0) * i16::MAX as f32) as i16),
-                    );
-                    output.push(&self.audio_buffer, AUDIO_SAMPLE_RATE, 1);
-                }
-            }
-            // A lesson often keeps the same LCD for several audio blocks.
-            // Avoid rebuilding and presenting the full shell on those frames.
-            let changed = if self.model.is_pointread() && self.skin.is_some() {
-                let frame = machine.frame();
-                let changed = self
-                    .pointread_frame
-                    .as_ref()
-                    .is_none_or(|old| old.pixels != frame.pixels);
-                if changed {
-                    self.pointread_frame = Some(frame);
-                }
-                changed
-            } else {
-                true
-            };
-            if changed {
-                if let Some(window) = &self.window {
-                    window.request_redraw();
-                }
-            }
-            let period = Duration::from_nanos(16_666_667);
-            // Keep the audio clock moving across late redraws. Discard
-            // accumulated debt after a long pause or a window drag.
-            if self.model.is_pointread()
-                && now.duration_since(self.next_frame) < Duration::from_millis(150)
-            {
-                self.next_frame += period;
-            } else {
-                self.next_frame = now + period;
-            }
-        }
-        event_loop.set_control_flow(ControlFlow::WaitUntil(self.next_frame));
-    }
-
-    /// The dictionary keeps its memory in the flash chip, so the image has to
-    /// go back to disk when the window closes.
-    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
-        if let Some(machine) = &self.machine {
-            write_flash_image(machine, self.flash_path.as_deref());
-        }
-    }
-}
-
-fn map_key(code: KeyCode) -> Option<BbkKey> {
-    Some(match code {
-        KeyCode::F1 => BbkKey::OnOff,
-        KeyCode::ArrowUp => BbkKey::Up,
-        KeyCode::ArrowDown => BbkKey::Down,
-        KeyCode::ArrowLeft => BbkKey::Left,
-        KeyCode::ArrowRight => BbkKey::Right,
-        KeyCode::Enter => BbkKey::Enter,
-        KeyCode::Backspace => BbkKey::Exit,
-        KeyCode::Delete => BbkKey::Del,
-        KeyCode::Space => BbkKey::Space,
-        KeyCode::PageUp => BbkKey::PgUp,
-        KeyCode::PageDown => BbkKey::PgDn,
-        KeyCode::Digit0 => BbkKey::Key0,
-        KeyCode::Digit1 => BbkKey::Key1,
-        KeyCode::Digit2 => BbkKey::Key2,
-        KeyCode::Digit3 => BbkKey::Key3,
-        KeyCode::Digit4 => BbkKey::Key4,
-        KeyCode::Digit5 => BbkKey::Key5,
-        KeyCode::Digit6 => BbkKey::Key6,
-        KeyCode::Digit7 => BbkKey::Key7,
-        KeyCode::Digit8 => BbkKey::Key8,
-        KeyCode::Digit9 => BbkKey::Key9,
-        KeyCode::KeyQ => BbkKey::Q,
-        KeyCode::KeyW => BbkKey::W,
-        KeyCode::KeyE => BbkKey::E,
-        KeyCode::KeyR => BbkKey::R,
-        KeyCode::KeyT => BbkKey::T,
-        KeyCode::KeyY => BbkKey::Y,
-        KeyCode::KeyU => BbkKey::U,
-        KeyCode::KeyI => BbkKey::I,
-        KeyCode::KeyO => BbkKey::O,
-        KeyCode::KeyP => BbkKey::P,
-        KeyCode::KeyA => BbkKey::A,
-        KeyCode::KeyS => BbkKey::S,
-        KeyCode::KeyD => BbkKey::D,
-        KeyCode::KeyF => BbkKey::F,
-        KeyCode::KeyG => BbkKey::G,
-        KeyCode::KeyH => BbkKey::H,
-        KeyCode::KeyJ => BbkKey::J,
-        KeyCode::KeyK => BbkKey::K,
-        KeyCode::KeyL => BbkKey::L,
-        KeyCode::KeyZ => BbkKey::Z,
-        KeyCode::KeyX => BbkKey::X,
-        KeyCode::KeyC => BbkKey::C,
-        KeyCode::KeyV => BbkKey::V,
-        KeyCode::KeyB => BbkKey::B,
-        KeyCode::KeyN => BbkKey::N,
-        KeyCode::KeyM => BbkKey::M,
+fn map_key(key: Key) -> Option<BbkKey> {
+    Some(match key {
+        Key::F1 => BbkKey::OnOff,
+        Key::Up => BbkKey::Up,
+        Key::Down => BbkKey::Down,
+        Key::Left => BbkKey::Left,
+        Key::Right => BbkKey::Right,
+        Key::Enter => BbkKey::Enter,
+        Key::Backspace => BbkKey::Exit,
+        Key::Delete => BbkKey::Del,
+        Key::Space => BbkKey::Space,
+        Key::PageUp => BbkKey::PgUp,
+        Key::PageDown => BbkKey::PgDn,
+        Key::Key0 => BbkKey::Key0,
+        Key::Key1 => BbkKey::Key1,
+        Key::Key2 => BbkKey::Key2,
+        Key::Key3 => BbkKey::Key3,
+        Key::Key4 => BbkKey::Key4,
+        Key::Key5 => BbkKey::Key5,
+        Key::Key6 => BbkKey::Key6,
+        Key::Key7 => BbkKey::Key7,
+        Key::Key8 => BbkKey::Key8,
+        Key::Key9 => BbkKey::Key9,
+        Key::Q => BbkKey::Q,
+        Key::W => BbkKey::W,
+        Key::E => BbkKey::E,
+        Key::R => BbkKey::R,
+        Key::T => BbkKey::T,
+        Key::Y => BbkKey::Y,
+        Key::U => BbkKey::U,
+        Key::I => BbkKey::I,
+        Key::O => BbkKey::O,
+        Key::P => BbkKey::P,
+        Key::A => BbkKey::A,
+        Key::S => BbkKey::S,
+        Key::D => BbkKey::D,
+        Key::F => BbkKey::F,
+        Key::G => BbkKey::G,
+        Key::H => BbkKey::H,
+        Key::J => BbkKey::J,
+        Key::K => BbkKey::K,
+        Key::L => BbkKey::L,
+        Key::Z => BbkKey::Z,
+        Key::X => BbkKey::X,
+        Key::C => BbkKey::C,
+        Key::V => BbkKey::V,
+        Key::B => BbkKey::B,
+        Key::N => BbkKey::N,
+        Key::M => BbkKey::M,
         _ => return None,
     })
 }
@@ -1208,68 +1235,68 @@ fn map_key(code: KeyCode) -> Option<BbkKey> {
 /// device: F1..F12 pick the dictionary commands, Ctrl is 中英数, Caps is 输入法,
 /// Shift is the A100's Shift key, Escape is 跳出, and the digit keys share the
 /// physical keys printed with their digits (`B1`, `N2`, `M3`, ...).
-fn map_key_a100(code: KeyCode) -> Option<BbkKey> {
-    Some(match code {
-        KeyCode::F1 => BbkKey::Help,
-        KeyCode::F2 => BbkKey::Ce,
-        KeyCode::F3 => BbkKey::OnOff,
-        KeyCode::F4 => BbkKey::EcSw,
-        KeyCode::F6 => BbkKey::EcSj,
-        KeyCode::F7 => BbkKey::HomeMenu,
-        KeyCode::F8 => BbkKey::Key1,
-        KeyCode::F9 => BbkKey::Insert,
-        KeyCode::F10 => BbkKey::Del,
-        KeyCode::F11 => BbkKey::Modify,
-        KeyCode::F12 => BbkKey::Search,
-        KeyCode::Escape | KeyCode::Backspace => BbkKey::Exit,
-        KeyCode::ControlLeft | KeyCode::ControlRight => BbkKey::Input,
-        KeyCode::CapsLock => BbkKey::Key5,
-        KeyCode::ShiftLeft | KeyCode::ShiftRight => BbkKey::Zy,
-        KeyCode::Enter => BbkKey::Enter,
-        KeyCode::Delete => BbkKey::Del,
-        KeyCode::Space => BbkKey::Space,
-        KeyCode::PageUp => BbkKey::PgUp,
-        KeyCode::PageDown => BbkKey::PgDn,
-        KeyCode::ArrowUp => BbkKey::Up,
-        KeyCode::ArrowDown => BbkKey::Down,
-        KeyCode::ArrowLeft => BbkKey::Left,
-        KeyCode::ArrowRight => BbkKey::Right,
-        KeyCode::Digit0 => BbkKey::Key9,
-        KeyCode::Digit1 => BbkKey::B,
-        KeyCode::Digit2 => BbkKey::N,
-        KeyCode::Digit3 => BbkKey::M,
-        KeyCode::Digit4 => BbkKey::G,
-        KeyCode::Digit5 => BbkKey::H,
-        KeyCode::Digit6 => BbkKey::J,
-        KeyCode::Digit7 => BbkKey::T,
-        KeyCode::Digit8 => BbkKey::Y,
-        KeyCode::Digit9 => BbkKey::U,
-        KeyCode::KeyQ => BbkKey::Q,
-        KeyCode::KeyW => BbkKey::W,
-        KeyCode::KeyE => BbkKey::E,
-        KeyCode::KeyR => BbkKey::R,
-        KeyCode::KeyT => BbkKey::T,
-        KeyCode::KeyY => BbkKey::Y,
-        KeyCode::KeyU => BbkKey::U,
-        KeyCode::KeyI => BbkKey::I,
-        KeyCode::KeyO => BbkKey::O,
-        KeyCode::KeyP => BbkKey::P,
-        KeyCode::KeyA => BbkKey::A,
-        KeyCode::KeyS => BbkKey::S,
-        KeyCode::KeyD => BbkKey::D,
-        KeyCode::KeyF => BbkKey::F,
-        KeyCode::KeyG => BbkKey::G,
-        KeyCode::KeyH => BbkKey::H,
-        KeyCode::KeyJ => BbkKey::J,
-        KeyCode::KeyK => BbkKey::K,
-        KeyCode::KeyL => BbkKey::L,
-        KeyCode::KeyZ => BbkKey::Z,
-        KeyCode::KeyX => BbkKey::X,
-        KeyCode::KeyC => BbkKey::C,
-        KeyCode::KeyV => BbkKey::V,
-        KeyCode::KeyB => BbkKey::B,
-        KeyCode::KeyN => BbkKey::N,
-        KeyCode::KeyM => BbkKey::M,
+fn map_key_a100(key: Key) -> Option<BbkKey> {
+    Some(match key {
+        Key::F1 => BbkKey::Help,
+        Key::F2 => BbkKey::Ce,
+        Key::F3 => BbkKey::OnOff,
+        Key::F4 => BbkKey::EcSw,
+        Key::F6 => BbkKey::EcSj,
+        Key::F7 => BbkKey::HomeMenu,
+        Key::F8 => BbkKey::Key1,
+        Key::F9 => BbkKey::Insert,
+        Key::F10 => BbkKey::Del,
+        Key::F11 => BbkKey::Modify,
+        Key::F12 => BbkKey::Search,
+        Key::Escape | Key::Backspace => BbkKey::Exit,
+        Key::LeftCtrl | Key::RightCtrl => BbkKey::Input,
+        Key::CapsLock => BbkKey::Key5,
+        Key::LeftShift | Key::RightShift => BbkKey::Zy,
+        Key::Enter => BbkKey::Enter,
+        Key::Delete => BbkKey::Del,
+        Key::Space => BbkKey::Space,
+        Key::PageUp => BbkKey::PgUp,
+        Key::PageDown => BbkKey::PgDn,
+        Key::Up => BbkKey::Up,
+        Key::Down => BbkKey::Down,
+        Key::Left => BbkKey::Left,
+        Key::Right => BbkKey::Right,
+        Key::Key0 => BbkKey::Key9,
+        Key::Key1 => BbkKey::B,
+        Key::Key2 => BbkKey::N,
+        Key::Key3 => BbkKey::M,
+        Key::Key4 => BbkKey::G,
+        Key::Key5 => BbkKey::H,
+        Key::Key6 => BbkKey::J,
+        Key::Key7 => BbkKey::T,
+        Key::Key8 => BbkKey::Y,
+        Key::Key9 => BbkKey::U,
+        Key::Q => BbkKey::Q,
+        Key::W => BbkKey::W,
+        Key::E => BbkKey::E,
+        Key::R => BbkKey::R,
+        Key::T => BbkKey::T,
+        Key::Y => BbkKey::Y,
+        Key::U => BbkKey::U,
+        Key::I => BbkKey::I,
+        Key::O => BbkKey::O,
+        Key::P => BbkKey::P,
+        Key::A => BbkKey::A,
+        Key::S => BbkKey::S,
+        Key::D => BbkKey::D,
+        Key::F => BbkKey::F,
+        Key::G => BbkKey::G,
+        Key::H => BbkKey::H,
+        Key::J => BbkKey::J,
+        Key::K => BbkKey::K,
+        Key::L => BbkKey::L,
+        Key::Z => BbkKey::Z,
+        Key::X => BbkKey::X,
+        Key::C => BbkKey::C,
+        Key::V => BbkKey::V,
+        Key::B => BbkKey::B,
+        Key::N => BbkKey::N,
+        Key::M => BbkKey::M,
         _ => return None,
     })
 }
@@ -1346,7 +1373,7 @@ mod tests {
 
         // Everything else stays quiet unless it warns, so the dictionary's own
         // chatter does not drown out the frontend.
-        assert!(!logger.matches(&record(log::Level::Info, "winit")));
+        assert!(!logger.matches(&record(log::Level::Info, "minifb")));
     }
 
     fn record(level: log::Level, target: &str) -> log::Record<'_> {
@@ -1376,58 +1403,88 @@ mod tests {
     }
 
     #[test]
+    fn a100_shift_and_control_sides_map_to_the_same_contacts() {
+        assert_eq!(map_key_a100(Key::LeftCtrl), map_key_a100(Key::RightCtrl));
+        assert_eq!(map_key_a100(Key::LeftShift), map_key_a100(Key::RightShift));
+    }
+
+    #[test]
+    fn callback_keeps_repeats_and_short_press_edges() {
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let mut callback = KeyEvents(Rc::clone(&events));
+        callback.set_key_state(Key::F1, true);
+        callback.set_key_state(Key::F1, true);
+        callback.set_key_state(Key::F1, false);
+        assert_eq!(
+            std::mem::take(&mut *events.borrow_mut()),
+            [(Key::F1, true), (Key::F1, true), (Key::F1, false)]
+        );
+    }
+
+    #[test]
+    fn key_edges_distinguish_repeats_from_release() {
+        let mut held = HashSet::new();
+        assert!(!update_held_key(&mut held, Key::Enter, true));
+        assert!(update_held_key(&mut held, Key::Enter, true));
+        assert!(!update_held_key(&mut held, Key::Enter, false));
+        assert!(!update_held_key(&mut held, Key::Enter, false));
+    }
+
+    #[test]
     fn maps_navigation_and_action_keys() {
-        assert_eq!(map_key(KeyCode::ArrowUp), Some(BbkKey::Up));
-        assert_eq!(map_key(KeyCode::Enter), Some(BbkKey::Enter));
-        assert_eq!(map_key(KeyCode::Backspace), Some(BbkKey::Exit));
+        assert_eq!(map_key(Key::Up), Some(BbkKey::Up));
+        assert_eq!(map_key(Key::Enter), Some(BbkKey::Enter));
+        assert_eq!(map_key(Key::Backspace), Some(BbkKey::Exit));
     }
 
     #[test]
     fn leaves_unmapped_host_keys_available_to_frontend() {
-        assert_eq!(map_key(KeyCode::Tab), None);
-        assert_eq!(map_key(KeyCode::Escape), None);
+        assert_eq!(map_key(Key::Tab), None);
+        assert_eq!(map_key(Key::Escape), None);
     }
 
     #[test]
     fn f1_is_the_power_switch() {
-        assert_eq!(map_key(KeyCode::F1), Some(BbkKey::OnOff));
+        assert_eq!(map_key(Key::F1), Some(BbkKey::OnOff));
     }
 
     #[test]
     fn the_a100_host_layout_follows_its_printed_legends() {
-        assert_eq!(map_key_a100(KeyCode::F1), Some(BbkKey::Help));
-        assert_eq!(map_key_a100(KeyCode::F2), Some(BbkKey::Ce));
-        assert_eq!(map_key_a100(KeyCode::F3), Some(BbkKey::OnOff));
-        assert_eq!(map_key_a100(KeyCode::F4), Some(BbkKey::EcSw));
-        assert_eq!(map_key_a100(KeyCode::F6), Some(BbkKey::EcSj));
-        assert_eq!(map_key_a100(KeyCode::F7), Some(BbkKey::HomeMenu));
-        assert_eq!(map_key_a100(KeyCode::F8), Some(BbkKey::Key1));
-        assert_eq!(map_key_a100(KeyCode::F9), Some(BbkKey::Insert));
-        assert_eq!(map_key_a100(KeyCode::F10), Some(BbkKey::Del));
-        assert_eq!(map_key_a100(KeyCode::F11), Some(BbkKey::Modify));
-        assert_eq!(map_key_a100(KeyCode::F12), Some(BbkKey::Search));
-        assert_eq!(map_key_a100(KeyCode::Escape), Some(BbkKey::Exit));
-        assert_eq!(map_key_a100(KeyCode::ControlLeft), Some(BbkKey::Input));
-        assert_eq!(map_key_a100(KeyCode::CapsLock), Some(BbkKey::Key5));
-        assert_eq!(map_key_a100(KeyCode::ShiftLeft), Some(BbkKey::Zy));
-        assert_eq!(map_key_a100(KeyCode::Enter), Some(BbkKey::Enter));
-        assert_eq!(map_key_a100(KeyCode::Digit0), Some(BbkKey::Key9));
-        assert_eq!(map_key_a100(KeyCode::KeyQ), Some(BbkKey::Q));
-        assert_eq!(map_key_a100(KeyCode::Tab), None);
+        assert_eq!(map_key_a100(Key::F1), Some(BbkKey::Help));
+        assert_eq!(map_key_a100(Key::F2), Some(BbkKey::Ce));
+        assert_eq!(map_key_a100(Key::F3), Some(BbkKey::OnOff));
+        assert_eq!(map_key_a100(Key::F4), Some(BbkKey::EcSw));
+        assert_eq!(map_key_a100(Key::F6), Some(BbkKey::EcSj));
+        assert_eq!(map_key_a100(Key::F7), Some(BbkKey::HomeMenu));
+        assert_eq!(map_key_a100(Key::F8), Some(BbkKey::Key1));
+        assert_eq!(map_key_a100(Key::F9), Some(BbkKey::Insert));
+        assert_eq!(map_key_a100(Key::F10), Some(BbkKey::Del));
+        assert_eq!(map_key_a100(Key::F11), Some(BbkKey::Modify));
+        assert_eq!(map_key_a100(Key::F12), Some(BbkKey::Search));
+        assert_eq!(map_key_a100(Key::Escape), Some(BbkKey::Exit));
+        assert_eq!(map_key_a100(Key::LeftCtrl), Some(BbkKey::Input));
+        assert_eq!(map_key_a100(Key::RightCtrl), Some(BbkKey::Input));
+        assert_eq!(map_key_a100(Key::CapsLock), Some(BbkKey::Key5));
+        assert_eq!(map_key_a100(Key::LeftShift), Some(BbkKey::Zy));
+        assert_eq!(map_key_a100(Key::RightShift), Some(BbkKey::Zy));
+        assert_eq!(map_key_a100(Key::Enter), Some(BbkKey::Enter));
+        assert_eq!(map_key_a100(Key::Key0), Some(BbkKey::Key9));
+        assert_eq!(map_key_a100(Key::Q), Some(BbkKey::Q));
+        assert_eq!(map_key_a100(Key::Tab), None);
     }
 
     #[test]
     fn a100_digit_keys_share_the_printed_letter_keys() {
         for (digit, letter) in [
-            (KeyCode::Digit1, KeyCode::KeyB),
-            (KeyCode::Digit2, KeyCode::KeyN),
-            (KeyCode::Digit3, KeyCode::KeyM),
-            (KeyCode::Digit4, KeyCode::KeyG),
-            (KeyCode::Digit5, KeyCode::KeyH),
-            (KeyCode::Digit6, KeyCode::KeyJ),
-            (KeyCode::Digit7, KeyCode::KeyT),
-            (KeyCode::Digit8, KeyCode::KeyY),
-            (KeyCode::Digit9, KeyCode::KeyU),
+            (Key::Key1, Key::B),
+            (Key::Key2, Key::N),
+            (Key::Key3, Key::M),
+            (Key::Key4, Key::G),
+            (Key::Key5, Key::H),
+            (Key::Key6, Key::J),
+            (Key::Key7, Key::T),
+            (Key::Key8, Key::Y),
+            (Key::Key9, Key::U),
         ] {
             assert_eq!(map_key_a100(digit), map_key_a100(letter));
         }

@@ -56,7 +56,7 @@ BBKEmu/
 ### Key Components
 
 - **bbkemu-core**: The heart of the emulator. Contains CPU, memory, LCD, keyboard, audio, and timer emulation. Platform-independent and can be driven headlessly.
-- **bbkemu**: Standalone frontend using winit + softbuffer for windowed display.
+- **bbkemu**: Standalone frontend using minifb for windowed display.
 - **bbkemu-libretro**: Libretro core wrapper for RetroArch integration.
 - **bbkemu-rom-tool**: Development tool for analyzing BBK OS ROM files. Useful for emulation development and debugging.
 
