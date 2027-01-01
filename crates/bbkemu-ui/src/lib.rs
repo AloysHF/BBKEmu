@@ -83,9 +83,7 @@ fn spec(model: &BbkModel) -> SkinSpec {
     } else if model.id == MODEL_9388.id {
         spec_9388()
     } else if model.id == MODEL_4988.id {
-        // Measured on res/4988.png (2220x2666), device from (2,2); the glass
-        // spans x=314..1906, y=220..956 and the active panel sits 10 px inside
-        // it, leaving the glass edge and its soft inner shadow visible.
+        // Keep the active LCD inside the recessed A4988 glass.
         SkinSpec {
             source: Rect {
                 x: 0,
@@ -668,10 +666,16 @@ impl DeviceSkin {
     }
 
     fn darken(&self, output: &mut [u32], code: u8) {
-        let Some(region) = self.keys.iter().find(|region| region.code == code) else {
-            return;
-        };
-        let rect = region.rect;
+        // The A4988 confirm pad and Enter key share a firmware contact.
+        for region in self.keys.iter().filter(|region| region.code == code) {
+            self.darken_rect(output, region.rect);
+            if self.model_id != MODEL_4988.id {
+                break;
+            }
+        }
+    }
+
+    fn darken_rect(&self, output: &mut [u32], rect: Rect) {
         let x0 = self.scale_x(rect.x);
         let y0 = self.scale_y(rect.y);
         let x1 = self.scale_x(rect.x + rect.width).min(self.width);

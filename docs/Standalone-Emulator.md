@@ -108,7 +108,9 @@ bbk-emu -m 5988 --screenshot 5988.png
 The LCD shows the model number and “当前机型未实际支持” (emulation unavailable)
 by default; pass `--preview-notice off` to hide that overlay and show the
 unpowered glass instead (useful when comparing against the reference photos).
-The keys highlight when pressed. There is no running CPU, game loading,
+The keys highlight when pressed. On the A4988, the centre of the directional pad
+and the Enter key both send Enter and highlight together.
+There is no running CPU, game loading,
 or save data. The preview always shows the whole device, including when
 `--lcd-only` is set. F12, `--frames` and `--screenshot` capture the full
 preview at the selected scale.
