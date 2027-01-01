@@ -7,6 +7,7 @@
 
 use bbkemu_core::input::BbkKey;
 
+use super::bbk7xx::{brand_with_width, rect, tone};
 use super::{add_key, cap, round_cap, Canvas, CapStyle, KeyRegion, Rect};
 
 pub(super) const SOURCE: (usize, usize) = (1104, 1380);
@@ -167,9 +168,14 @@ const FACE_TOP: u32 = 0x0047_5657;
 
 const KEY_W: i32 = 80;
 const KEY_H: i32 = 63;
-const KEY_X0: i32 = 98;
-const KEY_STEP: i32 = 101;
-const KEY_Y: [i32; 4] = [1006, 1096, 1186, 1278];
+// Column centres follow the slight fan of the four rows.
+const KEY_X: [[i32; 10]; 4] = [
+    [98, 200, 302, 404, 504, 604, 704, 803, 904, 1006],
+    [97, 200, 302, 403, 503, 604, 704, 805, 905, 1007],
+    [95, 198, 301, 402, 503, 604, 706, 806, 908, 1010],
+    [93, 196, 299, 401, 503, 604, 706, 807, 909, 1011],
+];
+const KEY_Y: [i32; 4] = [1007, 1097, 1187, 1279];
 
 /// Inner-lid top boundary as `(x, y)` control points, used by the face
 /// shading to darken a band under the top rim.
@@ -285,14 +291,14 @@ fn key_cap(canvas: &mut Canvas, x: i32, y: i32, look: CapStyle) {
         width: (KEY_W + 6) as usize,
         height: (kh + 2) as usize,
     };
-    canvas.rounded(shadow, 16, 0x00C8_CBC6);
+    canvas.rounded(shadow, 19, 0x00C8CBCF);
     let rim = Rect {
         x: (x - KEY_W / 2 - 1).max(0) as usize,
         y: (y - kh / 2 - 1).max(0) as usize,
         width: (KEY_W + 2) as usize,
         height: (kh + 2) as usize,
     };
-    canvas.rounded(rim, 17, 0x000C_3456);
+    canvas.rounded(rim, 19, 0x000A263A);
     round_cap(canvas, x, y, KEY_W - 10, kh - 12, 12, look);
     if look.top == DARK.top {
         // Measured two-band face: a bright crown that falls off steeply
@@ -328,18 +334,24 @@ fn add_rect_key(keys: &mut Vec<KeyRegion>, code: BbkKey, x: i32, y: i32) {
 
 /// Main letter on the left half of a key face.
 fn key_letter(canvas: &mut Canvas, text: &str, x: i32, y: i32, size: u8, ink: u32) {
-    canvas.text_centered_bold(text, x - 17, y, size, ink, 2, 1);
+    canvas.text_centered_bold_stretched(text, x - 18, y, size + 5, ink, 0., 0.8, 2, 1);
 }
 
 /// Secondary function printed next to the letter.
 fn key_func(canvas: &mut Canvas, text: &str, x: i32, y: i32, size: u8, ink: u32) {
-    canvas.text_centered_bold(text, x + 17, y, size, ink, 2, 1);
+    if text == "√" {
+        canvas.line(x + 5, y + 3, x + 11, y + 10, 1, ink);
+        canvas.line(x + 11, y + 10, x + 16, y - 6, 1, ink);
+        canvas.fill(rect((x + 16) as usize, (y - 7) as usize, 14, 3), ink);
+        return;
+    }
+    canvas.text_centered_bold_stretched(text, x + 17, y + 2, size + 3, ink, 0., 0.82, 2, 1);
 }
 
 /// Pale-green oval chip carrying a digit or mark.
 fn chip(canvas: &mut Canvas, x: i32, y: i32, label: &str, size: u8, ink: u32) {
-    canvas.ellipse(x, y, 21, 26, 0x009A_B284);
-    canvas.ellipse_vgrad(x, y, 20, 25, 0x00D9_E5BE, 0x00B8_D098);
+    canvas.ellipse(x, y, 19, 25, 0x009A_B284);
+    canvas.ellipse_vgrad(x, y, 18, 24, 0x00D9_E5BE, 0x00B8_D098);
     if !label.is_empty() {
         canvas.text_centered_bold(label, x, y, size, ink, 1, 1);
     }
@@ -348,18 +360,18 @@ fn chip(canvas: &mut Canvas, x: i32, y: i32, label: &str, size: u8, ink: u32) {
 /// Pale-green rounded-square chip (the zero and the dotted blank).
 fn chip_roundrect(canvas: &mut Canvas, x: i32, y: i32, label: &str, size: u8, ink: u32) {
     let rect = Rect {
-        x: (x - 15).max(0) as usize,
-        y: (y - 24).max(0) as usize,
-        width: 30,
-        height: 44,
+        x: (x - 16).max(0) as usize,
+        y: (y - 25).max(0) as usize,
+        width: 32,
+        height: 47,
     };
-    canvas.rounded(rect, 10, 0x00A8_BC8C);
+    canvas.rounded(rect, 10, 0x00C4_E2B4);
     canvas.rounded_vgrad(
         Rect {
             x: rect.x + 2,
             y: rect.y + 2,
-            width: 26,
-            height: 40,
+            width: 28,
+            height: 43,
         },
         8,
         0x00CB_E7B4,
@@ -372,9 +384,9 @@ fn chip_roundrect(canvas: &mut Canvas, x: i32, y: i32, label: &str, size: u8, in
 
 /// Hand-drawn division sign (the font glyph renders too faint).
 fn divide_sign(canvas: &mut Canvas, x: i32, y: i32, ink: u32) {
-    canvas.line(x - 9, y, x + 9, y, 4, ink);
-    canvas.ellipse(x, y - 6, 3, 3, ink);
-    canvas.ellipse(x, y + 6, 3, 3, ink);
+    canvas.line(x - 10, y, x + 10, y, 2, ink);
+    canvas.ellipse(x, y - 10, 3, 3, ink);
+    canvas.ellipse(x, y + 10, 3, 3, ink);
 }
 
 /// Dark navy square chip (the `xʸ` key). The superscript y is drawn by hand
@@ -472,23 +484,19 @@ fn diamond_key(
     canvas.poly(&outline(4), 0x0012_212E);
     canvas.poly(&outline(2), 0x0019_3E54);
     canvas.poly_vgrad(&outline(-3), 0x0036_7CAC, 0x000D_4A74);
-    // Bold arrow: wide head close to the tip plus a short thick stem.
-    let tip = (x + dx * hh * 92 / 100, y + dy * hh * 92 / 100);
-    let base = (x - dx * hh * 6 / 100, y - dy * hh * 6 / 100);
-    canvas.line(
-        base.0,
-        base.1,
-        x - dx * hh * 60 / 100,
-        y - dy * hh * 60 / 100,
-        8,
-        WHITE,
-    );
-    let wing = 13;
+    // White stem and open chevron.
+    let point = |a: i32, b: i32| (x + dx * a + perp.0 * b, y + dy * a + perp.1 * b);
     canvas.poly(
         &[
-            tip,
-            (base.0 + perp.0 * wing, base.1 + perp.1 * wing),
-            (base.0 - perp.0 * wing, base.1 - perp.1 * wing),
+            point(19, 0),
+            point(-2, 18),
+            point(-10, 18),
+            point(1, 5),
+            point(-18, 5),
+            point(-18, -5),
+            point(1, -5),
+            point(-10, -18),
+            point(-2, -18),
         ],
         WHITE,
     );
@@ -505,8 +513,8 @@ fn inverse_caption(canvas: &mut Canvas, word: &str, x: i32) {
     let cx = x - 6;
     canvas.text_centered_bold(word, cx, 956, 28, CAPTION_INK, 2, 1);
     let right = cx + Canvas::text_width(word, 28) / 2;
-    canvas.line(right + 2, 940, right + 11, 940, 3, CAPTION_INK);
-    canvas.text_centered_bold("1", right + 15, 946, 22, CAPTION_INK, 1, 1);
+    canvas.line(right + 1, 949, right + 9, 949, 1, CAPTION_INK);
+    canvas.text_centered_bold("1", right + 14, 950, 20, CAPTION_INK, 1, 1);
 }
 
 /// Base text with a small raised trailing superscript.
@@ -516,15 +524,7 @@ fn sup_caption(canvas: &mut Canvas, base: &str, sup: &str, cx: i32, y: i32, size
     let sw = Canvas::text_width(sup, ssize);
     let left = cx - (bw + sw + 1) / 2;
     canvas.text_centered_bold(base, left + bw / 2, y, size, CAPTION_INK, 2, 1);
-    canvas.text_centered_bold(
-        sup,
-        left + bw + sw / 2 + 1,
-        y - size as i32 * 2 / 5,
-        ssize,
-        CAPTION_INK,
-        2,
-        1,
-    );
+    canvas.text_centered_bold(sup, left + bw + sw / 2 + 1, y - 6, ssize, CAPTION_INK, 2, 1);
 }
 
 pub(super) fn draw(canvas: &mut Canvas) -> Vec<KeyRegion> {
@@ -535,44 +535,42 @@ pub(super) fn draw(canvas: &mut Canvas) -> Vec<KeyRegion> {
     canvas.poly_vgrad(BODY_RIM, 0x00C2_C2C6, 0x009A_9AA0);
     fill_poly_shaded(canvas, BODY_INNER, face_color);
 
-    // Top latch tab: banded chrome with a dark top edge.
-    canvas.rounded_vgrad(
-        Rect {
-            x: 512,
-            y: 0,
-            width: 76,
-            height: 40,
-        },
-        10,
-        0x00BE_BEC7,
-        0x0092_9094,
-    );
-    canvas.rounded_vgrad(
-        Rect {
-            x: 512,
-            y: 8,
-            width: 76,
-            height: 22,
-        },
-        8,
-        0x00E8_E9ED,
-        0x00E0_E3E7,
-    );
-    canvas.rounded_vgrad(
-        Rect {
-            x: 514,
-            y: 30,
-            width: 72,
-            height: 10,
-        },
-        5,
-        0x00AB_A9AD,
-        0x0092_8D91,
-    );
-    // Soft gradient shadow the latch casts on the face below it.
-    canvas.ellipse(553, 49, 38, 10, 0x00B2_BCBF);
-    canvas.ellipse(553, 52, 22, 5, 0x00AC_B7BA);
-
+    // Chrome top rim and latch.
+    for x in 78i32..1026 {
+        let top = 2 + (x - 552).pow(2) * 30 / 474i32.pow(2);
+        for d in 0..22 {
+            canvas.blend(
+                x,
+                top + d,
+                tone(
+                    d as usize,
+                    &[
+                        (0, 0x00828288),
+                        (5, 0x00CBCBD1),
+                        (12, WHITE),
+                        (16, WHITE),
+                        (21, 0x00616569),
+                    ],
+                ),
+                ((474 - (x - 552).abs()) * 6).min(255) as u32,
+            );
+        }
+    }
+    for r in (1..44).rev() {
+        canvas.ellipse_alpha(550, 47, r, r, 0x002F4347, 6);
+    }
+    canvas.rounded_paint(rect(521, 10, 58, 33), 5, |y| {
+        tone(
+            y,
+            &[
+                (0, 0x009D9EA2),
+                (8, WHITE),
+                (17, 0x00AEAFB2),
+                (27, WHITE),
+                (32, 0x003D3D42),
+            ],
+        )
+    });
     // Large white crescent swoosh printed on the lid; its right part stays
     // hidden behind the charcoal bezel.
     canvas.poly(
@@ -600,99 +598,68 @@ pub(super) fn draw(canvas: &mut Canvas) -> Vec<KeyRegion> {
         0x00EF_F2F2,
     );
 
-    // 2. Charcoal screen bezel with the chrome surround band. The reference
-    //    bottom corners are much tighter (r~12) than the top ones, so the
-    //    r30 corner cut is filled back with lid colour and re-cut small.
-    canvas.rounded_vgrad(
-        Rect {
-            x: 114,
-            y: 83,
-            width: 874,
-            height: 475,
-        },
-        30,
-        0x0076_7678,
-        0x006A_686B,
-    );
-    for (x, radii) in [(114, [0, 0, 0, 12]), (958, [0, 0, 12, 0])] {
-        let square = Rect {
-            x,
-            y: 528,
-            width: 30,
-            height: 30,
-        };
-        canvas.fill(square, 0x00C2_D3D4);
-        canvas.rounded_corners_vgrad(square, radii, 0x0072_7274, 0x006C_6C6F);
+    // The bezel rises gently towards the centre of the lid.
+    for x in 115i32..988 {
+        let dx = (x - 551).abs();
+        let corner = (dx - 414).max(0);
+        let top = 81 + dx * dx / 9400 + 22 - ((484 - corner * corner).max(0) as f32).sqrt() as i32;
+        let bottom = 560 - (dx - 423).max(0).pow(2) / 18;
+        let shade = lerp(0x0078797A, 0x006E6D6D, ((x - 115) * 255 / 873) as u32);
+        canvas.fill(rect(x as usize, top as usize - 2, 1, 2), 0x00DFEBEB);
+        canvas.fill(
+            rect(x as usize, top as usize, 1, (bottom - top) as usize),
+            shade,
+        );
     }
 
     // 3. Pale-blue inner frame, the LCD and the eight-digit strip.
     canvas.rounded_vgrad(
         Rect {
-            x: 184,
+            x: 182,
             y: 122,
-            width: 730,
-            height: 414,
+            width: 733,
+            height: 417,
         },
         22,
-        0x00C4_DCDE,
-        0x00B2_CFD3,
+        0x00BF_D6DB,
+        0x00BC_D4D9,
     );
     // LCD with a dark seam, an inner top-left shade and an outer bright
     // bevel on the right and bottom (recessed-glass look).
-    canvas.rounded(GLASS, 14, 0x0056_5F53);
-    canvas.rounded_vgrad(
-        Rect {
-            x: GLASS.x + 3,
-            y: GLASS.y + 3,
-            width: GLASS.width - 6,
-            height: GLASS.height - 6,
-        },
-        12,
-        0x0098_A292,
-        0x0093_9E8E,
-    );
-    canvas.rounded_vgrad(
-        Rect {
-            x: GLASS.x + 3,
-            y: GLASS.y + 3,
-            width: GLASS.width - 6,
-            height: 11,
-        },
-        9,
-        0x0080_8878,
-        0x0095_9F8E,
-    );
-    canvas.rounded_vgrad(
-        Rect {
-            x: GLASS.x + 3,
-            y: GLASS.y + 3,
-            width: 11,
-            height: GLASS.height - 6,
-        },
-        9,
-        0x0080_8878,
-        0x0094_9E8E,
-    );
-    canvas.fill(
-        Rect {
-            x: GLASS.x + GLASS.width,
-            y: GLASS.y,
-            width: 3,
-            height: GLASS.height + 2,
-        },
-        0x00CE_E5EB,
-    );
-    canvas.fill(
-        Rect {
-            x: GLASS.x,
-            y: GLASS.y + GLASS.height,
-            width: GLASS.width + 3,
-            height: 3,
-        },
-        0x00DE_F2F8,
-    );
-    for i in 1..=8 {
-        canvas.text_centered(&i.to_string(), 350 + (i - 1) * 65, 515, 32, BLUE);
+    let glass = rect(210, 151, 658, 343);
+    canvas.rounded(glass, 14, 0x00E7F5F6);
+    for edge in 0..16 {
+        let color = tone(
+            edge,
+            &[
+                (0, 0x00374136),
+                (3, 0x00656E5F),
+                (8, 0x00808A7B),
+                (15, 0x00959F8F),
+            ],
+        );
+        canvas.rounded(
+            rect(211 + edge, 152 + edge, 655 - 2 * edge, 340 - 2 * edge),
+            13usize.saturating_sub(edge),
+            color,
+        );
+    }
+    canvas.rounded_vgrad(rect(226, 167, 625, 310), 3, 0x0098A292, 0x00939E8E);
+    for (index, x) in [351, 417, 481, 545, 609, 673, 737, 802]
+        .into_iter()
+        .enumerate()
+    {
+        canvas.text_centered_bold_stretched(
+            &(index + 1).to_string(),
+            x,
+            515,
+            35,
+            BLUE,
+            0.,
+            0.87,
+            2,
+            1,
+        );
     }
     // Jump labels printed right of the LCD: F1-F3 on the pale band, the
     // thesaurus words directly on the charcoal bezel.
@@ -718,21 +685,12 @@ pub(super) fn draw(canvas: &mut Canvas) -> Vec<KeyRegion> {
     ] {
         canvas.ellipse(cx, cy, rx, ry, col);
     }
-    // Shadow line the screen frame casts on the lid, right across it.
-    canvas.fill(
-        Rect {
-            x: 36,
-            y: 583,
-            width: 1038,
-            height: 4,
-        },
-        0x0064_6969,
-    );
+    canvas.fill(rect(65, 584, 962, 3), 0x005C5E62);
 
     // 4. Brand bar, framed web address printed on the lid.
-    canvas.text_centered_bold("步步高", 136, 609, 40, BLUE, 2, 2);
-    canvas.text_centered("电子词典", 270, 606, 26, INK);
-    canvas.text_centered("BA759", 366, 608, 22, INK);
+    brand_with_width(canvas, 78, 594, 30, 114, BLUE);
+    canvas.text_centered("电子词典", 257, 614, 22, INK);
+    canvas.text_centered("BA759", 360, 614, 24, INK);
     canvas.rounded_vgrad(
         Rect {
             x: 740,
@@ -755,229 +713,85 @@ pub(super) fn draw(canvas: &mut Canvas) -> Vec<KeyRegion> {
         2,
         0x007E_8CA0,
     );
-    canvas.text_centered("http://www.gdbbk.com", 884, 611, 22, 0x000B_1BAB);
+    canvas.text_centered_bold_stretched("http://www.gdbbk.com", 884, 610, 24, BLUE, 0., 0.91, 2, 1);
 
-    // 5. Hinge: bright metal drums with black top/bottom outlines, a
-    //    plain shaft and a ribbed spring barrel over a dark shadow band.
-    canvas.line(30, 649, 1074, 649, 3, 0x008F_A2A4);
-    // Left drum: bright crown, dark base band, black bottom rim.
-    canvas.rounded_vgrad(
-        Rect {
-            x: 62,
-            y: 652,
-            width: 176,
-            height: 34,
-        },
-        15,
-        0x00D0_D1D5,
-        0x00FA_FAFC,
-    );
-    // Dark end cap on the left of the drum.
-    canvas.rounded(
-        Rect {
-            x: 42,
-            y: 656,
-            width: 22,
-            height: 34,
-        },
-        10,
-        0x008A_8C92,
-    );
-    canvas.rounded(
-        Rect {
-            x: 28,
-            y: 657,
-            width: 20,
-            height: 32,
-        },
-        9,
-        0x0054_565C,
-    );
-    canvas.rounded_vgrad(
-        Rect {
-            x: 56,
-            y: 684,
-            width: 184,
-            height: 20,
-        },
-        9,
-        0x009C_9EA4,
-        0x005A_5C62,
-    );
-    canvas.fill(
-        Rect {
-            x: 60,
-            y: 702,
-            width: 176,
-            height: 6,
-        },
-        0x0014_161A,
-    );
-    canvas.fill(
-        Rect {
-            x: 128,
-            y: 656,
-            width: 108,
-            height: 6,
-        },
-        0x0014_161A,
-    );
-    canvas.line(130, 662, 130, 700, 3, 0x00A8_AAAE);
-    // Shaft.
-    canvas.rounded_vgrad(
-        Rect {
-            x: 244,
-            y: 652,
-            width: 152,
-            height: 34,
-        },
-        15,
-        0x00E6_E7EB,
-        0x00BE_BFC4,
-    );
-    canvas.rounded(
-        Rect {
-            x: 246,
-            y: 686,
-            width: 148,
-            height: 8,
-        },
-        4,
-        0x0054_565A,
-    );
-    // Spring barrel.
-    canvas.rounded_vgrad(
-        Rect {
-            x: 400,
-            y: 654,
-            width: 306,
-            height: 27,
-        },
-        13,
-        0x00D4_D5D9,
-        0x00FC_FCFE,
-    );
-    canvas.rounded_vgrad(
-        Rect {
-            x: 400,
-            y: 681,
-            width: 306,
-            height: 23,
-        },
-        10,
-        0x0084_868C,
-        0x0046_4C52,
-    );
-    for x in (408..700).step_by(7) {
-        canvas.line(x, 662, x, 678, 2, 0x00C2_C4C8);
+    // Silver deck behind the hinge.
+    canvas.rounded_vgrad(rect(9, 682, 1086, 689), 44, 0x00828489, 0x0049494E);
+    canvas.rounded_paint(rect(15, 692, 1074, 675), 39, |y| {
+        tone(
+            y,
+            &[
+                (0, 0x00A1A2A6),
+                (6, 0x00F4F4FA),
+                (16, 0x00DFDFE4),
+                (28, 0x00E4E4E9),
+                (190, 0x00DADADF),
+                (530, 0x00CECFD4),
+                (674, 0x00C4C5CA),
+            ],
+        )
+    });
+
+    // The chrome drums and the spring have separate reflection bands.
+    canvas.fill(rect(30, 648, 1044, 3), 0x008B969A);
+    canvas.fill(rect(42, 651, 1020, 10), 0x00E6E6EC);
+    canvas.rounded_paint(rect(214, 652, 676, 43), 10, |y| {
+        tone(
+            y,
+            &[
+                (0, 0x0097979D),
+                (5, WHITE),
+                (16, 0x00B2B2B9),
+                (25, 0x00D8D9DF),
+                (27, 0x009FA1A5),
+                (32, WHITE),
+                (38, 0x00878A92),
+                (42, INK),
+            ],
+        )
+    });
+    for (x, w) in [(54, 80), (132, 119), (853, 119), (970, 80)] {
+        let inner = w > 80;
+        let radius = if inner { 21 } else { 13 };
+        canvas.rounded(
+            rect(x, 658, w, 50),
+            radius,
+            if inner { 0x00070809 } else { 0x00797B81 },
+        );
+        canvas.rounded_paint(rect(x + 3, 662, w - 6, 41), radius, |y| {
+            tone(
+                y,
+                &[
+                    (0, 0x009FA0A5),
+                    (10, 0x00FAFAFE),
+                    (15, 0x00FCFDFF),
+                    (28, 0x006E7178),
+                    (40, 0x005A5A60),
+                ],
+            )
+        });
     }
-    // Right shaft.
-    canvas.rounded_vgrad(
-        Rect {
-            x: 710,
-            y: 652,
-            width: 140,
-            height: 34,
-        },
-        15,
-        0x00E6_E7EB,
-        0x00BE_BFC4,
-    );
-    canvas.rounded(
-        Rect {
-            x: 712,
-            y: 686,
-            width: 136,
-            height: 8,
-        },
-        4,
-        0x0078_7C82,
-    );
-    canvas.fill(
-        Rect {
-            x: 855,
-            y: 660,
-            width: 5,
-            height: 42,
-        },
-        0x000A_0C10,
-    );
-    // Right drum.
-    canvas.rounded_vgrad(
-        Rect {
-            x: 864,
-            y: 652,
-            width: 172,
-            height: 34,
-        },
-        15,
-        0x00D0_D1D5,
-        0x00FA_FAFC,
-    );
-    canvas.rounded_vgrad(
-        Rect {
-            x: 864,
-            y: 684,
-            width: 172,
-            height: 19,
-        },
-        9,
-        0x009C_9EA4,
-        0x005E_6066,
-    );
-    canvas.fill(
-        Rect {
-            x: 868,
-            y: 701,
-            width: 172,
-            height: 6,
-        },
-        0x0022_2428,
-    );
-    canvas.fill(
-        Rect {
-            x: 868,
-            y: 657,
-            width: 100,
-            height: 4,
-        },
-        0x0014_161A,
-    );
-    canvas.line(970, 662, 970, 699, 3, 0x00A8_AAAE);
-    // Dark end cap on the right of the drum.
-    canvas.rounded(
-        Rect {
-            x: 1040,
-            y: 656,
-            width: 38,
-            height: 34,
-        },
-        14,
-        0x0068_6A70,
-    );
-    canvas.rounded(
-        Rect {
-            x: 1052,
-            y: 657,
-            width: 26,
-            height: 32,
-        },
-        12,
-        0x0052_545A,
-    );
-
-    // 6. Silver deck.
-    canvas.rounded_vgrad(
-        Rect {
-            x: 8,
-            y: 708,
-            width: 1088,
-            height: 662,
-        },
-        36,
-        0x00DC_DDE1,
-        0x00C6_C7CC,
-    );
+    canvas.rounded_paint(rect(388, 656, 328, 51), 5, |y| {
+        tone(
+            y,
+            &[
+                (0, 0x00A5A7AB),
+                (6, 0x00D0D1D6),
+                (11, 0x00D0D1D6),
+                (17, 0x00FBFBFF),
+                (23, 0x00D7D7DC),
+                (37, 0x0050525B),
+                (46, 0x0050525B),
+                (50, 0x009A9BA0),
+            ],
+        )
+    });
+    for x in (393..714).step_by(7) {
+        for y in 661..703 {
+            canvas.blend(x, y, WHITE, 65);
+            canvas.blend(x + 2, y, INK, 45);
+        }
+    }
 
     // 7. Caption lines between and above the key rows.
     inverse_caption(canvas, "sin", 99);
@@ -986,25 +800,25 @@ pub(super) fn draw(canvas: &mut Canvas) -> Vec<KeyRegion> {
     canvas.text_centered_bold("hyp", 405, 956, 28, CAPTION_INK, 2, 1);
     canvas.text_centered_bold("#", 902, 956, 28, CAPTION_INK, 2, 1);
     canvas.text_centered_bold("@", 1005, 956, 28, CAPTION_INK, 2, 1);
-    canvas.text_centered_bold("ON/OFF", 94, 760, 20, CAPTION, 2, 1);
+    canvas.text_centered_bold("ON/OFF", 89, 760, 23, CAPTION, 2, 1);
     for &(cap_text, x) in &[
         ("汉英", 196),
         ("记事", 315),
         ("换算", 434),
         ("测验", 556),
-        ("其它", 668),
+        ("其它", 670),
     ] {
-        canvas.text_centered_bold(cap_text, x, 754, 26, CAPTION, 2, 1);
+        canvas.text_centered_bold(cap_text, x, 751, 25, CAPTION, 2, 1);
     }
-    for &(cap_text, x) in &[("插入", 268), ("删除", 390), ("查找", 509), ("修改", 629)] {
-        canvas.text_centered_bold(cap_text, x, 846, 22, CAPTION, 2, 1);
+    for &(cap_text, x) in &[("插入", 262), ("删除", 383), ("查找", 504), ("修改", 623)] {
+        canvas.text_centered_bold(cap_text, x, 847, 25, CAPTION, 2, 1);
     }
-    canvas.text_centered_bold("RESET", 916, 765, 20, CAPTION, 2, 1);
+    canvas.text_centered_bold("RESET", 916, 770, 23, CAPTION, 2, 1);
 
     // 8. Function ovals: pink power button and five teal ovals, each with
     //    a thick dark ring.
-    canvas.ellipse(91, 816, 34, 37, 0x003F_1418);
-    cap(canvas, 91, 816, 60, 66, POWER);
+    canvas.ellipse(91, 816, 29, 33, 0x003F_1418);
+    cap(canvas, 91, 816, 51, 58, POWER);
     add_key(&mut keys, BbkKey::OnOff, 91, 816, 60, 66);
     let ovals: [(BbkKey, &str, i32); 5] = [
         (BbkKey::EcSj, "英汉", 197),
@@ -1036,7 +850,7 @@ pub(super) fn draw(canvas: &mut Canvas) -> Vec<KeyRegion> {
             (162 + grow, 870 - grow),
             (166 + grow, 898),
             (159 + grow, 925),
-            (126, 939 + grow),
+            (126, 933 + grow),
             (93 - grow, 925),
             (86 - grow, 898),
             (90 - grow, 870 - grow),
@@ -1045,7 +859,7 @@ pub(super) fn draw(canvas: &mut Canvas) -> Vec<KeyRegion> {
     canvas.poly(&book(5), 0x0014_3548);
     let book_face = book(0);
     canvas.poly_vgrad(&book_face, 0x0054_BCD8, 0x002E_9CC0);
-    canvas.text_centered_bold("课程", 126, 899, 24, WHITE, 1, 1);
+    canvas.text_centered_bold("课程", 126, 902, 29, WHITE, 1, 1);
     add_key(&mut keys, BbkKey::Dlg, 126, 902, 84, 78);
     let fkeys: [(BbkKey, &str, i32); 4] = [
         (BbkKey::Key1, "F1", 264),
@@ -1057,7 +871,7 @@ pub(super) fn draw(canvas: &mut Canvas) -> Vec<KeyRegion> {
         canvas.ellipse(x, 901, 38, 38, 0x00E3_E7E2);
         canvas.ellipse(x, 901, 35, 35, 0x000D_291F);
         cap(canvas, x, 901, 62, 62, ACCENT);
-        canvas.text_centered_bold(label, x, 901, 28, 0x001A_2C34, 2, 1);
+        canvas.text_centered_bold(label, x, 901, 36, 0x001A_2C34, 2, 1);
         add_key(&mut keys, code, x, 901, 70, 70);
     }
 
@@ -1074,7 +888,7 @@ pub(super) fn draw(canvas: &mut Canvas) -> Vec<KeyRegion> {
         0x002E_6390,
         0x000C_4A70,
     );
-    canvas.poly(&[(1005, 804), (1027, 833), (1005, 824), (983, 833)], WHITE);
+    canvas.poly(&[(1005, 797), (1027, 833), (1005, 825), (983, 833)], WHITE);
     add_key(&mut keys, BbkKey::PgUp, 1005, 815, 78, 74);
     // Down pager triangle: navy outline, blue face with a white V mark.
     canvas.poly(&[(1006, 944), (1050, 864), (962, 864)], 0x00A2_A4A9);
@@ -1084,8 +898,7 @@ pub(super) fn draw(canvas: &mut Canvas) -> Vec<KeyRegion> {
         0x002E_6390,
         0x000C_4266,
     );
-    canvas.line(994, 888, 1005, 913, 6, WHITE);
-    canvas.line(1017, 888, 1006, 913, 6, WHITE);
+    canvas.poly(&[(985, 883), (1008, 895), (1030, 883), (1008, 923)], WHITE);
     add_key(&mut keys, BbkKey::PgDn, 1006, 903, 78, 74);
     canvas.ellipse(914, 800, 14, 14, 0x0026_2A2E);
     canvas.ellipse(914, 800, 10, 10, 0x0043_464A);
@@ -1104,7 +917,7 @@ pub(super) fn draw(canvas: &mut Canvas) -> Vec<KeyRegion> {
     .iter()
     .enumerate()
     {
-        let x = KEY_X0 + col as i32 * KEY_STEP;
+        let x = KEY_X[0][col];
         key_cap(canvas, x, y, DARK);
         key_letter(canvas, letter, x, y, 32, WHITE);
         key_func(canvas, func, x, y, 22, WHITE);
@@ -1118,10 +931,10 @@ pub(super) fn draw(canvas: &mut Canvas) -> Vec<KeyRegion> {
     .iter()
     .enumerate()
     {
-        let x = KEY_X0 + (col + 4) as i32 * KEY_STEP;
+        let x = KEY_X[0][col + 4];
         key_cap(canvas, x, y, DARK);
         key_letter(canvas, letter, x, y, 32, WHITE);
-        chip(canvas, x + 17, y, digit, 28, CHIP_INK);
+        chip(canvas, x + 14, y, digit, 34, CHIP_INK);
         add_rect_key(&mut keys, code, x, y);
     }
     for (col, &(code, letter, func)) in [
@@ -1132,7 +945,7 @@ pub(super) fn draw(canvas: &mut Canvas) -> Vec<KeyRegion> {
     .iter()
     .enumerate()
     {
-        let x = KEY_X0 + (col + 7) as i32 * KEY_STEP;
+        let x = KEY_X[0][col + 7];
         key_cap(canvas, x, y, DARK);
         key_letter(canvas, letter, x, y, 32, WHITE);
         if func.is_empty() {
@@ -1146,15 +959,15 @@ pub(super) fn draw(canvas: &mut Canvas) -> Vec<KeyRegion> {
     // ASDF row.
     y = KEY_Y[1];
     for (col, &(code, letter, func, size)) in [
-        (BbkKey::A, "A", "log", 18u8),
+        (BbkKey::A, "A", "log", 22u8),
         (BbkKey::S, "S", "ln", 20),
         (BbkKey::D, "D", "", 0),
-        (BbkKey::F, "F", "√", 27),
+        (BbkKey::F, "F", "√", 26),
     ]
     .iter()
     .enumerate()
     {
-        let x = KEY_X0 + col as i32 * KEY_STEP;
+        let x = KEY_X[1][col];
         key_cap(canvas, x, y, DARK);
         key_letter(canvas, letter, x, y, 32, WHITE);
         if !func.is_empty() {
@@ -1172,27 +985,27 @@ pub(super) fn draw(canvas: &mut Canvas) -> Vec<KeyRegion> {
     .iter()
     .enumerate()
     {
-        let x = KEY_X0 + (col + 4) as i32 * KEY_STEP;
+        let x = KEY_X[1][col + 4];
         key_cap(canvas, x, y, DARK);
         key_letter(canvas, letter, x, y, 32, WHITE);
-        chip(canvas, x + 17, y, digit, 28, CHIP_INK);
+        chip(canvas, x + 14, y, digit, 34, CHIP_INK);
         add_rect_key(&mut keys, code, x, y);
     }
     for (col, &(code, letter, func, size)) in
-        [(BbkKey::K, "K", "MR", 18u8), (BbkKey::L, "L", "×", 24)]
+        [(BbkKey::K, "K", "MR", 18u8), (BbkKey::L, "L", "×", 34)]
             .iter()
             .enumerate()
     {
-        let x = KEY_X0 + (col + 7) as i32 * KEY_STEP;
+        let x = KEY_X[1][col + 7];
         key_cap(canvas, x, y, DARK);
         key_letter(canvas, letter, x, y, 32, WHITE);
         key_func(canvas, func, x, y, size, WHITE);
         add_rect_key(&mut keys, code, x, y);
     }
     {
-        let x = KEY_X0 + 9 * KEY_STEP;
+        let x = KEY_X[1][9];
         key_cap(canvas, x, y, DARK);
-        canvas.text_centered_bold("+/−", x, y, 26, WHITE, 1, 1);
+        canvas.text_centered_bold("+/−", x, y, 34, WHITE, 1, 1);
         add_rect_key(&mut keys, BbkKey::PgUp, x, y);
     }
 
@@ -1207,7 +1020,7 @@ pub(super) fn draw(canvas: &mut Canvas) -> Vec<KeyRegion> {
     .iter()
     .enumerate()
     {
-        let x = KEY_X0 + col as i32 * KEY_STEP;
+        let x = KEY_X[2][col];
         key_cap(canvas, x, y, DARK);
         key_letter(canvas, letter, x, y, 32, WHITE);
         key_func(canvas, func, x, y, size, WHITE);
@@ -1221,21 +1034,21 @@ pub(super) fn draw(canvas: &mut Canvas) -> Vec<KeyRegion> {
     .iter()
     .enumerate()
     {
-        let x = KEY_X0 + (col + 4) as i32 * KEY_STEP;
+        let x = KEY_X[2][col + 4];
         key_cap(canvas, x, y, DARK);
         key_letter(canvas, letter, x, y, 32, WHITE);
-        chip(canvas, x + 17, y, digit, 28, CHIP_INK);
+        chip(canvas, x + 14, y, digit, 34, CHIP_INK);
         add_rect_key(&mut keys, code, x, y);
     }
     for (col, &(code, label, size)) in [
-        (BbkKey::Up, "M−", 24u8),
-        (BbkKey::PgUp, "−", 28),
+        (BbkKey::Up, "M−", 34u8),
+        (BbkKey::PgUp, "−", 40),
         (BbkKey::Help, "增值税", 22),
     ]
     .iter()
     .enumerate()
     {
-        let x = KEY_X0 + (col + 7) as i32 * KEY_STEP;
+        let x = KEY_X[2][col + 7];
         key_cap(canvas, x, y, DARK);
         canvas.text_centered_bold(label, x, y, size, WHITE, 1, 1);
         add_rect_key(&mut keys, code, x, y);
@@ -1252,7 +1065,7 @@ pub(super) fn draw(canvas: &mut Canvas) -> Vec<KeyRegion> {
     .iter()
     .enumerate()
     {
-        let x = KEY_X0 + col as i32 * KEY_STEP;
+        let x = KEY_X[3][col];
         key_cap(canvas, x, y, DARK);
         match kind {
             "exit" => {
@@ -1270,15 +1083,15 @@ pub(super) fn draw(canvas: &mut Canvas) -> Vec<KeyRegion> {
     }
     {
         // 符号0 with the pale-green rounded-square zero chip.
-        let x = KEY_X0 + 4 * KEY_STEP;
+        let x = KEY_X[3][4];
         key_cap(canvas, x, y, DARK);
-        vtext(canvas, "符号", x - 15, y, 23, WHITE);
-        chip_roundrect(canvas, x + 16, y, "0", 30, CHIP_INK);
+        vtext(canvas, "符号", x - 18, y, 23, WHITE);
+        chip_roundrect(canvas, x + 15, y, "0", 34, CHIP_INK);
         add_rect_key(&mut keys, BbkKey::Key0, x, y);
     }
     {
         // Blank key with a printed square and a dotted chip.
-        let x = KEY_X0 + 5 * KEY_STEP;
+        let x = KEY_X[3][5];
         key_cap(canvas, x, y, DARK);
         canvas.fill(
             Rect {
@@ -1289,8 +1102,8 @@ pub(super) fn draw(canvas: &mut Canvas) -> Vec<KeyRegion> {
             },
             WHITE,
         );
-        chip_roundrect(canvas, x + 17, y, "", 26, CHIP_INK);
-        canvas.ellipse(x + 17, y, 5, 5, 0x002A_3624);
+        chip_roundrect(canvas, x + 15, y, "", 26, CHIP_INK);
+        canvas.ellipse(x + 15, y - 2, 3, 4, 0x002A_3624);
         add_rect_key(&mut keys, BbkKey::Space, x, y);
     }
     for (col, &(code, kind, a, size)) in [
@@ -1301,7 +1114,7 @@ pub(super) fn draw(canvas: &mut Canvas) -> Vec<KeyRegion> {
     .iter()
     .enumerate()
     {
-        let x = KEY_X0 + (col + 6) as i32 * KEY_STEP;
+        let x = KEY_X[3][col + 6];
         key_cap(canvas, x, y, DARK);
         match kind {
             "vspace" => {
@@ -1315,7 +1128,7 @@ pub(super) fn draw(canvas: &mut Canvas) -> Vec<KeyRegion> {
         add_rect_key(&mut keys, code, x, y);
     }
     {
-        let x = KEY_X0 + 9 * KEY_STEP;
+        let x = KEY_X[3][9];
         key_cap(canvas, x, y, CYAN);
         canvas.text_centered_bold("输入", x, y, 26, WHITE, 2, 1);
         add_rect_key(&mut keys, BbkKey::Enter, x, y);
@@ -1323,37 +1136,40 @@ pub(super) fn draw(canvas: &mut Canvas) -> Vec<KeyRegion> {
 
     // Captions that sit between key rows must be drawn after the key caps,
     // otherwise the key drop shadows erase their upper halves.
-    sup_caption(canvas, "10", "x", 97, 1055, 26);
-    sup_caption(canvas, "e", "x", 200, 1055, 26);
-    sup_caption(canvas, "x", "2", 399, 1055, 26);
-    canvas.text_centered_bold("*", 905, 1055, 28, CAPTION_INK, 1, 1);
-    canvas.text_centered_bold("?", 1011, 1055, 28, CAPTION_INK, 1, 1);
-    canvas.text_centered_bold(")", 98, 1144, 28, CAPTION_INK, 1, 1);
-    canvas.text_centered_bold("X!", 195, 1144, 26, CAPTION_INK, 2, 1);
+    sup_caption(canvas, "10", "x", 97, 1053, 23);
+    sup_caption(canvas, "e", "x", 200, 1053, 23);
+    sup_caption(canvas, "x", "2", 399, 1053, 23);
+    for (u, v) in [(0, 8), (7, 4), (7, -4)] {
+        canvas.line(906 - u, 1051 - v, 906 + u, 1051 + v, 1, CAPTION_INK);
+    }
+    canvas.text_centered_bold("?", 1011, 1052, 23, CAPTION_INK, 1, 1);
+    canvas.text_centered_bold(")", 98, 1142, 21, CAPTION_INK, 1, 1);
+    canvas.text_centered_bold("X!", 195, 1142, 22, CAPTION_INK, 2, 1);
     // Degree-minute-second marks: a small thin ring, one prime and a
     // double prime, all with right-leaning strokes as on the reference.
     canvas.ellipse_ring(280, 1140, 7, 7, 2, CAPTION_INK);
     canvas.line(301, 1134, 297, 1146, 2, CAPTION_INK);
     canvas.line(312, 1134, 308, 1146, 2, CAPTION_INK);
     canvas.line(319, 1134, 315, 1146, 2, CAPTION_INK);
-    // Complete ʸ√ radical with its full vinculum, drawn by hand.
-    canvas.text_centered_bold("x", 281, 1044, 18, CAPTION_INK, 2, 1);
-    canvas.line(292, 1058, 300, 1071, 3, CAPTION_INK);
-    canvas.line(300, 1071, 312, 1047, 3, CAPTION_INK);
-    canvas.line(312, 1047, 337, 1047, 3, CAPTION_INK);
-    canvas.text_centered_bold("y", 328, 1058, 24, CAPTION_INK, 1, 1);
-    canvas.text_centered_bold("继续", 1010, 1144, 24, CAPTION_INK, 2, 1);
-    canvas.text_centered_bold("SHIFT", 196, 1233, 24, CAPTION_INK, 2, 1);
+    // Keep the radical between the E and D key rims.
+    canvas.text_centered_bold("x", 284, 1049, 15, CAPTION_INK, 1, 1);
+    canvas.line(290, 1050, 296, 1060, 1, CAPTION_INK);
+    canvas.line(296, 1060, 302, 1042, 1, CAPTION_INK);
+    canvas.fill(rect(302, 1041, 19, 2), CAPTION_INK);
+    canvas.text_centered_bold("y", 311, 1052, 17, CAPTION_INK, 1, 1);
+    canvas.text_centered_bold("继续", 1010, 1142, 20, CAPTION_INK, 2, 1);
+    canvas.text_centered_bold("SHIFT", 196, 1233, 21, CAPTION_INK, 2, 1);
 
     // 12. Faint artwork sketches on the lid.
-    let art = 0x008E_9298;
-    canvas.line(63, 255, 63, 650, 3, art);
-    canvas.ellipse_ring(63, 368, 32, 32, 3, art);
-    canvas.line(30, 369, 97, 369, 3, art);
-    canvas.line(63, 258, 99, 348, 3, art);
-    canvas.line(992, 490, 1028, 490, 3, art);
-    canvas.line(1010, 472, 1010, 508, 3, art);
-    canvas.ellipse_ring(1010, 490, 18, 18, 3, art);
+    let art = 0x0065656B;
+    canvas.fill(rect(65, 234, 2, 352), art);
+    canvas.ellipse_arc(65, 406, 44, 44, 2, 270., 360., art);
+    canvas.ellipse_arc(65, 406, 44, 44, 2, 0., 90., art);
+    canvas.fill(rect(42, 404, 73, 3), art);
+    canvas.line(66, 390, 114, 279, 1, art);
+    canvas.fill(rect(1025, 491, 2, 85), art);
+    canvas.fill(rect(1002, 545, 48, 2), art);
+    canvas.ellipse_ring(1026, 546, 18, 18, 2, art);
     // Bottom edge: bright highlight line over a dark skirt, as measured
     // on the reference (no separate latch tab is printed there).
     // Bottom edge skirt: an arc-shaped bright highlight over a dark rim
@@ -1398,7 +1214,7 @@ pub(super) fn draw(canvas: &mut Canvas) -> Vec<KeyRegion> {
         pts.extend_from_slice(&lower);
         pts
     };
-    fill_poly_shaded(canvas, &skirt_band(12, 1), |_, _| 0x00E6_E5E9);
+    fill_poly_shaded(canvas, &skirt_band(7, 1), |_, _| 0x00D0_D1D5);
     fill_poly_shaded(canvas, &skirt_band(4, 7), |_, _| 0x0080_8389);
 
     keys
