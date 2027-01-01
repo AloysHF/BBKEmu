@@ -310,7 +310,7 @@ bbk-emu [OPTIONS] [GAME_PATH]
 | `<GAME_PATH>` | path | — | Path to the game file (`.gam`). Omit it to boot the firmware as a dictionary. |
 | `--system-dir <DIR>` | path | `system` | Root directory of the firmware tree (`<DIR>/bbkemu/<model>/`). |
 | `-s, --scale <N>` | `1`–`16` | `4` | Integer scaling factor for the window. |
-| `-f, --fullscreen` | flag | off | Run in borderless fullscreen at the desktop resolution. |
+| `-f, --fullscreen` | flag | off | Run in a borderless window sized to the detected desktop resolution (800×600 if unavailable). |
 | `-m, --model <MODEL>` | `4980`, `4988`, `5980`, `6988`, `7980`, `9188`, `9288`, `9288S`, `9288T`, `9688`, `9588`, `9388`, `A100`, `T800`, `T900` | `4980` | Select a firmware folder. The [shell preview models](#shell-previews) are also accepted. |
 | `-d, --debug` | flag | off | Enable debug logging output. |
 | `-o, --output <PATH>` | path | `output.png` | Output file path for headless mode screenshots. |

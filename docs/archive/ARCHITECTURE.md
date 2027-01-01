@@ -254,7 +254,7 @@ The audio system generates square wave tones:
 | `serde` / `bincode` | Save state serialization |
 | `log` / `env_logger` | Logging |
 | `anyhow` / `thiserror` | Error handling |
-| `winit` / `softbuffer` | Window rendering (standalone) |
+| `minifb` | Window rendering and input (standalone) |
 | `cpal` | Audio output (standalone) |
 | `clap` | Command-line argument parsing |
 

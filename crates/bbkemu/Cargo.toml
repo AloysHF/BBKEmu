@@ -17,7 +17,9 @@ log = { workspace = true }
 env_logger = { workspace = true }
 anyhow = { workspace = true }
 image = { workspace = true }
-winit = { workspace = true }
-softbuffer = { workspace = true }
+minifb = { workspace = true }
 cpal = { workspace = true }
 fatfs = { version = "0.3.6", default-features = false, features = ["std", "alloc"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+x11-dl = { workspace = true }
