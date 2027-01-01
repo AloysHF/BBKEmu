@@ -103,6 +103,9 @@ for ch in "当前机型未实际支持":
 # BA717 publisher credits, book titles and key legends at their print size.
 for ch in "小商务印书馆国有限公司角度学《》":
     jobs[(ch, 23)] = CJK_FONT
+# BA739 panel and dictionary cover.
+for ch in "真人订":
+    jobs[(ch, 23)] = CJK_FONT
 # BA3988 bookmark key.
 jobs[("书", 39)] = CJK_FONT
 # Oversized wordmarks printed on the colour shells (see res/9588.png).
