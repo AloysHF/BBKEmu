@@ -6,8 +6,6 @@ use anyhow::{bail, Context, Result};
 use capstone::prelude::*;
 use clap::{Args, Parser, Subcommand};
 mod check;
-mod pack;
-mod recovery;
 
 #[derive(Parser)]
 struct Cli {
@@ -17,15 +15,6 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Action {
-    /// Build a model directory from an extracted recovery package.
-    Pack {
-        #[arg(long)]
-        model: String,
-        #[arg(long)]
-        input: PathBuf,
-        #[arg(long)]
-        output: PathBuf,
-    },
     /// Check installed firmware or require one model.
     Check {
         #[arg(long, default_value = "system")]
@@ -116,11 +105,6 @@ fn info(path: &std::path::Path) -> Result<()> {
 
 fn main() -> Result<()> {
     let cli = match Cli::parse().action {
-        Action::Pack {
-            model,
-            input,
-            output,
-        } => return pack::run(&model, &input, &output),
         Action::Check { system_dir, model } => return check::run(&system_dir, model.as_deref()),
         Action::Info { file } => return info(&file),
         Action::Analyze(cli) => cli,

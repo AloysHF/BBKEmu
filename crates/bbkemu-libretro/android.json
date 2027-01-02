@@ -107,8 +107,8 @@
       "file": "bbkemu/6988/nand.bin",
       "required": false,
       "hint": {
-        "en": "Pack 6988 with bbkemu-rom-tool pack.",
-        "zh": "使用 bbkemu-rom-tool pack 打包 6988 固件。"
+        "en": "Install the standard 6988 nand.bin.",
+        "zh": "放入标准 6988 nand.bin 固件。"
       }
     },
     {
@@ -123,8 +123,8 @@
       "file": "bbkemu/9188/disk.img",
       "required": false,
       "hint": {
-        "en": "Pack 9188 with bbkemu-rom-tool pack.",
-        "zh": "使用 bbkemu-rom-tool pack 打包 9188 固件。"
+        "en": "Install the standard 9188 disk.img.",
+        "zh": "放入标准 9188 disk.img 固件。"
       }
     },
     {
@@ -163,8 +163,8 @@
       "file": "bbkemu/9688/nand.bin",
       "required": false,
       "hint": {
-        "en": "Pack 9688 with bbkemu-rom-tool pack.",
-        "zh": "使用 bbkemu-rom-tool pack 打包 9688 固件。"
+        "en": "Install the standard 9688 nand.bin.",
+        "zh": "放入标准 9688 nand.bin 固件。"
       }
     },
     {
@@ -370,8 +370,8 @@
     "pixel_format": "rgb565"
   },
   "notes": {
-    "en": "All models can start without content. Only 4980, 4988 and 5980 run .gam files. Put firmware in BIOS/bbk/<model>/ with the exact filenames. For 6988, 9188 and 9688, use bbkemu-rom-tool pack first. Copy each nand.bin directly to its model folder. The bbkemu_device_shell option defaults to enabled and shows the full device shell with its own on-screen keys; set it to disabled (or press L3) to show the bare LCD and use the frontend gamepad. A is Enter, B is Exit, Y is Help, X is the R key, Select is Insert and Start is Search.",
-    "zh": "所有机型均可无游戏启动，只有 4980、4988 和 5980 支持 .gam 游戏。固件放入 BIOS/bbk/<机型>/，文件名区分大小写。6988、9188、9688 请先用 bbkemu-rom-tool pack 导出固件。各机型的 nand.bin 请直接复制到对应机型目录。bbkemu_device_shell 选项默认为 enabled，显示完整整机外壳并自带屏幕按键；设为 disabled（或按 L3）可切换为纯 LCD 并使用前端手柄。A 为确认，B 为退出，Y 为帮助，X 为 R 键，Select 为插入，Start 为查找。"
+    "en": "All models can start without content. Only 4980, 4988 and 5980 run .gam files. Put firmware in BIOS/bbk/<model>/ with the exact filenames. The bbkemu_device_shell option defaults to enabled and shows the full device shell with its own on-screen keys; set it to disabled (or press L3) to show the bare LCD and use the frontend gamepad. A is Enter, B is Exit, Y is Help, X is the R key, Select is Insert and Start is Search.",
+    "zh": "所有机型均可无游戏启动，只有 4980、4988 和 5980 支持 .gam 游戏。固件放入 BIOS/bbk/<机型>/，文件名区分大小写。bbkemu_device_shell 选项默认为 enabled，显示完整整机外壳并自带屏幕按键；设为 disabled（或按 L3）可切换为纯 LCD 并使用前端手柄。A 为确认，B 为退出，Y 为帮助，X 为 R 键，Select 为插入，Start 为查找。"
   },
   "boot_options": [
     {

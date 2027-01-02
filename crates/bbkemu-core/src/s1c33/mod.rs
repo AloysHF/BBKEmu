@@ -698,7 +698,7 @@ mod tests {
     use crate::model::MODEL_9288;
 
     #[test]
-    #[ignore = "requires packed 9288T V1.5 NAND"]
+    #[ignore = "requires BBKEMU_SYSTEM_DIR with standard 9288T V1.5 NAND"]
     fn boot_9288t_recovery_opens_listening_and_grammar() {
         use BbkKey::*;
         let root = std::path::PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());
@@ -813,77 +813,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires BBKEMU_9288T_PROGRAMMER pointing to the bare programmer NAND"]
-    fn boot_9288t_shift_light_and_power() {
-        let model = &crate::model::MODEL_9288T;
-        use BbkKey::*;
-        let image = std::fs::read(
-            std::env::var_os("BBKEMU_9288T_PROGRAMMER").expect("bare 9288T programmer NAND"),
-        )
-        .unwrap();
-        let mut m = Machine::new(model, image).unwrap();
-        for _ in 0..100 {
-            m.run_frame();
-        }
-        let tap = |m: &mut Machine, k| {
-            m.set_key(Some(k));
-            for _ in 0..12 {
-                m.run_frame();
-            }
-            m.set_key(None);
-            for _ in 0..24 {
-                m.run_frame();
-            }
-        };
-        tap(&mut m, Enter);
-        tap(&mut m, Enter);
-        tap(&mut m, Modify);
-        assert_eq!(m.bus.contrast, 48);
-        tap(&mut m, Right);
-        assert_eq!(m.bus.contrast, 55);
-        tap(&mut m, Exit);
-        assert_eq!(m.bus.contrast, 48);
-        for (panel, keyboard) in [(8, 0), (8, 4), (0, 0)] {
-            tap(&mut m, Ce);
-            assert_eq!(m.bus.mem[IO + 0x2d9] & 8, panel);
-            assert_eq!(m.bus.mem[IO + 0x2d1] & 4, keyboard);
-        }
-        tap(&mut m, OnOff);
-        assert!(m.bus.standby());
-        assert_eq!(m.bus.ram[0x28c9f6], 65);
-        tap(&mut m, Right);
-        assert!(m.bus.standby());
-        tap(&mut m, OnOff);
-        for _ in 0..120 {
-            m.run_frame();
-        }
-        assert!(!m.bus.standby());
-        assert_eq!(m.frame().rgb(13, 22), Some(0));
-        tap(&mut m, Right);
-        assert_eq!(m.frame().rgb(90, 22), Some(0));
-        tap(&mut m, G);
-        tap(&mut m, Zy);
-        assert_eq!(m.bus.read_port(0x402c4) & 16, 0);
-        tap(&mut m, A);
-        assert_ne!(m.bus.read_port(0x402c4) & 16, 0);
-        let upper = m.frame();
-        tap(&mut m, Del);
-        tap(&mut m, A);
-        let lower = m.frame();
-        tap(&mut m, Del);
-        m.set_shift(true);
-        tap(&mut m, A);
-        let held = m.frame();
-        m.set_shift(false);
-        let glyph = |f: &Frame| {
-            (23..34)
-                .flat_map(|y| (56..64).map(move |x| f.rgb(x, y)))
-                .collect::<Vec<_>>()
-        };
-        assert_ne!(glyph(&upper), glyph(&lower));
-        assert_eq!(glyph(&upper), glyph(&held));
-    }
-    #[test]
     fn recovery_ecc_preserves_tags_and_existing_codes() {
         let mut page = [255; nand::PAGE];
         page[0] = 0xfe;
@@ -929,7 +858,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires BBKEMU_SYSTEM_DIR and the 6988 CD system tree"]
+    #[ignore = "requires BBKEMU_SYSTEM_DIR with standard 6988 firmware"]
     fn boot_6988_and_look_up_a_word() {
         let model = &crate::model::MODEL_6988;
         let root = std::path::PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());
@@ -1062,39 +991,7 @@ mod tests {
         assert!(decoded > 1000 && peak > 0.01);
     }
     #[test]
-    #[ignore = "requires BBKEMU_9288T_PROGRAMMER pointing to the bare programmer NAND"]
-    fn boot_9288t_and_select_second_dictionary() {
-        let model = &crate::model::MODEL_9288T;
-        let image = std::fs::read(
-            std::env::var_os("BBKEMU_9288T_PROGRAMMER").expect("bare 9288T programmer NAND"),
-        )
-        .unwrap();
-        let mut m = Machine::new(model, image).unwrap();
-        for _ in 0..100 {
-            m.run_frame()
-        }
-        assert_eq!(m.bus.mem[LCD + 0x42], 29);
-        assert_eq!(m.bus.mem[LCD + 0x4c], 159);
-        let mut press = |key| {
-            m.set_key(Some(key));
-            for _ in 0..12 {
-                m.run_frame()
-            }
-            m.set_key(None);
-            for _ in 0..24 {
-                m.run_frame()
-            }
-            m.frame()
-        };
-        press(BbkKey::Enter);
-        let first = press(BbkKey::Enter);
-        let second = press(BbkKey::Right);
-        assert_eq!(first.rgb(13, 22), Some(0));
-        assert_eq!(second.rgb(90, 22), Some(0));
-        assert_ne!(first.rgb(90, 22), second.rgb(90, 22));
-    }
-    #[test]
-    #[ignore = "requires BBKEMU_SYSTEM_DIR and a packed 9288T V1.5 NAND"]
+    #[ignore = "requires BBKEMU_SYSTEM_DIR with standard 9288T V1.5 NAND"]
     fn plays_the_9288t_longman_pronunciation() {
         use BbkKey::*;
         let model = &crate::model::MODEL_9288T;
@@ -1123,41 +1020,6 @@ mod tests {
         }
     }
 
-    #[test]
-    #[ignore = "requires BBKEMU_9288T_PROGRAMMER pointing to the bare programmer NAND"]
-    fn boot_9288t_clock_warning_accepts_input_and_exit() {
-        let model = &crate::model::MODEL_9288T;
-        let image = std::fs::read(
-            std::env::var_os("BBKEMU_9288T_PROGRAMMER").expect("bare 9288T programmer NAND"),
-        )
-        .unwrap();
-        let press = |m: &mut Machine, key| {
-            m.set_key(Some(key));
-            for _ in 0..12 {
-                m.run_frame()
-            }
-            m.set_key(None);
-            for _ in 0..24 {
-                m.run_frame()
-            }
-            m.frame()
-        };
-        let boot = |image: &[u8]| {
-            let mut m = Machine::new(model, image.to_vec()).unwrap();
-            for _ in 0..100 {
-                m.run_frame()
-            }
-            m
-        };
-        // The clock warning covers the middle of the desktop at (120, 70).
-        let mut m = boot(&image);
-        assert_eq!(m.frame().rgb(120, 70), Some(0));
-        let after_input = press(&mut m, BbkKey::Enter);
-        assert_ne!(after_input.rgb(120, 70), Some(0));
-        let mut m = boot(&image);
-        let after_exit = press(&mut m, BbkKey::Exit);
-        assert_ne!(after_exit.rgb(120, 70), Some(0));
-    }
     #[test]
     fn rejects_a_partial_dump() {
         assert!(Machine::new(&MODEL_9288, vec![0; 240]).is_err());

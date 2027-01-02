@@ -31,7 +31,7 @@ BBK (步步高) electronic dictionary game emulator written in Rust. Plays `.gam
 - **5980** — [Longman dictionary lookup](docs/Standalone-Emulator.md#the-5980-dictionary), clickable device keys and GAM cards
 - **7980 study machine** — 65C02 core, 512 KiB NOR firmware, 128 KiB SRAM, 64 MiB NAND, a 240×120 four-shade panel and its 64-contact key matrix, drawn from the same measured shell pipeline
 - **A100 下载王** — 6502-compatible core with a paged bank controller, 8 MiB program ROM, 2 MiB flash, 32 KiB RAM, a 160×96 monochrome panel and the full QWERTY/calculator keyboard
-- **9688** — JZ4740 recovery boot and a 240×320 colour touch panel. The V2.32 recovery package boots directly to the desktop and supports four-way steering in firmware games. See [firmware setup](docs/9x88.md#9688).
+- **9688** — JZ4740 recovery boot and a 240×320 colour touch panel. The V2.32 firmware boots directly to the desktop and supports four-way steering in firmware games. See [firmware setup](docs/9x88.md#9688).
 - **6988** — S1C33 firmware, 240×160 grayscale LCD, keyboard and Longman dictionary lookup. See [CD setup](docs/9x88.md#6988).
 - **9188** — big-endian MIPS and MIPS16, four-shade LCD and FAT16 recovery data. Press 8 on the V1.12 desktop to open Entertainment. See [firmware setup](docs/9x88.md#9188).
 - **9288 / 9288S / 9288T** — S1C33L05, landscape and portrait grayscale LCDs, keyboard and touch input, NAND boot. The [9288T panel](docs/9x88.md#9288t) supports Shift combinations, separate page and arrow keys, LCD adjustments and power cycling. Empty tabs on a programmer dump need the [9288T recovery files](docs/9x88.md#9288t).
@@ -113,7 +113,7 @@ system/
 
 The model is selected with `--model` (standalone), the `bbkemu_model` core
 option (RetroArch, RetroDroid) or the firmware archive layout (EmulatorJS).
-See the [firmware migration and packing guide](docs/Firmware.md) for the source-only ROM tool, shared speech bank and save paths. All frontends use the same image names.
+See the [firmware layout guide](docs/Firmware.md) for the standard image names, shared speech bank, save paths and ROM inspection tool. All frontends use the same image names.
 
 Device saves default to `saves/bbkemu/<model>/` beside the system directory. Override the root with `--save-dir DIR`. Move existing dictionary flash, states and point-reader settings here. GAM states stay beside the game.
 
@@ -166,10 +166,10 @@ bbk-emu --system-dir /path/to/system --model A100
 # The 7980 study machine boots its own firmware (no game card)
 bbk-emu --system-dir /path/to/system --model 7980
 
-# Boot the 6988 with the packed CD image
+# Boot the 6988 with its standard NAND image
 bbk-emu --system-dir /path/to/system --model 6988 --save-dir saves
 
-# Start the 9688 with its packed recovery images
+# Start the 9688 with its standard firmware images
 bbk-emu --system-dir /path/to/system --model 9688
 
 # Boot the 9288 and keep modified NAND blocks in a separate directory

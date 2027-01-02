@@ -134,7 +134,7 @@ If your frontend forwards keyboard events, use Enter for confirmation,
 Escape for Exit and the arrow keys for navigation. Type letters or numbers
 directly into the dictionary. Backspace and Delete erase a character.
 
-Select 9688 and start without content after installing the [JZ4740 recovery package](9x88.md#9688). The V2.32 package opens the desktop automatically. Use the pointer to tap the LCD.
+Select 9688 and start without content after installing the [standard JZ4740 firmware](9x88.md#9688). The V2.32 image opens the desktop automatically. Use the pointer to tap the LCD.
 
 Start the 9188 without content. Put `kernel.bin` and `disk.img` in `system/bbkemu/9188/`.
 
