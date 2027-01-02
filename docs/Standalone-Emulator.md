@@ -144,7 +144,10 @@ box's aspect ratio. The reference is cropped to its alpha bounding box and
 fills the canvas; the render is cropped to its non-background bounding box and
 contained, never stretched, inside the canvas. The render must give a device
 box at least 1200 pixels high (`--scale 8`; rounded edges may trim a few
-pixels). Changing `--height` only resizes the displayed panels.
+pixels). Changing `--height` only resizes the displayed panels. A shell is
+accepted at an MAE below 17 with a visual match; see
+[Device Shells](Device-Shells.md) for the full guide to adding a model,
+reference photo requirements and skin drawing conventions.
 
 The reference photos in `res/` are cropped tight to the device silhouette with
 a binary, shadow-free alpha channel and their natural orientation. The skin
