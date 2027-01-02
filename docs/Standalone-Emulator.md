@@ -447,6 +447,12 @@ from raster primitives and embedded glyph data (no image assets), with the live
 LCD composited into the screen. Clicking the on-screen keys sends the same BBK
 key events as the keyboard, and the pressed key is highlighted.
 
+Resizing or maximising the window re-renders the shell in a background thread
+at the window's physical pixel size, resampled from the shell's source drawing
+or reference photo. The previous shell stays usable until the replacement is
+ready, so a maximised window keeps the detail of the original artwork instead
+of an upscaled 600-pixel bitmap.
+
 Use `--lcd-only` to show the screen alone at the selected scale:
 
 ```bash

@@ -773,6 +773,58 @@ impl InputCallback for KeyEvents {
     }
 }
 
+/// Re-renders the device shell in the background when the window is resized,
+/// so the window shows a shell drawn at its own physical pixel size instead of
+/// an upscaled default-resolution bitmap. The previous shell stays visible
+/// until the new one is ready.
+struct SkinResizer {
+    job: Option<std::thread::JoinHandle<Result<DeviceSkin>>>,
+}
+
+impl SkinResizer {
+    fn new() -> Self {
+        Self { job: None }
+    }
+
+    /// Poll a finished job, then start one when the shell no longer matches
+    /// the window. Returns whether a freshly rendered shell was installed.
+    fn update(
+        &mut self,
+        model: &'static BbkModel,
+        width: usize,
+        height: usize,
+        can_resize: bool,
+        skin: &mut DeviceSkin,
+    ) -> bool {
+        let mut replaced = false;
+        if self.job.as_ref().is_some_and(|job| job.is_finished()) {
+            let result = self.job.take().unwrap().join();
+            match result {
+                Ok(Ok(new_skin)) => {
+                    if (new_skin.width(), new_skin.height()) == (width, height) {
+                        log::debug!("Updated {} shell at {}x{}", model.id, width, height);
+                        *skin = new_skin;
+                        replaced = true;
+                    }
+                }
+                Ok(Err(error)) => log::warn!("Failed to resize shell: {error}"),
+                Err(_) => log::warn!("Shell resize worker panicked"),
+            }
+        }
+        if can_resize
+            && width > 0
+            && height > 0
+            && (skin.width(), skin.height()) != (width, height)
+            && self.job.is_none()
+        {
+            self.job = Some(std::thread::spawn(move || {
+                DeviceSkin::at_size(model, width, height)
+            }));
+        }
+        replaced
+    }
+}
+
 struct App {
     machine: Option<Machine>,
     model: &'static BbkModel,
@@ -780,7 +832,7 @@ struct App {
     mode: DisplayMode,
     window_buffer: Vec<u32>,
     skin_buffer: Vec<u32>,
-    skin_resize: Option<std::thread::JoinHandle<Result<DeviceSkin>>>,
+    resizer: SkinResizer,
     pressed_code: Option<u8>,
     mouse_code: Option<u8>,
     dragging_panel: bool,
@@ -816,7 +868,7 @@ impl App {
             mode: DisplayMode::from_cli(cli),
             window_buffer: Vec::new(),
             skin_buffer: Vec::new(),
-            skin_resize: None,
+            resizer: SkinResizer::new(),
             pressed_code: None,
             mouse_code: None,
             dragging_panel: false,
@@ -1020,25 +1072,17 @@ impl App {
                 }
             }
 
-            let mut skin_resize_finished = false;
-            if self
-                .skin_resize
-                .as_ref()
-                .is_some_and(|job| job.is_finished())
-            {
-                let result = self.skin_resize.take().unwrap().join();
-                match result {
-                    Ok(Ok(skin)) => {
-                        if (skin.width(), skin.height()) == (width, height) {
-                            log::debug!("Updated {} shell at {}x{}", self.model.id, width, height);
-                            self.skin = Some(skin);
-                            self.skin_buffer = Vec::new();
-                        }
-                    }
-                    Ok(Err(error)) => log::warn!("Failed to resize shell: {error}"),
-                    Err(_) => log::warn!("Shell resize worker panicked"),
-                }
-                skin_resize_finished = true;
+            let mut skin_resized = false;
+            if self.skin.is_some() {
+                let model = self.model;
+                let skin = self.skin.as_mut().expect("checked above");
+                skin_resized = self.resizer.update(
+                    model,
+                    width,
+                    height,
+                    raw_width != 0 && raw_height != 0,
+                    skin,
+                );
             }
 
             let size = (width, height);
@@ -1046,9 +1090,9 @@ impl App {
                 || size != rendered_size
                 || self.pressed_code != rendered_pressed
                 || frame_changed
-                || skin_resize_finished;
+                || skin_resized;
             if needs_render {
-                self.render(width, height, raw_width != 0 && raw_height != 0);
+                self.render(width, height);
                 rendered_size = size;
                 rendered_pressed = self.pressed_code;
                 buffer_valid = true;
@@ -1127,7 +1171,7 @@ impl App {
         false
     }
 
-    fn render(&mut self, width: usize, height: usize, can_resize_skin: bool) {
+    fn render(&mut self, width: usize, height: usize) {
         self.window_buffer.resize(width * height, 0);
         if let Some(skin) = &self.skin {
             let fresh;
@@ -1150,12 +1194,6 @@ impl App {
                     skin.render_to_surface(frame, self.pressed_code, &mut self.window_buffer);
                 }
             } else {
-                if self.model.is_pointread() && self.skin_resize.is_none() && can_resize_skin {
-                    let model = self.model;
-                    self.skin_resize = Some(std::thread::spawn(move || {
-                        DeviceSkin::pointread_at_size(model, width, height)
-                    }));
-                }
                 self.skin_buffer.resize(skin_width * skin_height, 0);
                 if self.mode == DisplayMode::ShellOnly {
                     skin.render_shell_to_surface(self.pressed_code, &mut self.skin_buffer);
@@ -1482,6 +1520,35 @@ fn map_key_a100(key: Key) -> Option<BbkKey> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Resizing the standalone window must redraw the shell at the window
+    /// size instead of upscaling the default-resolution bitmap, for every
+    /// model — not only the photo-backed point readers.
+    #[test]
+    fn skin_resizer_rerenders_at_the_window_size_for_every_model() {
+        use std::time::{Duration, Instant};
+
+        for model in [
+            &bbkemu_core::model::MODEL_4980,
+            &bbkemu_core::model::MODEL_9288,
+            &bbkemu_core::model::MODEL_9588,
+        ] {
+            let target = (1280, 800);
+            let mut skin = DeviceSkin::code(model, 4).unwrap();
+            let mut resizer = SkinResizer::new();
+            resizer.update(model, target.0, target.1, true, &mut skin);
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while (skin.width(), skin.height()) != target {
+                assert!(Instant::now() < deadline, "shell resize did not finish");
+                let replaced = resizer.update(model, target.0, target.1, true, &mut skin);
+                if replaced {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!((skin.width(), skin.height()), target);
+        }
+    }
 
     /// The frontend's own records have to pass its own filter: the observable
     /// bug was a `bbkemu` directive against a `bbk_emu` target, which silently

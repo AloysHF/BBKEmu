@@ -288,18 +288,27 @@ impl DeviceSkin {
     /// Render the shell of `model` at `display_scale` (same scale meaning as
     /// the LCD window: 4 produces a 600px-tall device image by default).
     pub fn code(model: &'static BbkModel, display_scale: u32) -> Result<Self> {
+        let (width, height) = device_size(model, display_scale)?;
+        Self::at_size(model, width, height)
+    }
+
+    /// Render the shell of `model` directly at `width` x `height` pixels.
+    ///
+    /// The standalone window uses this when resized, so every shell (drawn or
+    /// photographed) is resampled from its source at the window's physical
+    /// resolution instead of upscaling the default-resolution bitmap.
+    pub fn at_size(model: &'static BbkModel, width: usize, height: usize) -> Result<Self> {
+        anyhow::ensure!(width > 0 && height > 0, "empty shell size");
         if let Some(shell) = code_skin::new_shell(model.id) {
-            let (width, height) = device_size(model, display_scale)?;
             return Self::shell_measured(model, shell, width, height);
         }
         if model.id == MODEL_9588.id {
-            return Self::shell_9588(display_scale);
+            return Self::shell_9588_at_size(width, height);
         }
         if model.id == MODEL_9388.id {
-            return Self::shell_9388(display_scale);
+            return Self::shell_9388_at_size(width, height);
         }
         let spec = spec(model);
-        let (width, height) = device_size(model, display_scale)?;
         let mut canvas = code_skin::Canvas::new(spec.source.width, spec.source.height, 0x00EF_F1F4);
         let keys = code_skin::draw(model, &mut canvas, spec.screen);
         let pixels = canvas.resize(
@@ -324,18 +333,6 @@ impl DeviceSkin {
             board: None,
             notice: None,
         })
-    }
-
-    /// Resample the original photograph directly to the window's physical pixels.
-    pub fn pointread_at_size(
-        model: &'static BbkModel,
-        width: usize,
-        height: usize,
-    ) -> Result<Self> {
-        anyhow::ensure!(model.is_pointread(), "expected a point-reading model");
-        anyhow::ensure!(width > 0 && height > 0, "empty shell size");
-        let shell = code_skin::new_shell(model.id).context("missing point-reading shell")?;
-        Self::shell_measured(model, shell, width, height)
     }
 
     fn shell_measured(
@@ -413,21 +410,13 @@ impl DeviceSkin {
     /// measured layout the other models use, and its key codes are
     /// `bbkemu_core::bbk9588::soc::Key` discriminants.
     pub fn shell_9588(display_scale: u32) -> Result<Self> {
-        anyhow::ensure!(
-            display_scale > 0,
-            "device skin scale must be greater than zero"
-        );
-        let spec = spec_9588();
-        let height = (display_scale as usize)
-            .checked_mul(HEIGHT_PER_SCALE)
-            .context("device skin height overflow")?;
-        let width = spec
-            .device
-            .width
-            .checked_mul(height)
-            .context("device skin width overflow")?
-            / spec.device.height;
+        let (width, height) = device_size(&MODEL_9588, display_scale)?;
+        Self::shell_9588_at_size(width, height)
+    }
 
+    fn shell_9588_at_size(width: usize, height: usize) -> Result<Self> {
+        anyhow::ensure!(width > 0 && height > 0, "empty shell size");
+        let spec = spec_9588();
         let mut canvas = code_skin::Canvas::new(spec.source.width, spec.source.height, 0x00EF_F1F4);
         let keys = code_skin::draw_9588(&mut canvas);
         let pixels = canvas.resize(
@@ -457,21 +446,13 @@ impl DeviceSkin {
     /// Render the 9388 shell at `display_scale`. It shares the JZ47x0 machine
     /// with the 9588, so its key codes are `bbk9588::soc::Key` discriminants.
     pub fn shell_9388(display_scale: u32) -> Result<Self> {
-        anyhow::ensure!(
-            display_scale > 0,
-            "device skin scale must be greater than zero"
-        );
-        let spec = spec_9388();
-        let height = (display_scale as usize)
-            .checked_mul(HEIGHT_PER_SCALE)
-            .context("device skin height overflow")?;
-        let width = spec
-            .device
-            .width
-            .checked_mul(height)
-            .context("device skin width overflow")?
-            / spec.device.height;
+        let (width, height) = device_size(&MODEL_9388, display_scale)?;
+        Self::shell_9388_at_size(width, height)
+    }
 
+    fn shell_9388_at_size(width: usize, height: usize) -> Result<Self> {
+        anyhow::ensure!(width > 0 && height > 0, "empty shell size");
+        let spec = spec_9388();
         let mut canvas = code_skin::Canvas::new(spec.source.width, spec.source.height, 0x00EF_F1F4);
         let keys = code_skin::draw_9388(&mut canvas);
         let pixels = canvas.resize(
@@ -1442,7 +1423,7 @@ mod tests {
         use bbkemu_core::model::{MODEL_T800, MODEL_T900};
         for (model, kx, ky, code) in [(&MODEL_T800, 1505, 293, 0), (&MODEL_T900, 1338, 842, 10)] {
             let d = spec(model).device;
-            let native = DeviceSkin::pointread_at_size(model, d.width, d.height).unwrap();
+            let native = DeviceSkin::at_size(model, d.width, d.height).unwrap();
             let bytes = code_skin::new_shell(model.id).unwrap().photo.unwrap();
             let photo = image::load_from_memory(bytes).unwrap().to_rgba8();
             // Printed text must survive a return to native size without an intermediate downscale.
@@ -1455,7 +1436,7 @@ mod tests {
                     assert_eq!(native.pixels[y * d.width + x], u32::from_be_bytes(expected));
                 }
             }
-            let skin = DeviceSkin::pointread_at_size(model, 1920, 1080).unwrap();
+            let skin = DeviceSkin::at_size(model, 1920, 1080).unwrap();
             let at = |x, y| ((x - d.x) * 1920 / d.width, (y - d.y) * 1080 / d.height);
             let (x, y) = at(kx, ky);
             assert_eq!(skin.hit_test_code(x, y), Some(code));
@@ -1470,6 +1451,46 @@ mod tests {
             skin.render_to_surface(Some(&frame), Some(code), &mut surface);
             assert_eq!(surface[y * 1920 + x], 0);
         }
+    }
+
+    /// The standalone window renders every shell kind (legacy measured,
+    /// 9588/9388, measured code-drawn and photographed) directly at the
+    /// window size instead of upscaling the default-resolution bitmap.
+    #[test]
+    fn at_size_renders_every_shell_kind_directly_from_its_source() {
+        use bbkemu_core::model::{
+            MODEL_4980, MODEL_7980, MODEL_9288, MODEL_9388, MODEL_9588, MODEL_A100, MODEL_T800,
+        };
+        for model in [
+            &MODEL_4980,
+            &MODEL_4988,
+            &MODEL_7980,
+            &MODEL_9288,
+            &MODEL_9588,
+            &MODEL_9388,
+            &MODEL_T800,
+            &MODEL_A100,
+        ] {
+            let (width, height) = device_size(model, 8).unwrap();
+            let direct = DeviceSkin::at_size(model, width, height).unwrap();
+            let scaled = DeviceSkin::code(model, 8).unwrap();
+            assert_eq!((direct.width(), direct.height()), (width, height));
+            assert_eq!(direct.pixels, scaled.pixels, "{} at 8x", model.id);
+        }
+
+        // A large render must come from the source artwork, not from
+        // nearest-neighbour upscaling the default 600px shell.
+        let (width, height) = device_size(&MODEL_4980, 8).unwrap();
+        let large = DeviceSkin::at_size(&MODEL_4980, width, height).unwrap();
+        let base = DeviceSkin::code(&MODEL_4980, 4).unwrap();
+        let (base_width, base_height, base_pixels) = (base.width(), base.height(), &base.pixels);
+        let upscaled: Vec<u32> = (0..height)
+            .flat_map(|y| {
+                let source_y = y * base_height / height;
+                (0..width).map(move |x| base_pixels[source_y * base_width + x * base_width / width])
+            })
+            .collect();
+        assert_ne!(large.pixels, upscaled);
     }
 
     #[test]
