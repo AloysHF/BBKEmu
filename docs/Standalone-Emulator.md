@@ -128,21 +128,23 @@ When no mode flag is given, preview mode is limited to the models listed above.
 A missing firmware file on an emulated model still produces a startup error
 unless `--shell-only` is passed.
 
-To compare a shell with its reference photo, capture a 600-pixel-high
-`--shell-only` preview. The comparison script needs Pillow and
-NumPy. Run these commands from the repository root with the output
+To compare a shell with its reference photo, capture a `--shell-only` PNG at
+`--scale 8` (1200 pixels high) and run the comparison script. The script needs
+Pillow and NumPy. Run these commands from the repository root with the output
 directories already created.
 
 ```sh
-bbk-emu -m 3288 --scale 4 --shell-only --screenshot out/render4/3288.png
 bbk-emu -m 3288 --scale 8 --shell-only --screenshot out/render8/3288.png
-python scripts/gen-shell-compare.py --render-dir out/render4 --display-dir out/render8 --out-dir out/compare 3288
+python scripts/gen-shell-compare.py --render-dir out/render8 --out-dir out/compare 3288
 ```
 
-The sheet header and terminal report the same mean absolute error (MAE)
-from the 600 px image in `--render-dir`. The optional `--display-dir` supplies
-sharper images for visual inspection. Changing `--height` only resizes the
-displayed panels.
+The sheet header and terminal report the same mean absolute error (MAE) over a
+device-normalised canvas 1200 pixels high whose width follows the reference
+box's aspect ratio. The reference is cropped to its alpha bounding box and
+fills the canvas; the render is cropped to its non-background bounding box and
+contained, never stretched, inside the canvas. The render must give a device
+box at least 1200 pixels high (`--scale 8`; rounded edges may trim a few
+pixels). Changing `--height` only resizes the displayed panels.
 
 ### The 7980 study machine
 
