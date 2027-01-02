@@ -1,5 +1,5 @@
 //! Exact, case-sensitive firmware paths under system/bbkemu/<model>.
-//! Recovery trees are converted offline by bbkemu-rom-tool.
+//! Standard firmware images are installed directly under the system directory.
 use std::path::{Path, PathBuf};
 
 use crate::model::BbkModel;

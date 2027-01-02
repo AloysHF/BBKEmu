@@ -80,12 +80,12 @@ RetroDroid copies the listed files from `BIOS/bbk/<model>/` to
 | A100 | `rom.bin` (8 MiB), `flash.bin` (2 MiB), `ram.bin` (32 KiB) |
 | T800, T900 | `sec0_kernel.bin`, `sec1_mplayer.bin`, `sec2_engine.bin`, optional `disk_*.img` |
 
-[Pack recovery trees](Firmware.md) on a desktop first. Copy each generated model folder to `BIOS/bbk/`. Optional A-series speech uses `BIOS/bbk/shared/speech.pcm` and the matching dictionary ROMs. Import the shared folder separately if the frontend only synchronizes selected model folders.
+Prepare standard firmware images first (see [firmware layout](Firmware.md)). Copy each model folder to `BIOS/bbk/`. Optional A-series speech uses `BIOS/bbk/shared/speech.pcm` and the matching dictionary ROMs. Import the shared folder separately if the frontend only synchronizes selected model folders.
 
 ### Core behavior
 
 - The core reads firmware from the system directory supplied by the host.
-  Only the packed images are loaded.
+  Only the standard firmware images are loaded.
   RetroArch on Android can use the [desktop layout](RetroArch-Core.md).
 - Saves and in-game files go to the directory answered by
   `RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY`; the content path itself may be a

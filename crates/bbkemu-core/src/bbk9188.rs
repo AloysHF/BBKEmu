@@ -420,7 +420,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires BBKEMU_SYSTEM_DIR with the 9188 V1.12 recovery games"]
+    #[ignore = "requires BBKEMU_SYSTEM_DIR with standard 9188 firmware"]
     fn boot_9188_play_gomoku() {
         use BbkKey::*;
         let root = std::path::PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());
@@ -499,7 +499,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires BBKEMU_SYSTEM_DIR and 9188 recovery data"]
+    #[ignore = "requires BBKEMU_SYSTEM_DIR with standard 9188 firmware"]
     fn boot_9188_open_longman() {
         let root = std::path::PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());
         let mut m = crate::machine::Machine::boot_9188(&root, None).unwrap();

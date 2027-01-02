@@ -881,7 +881,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires BBKEMU_SYSTEM_DIR and the 9688 JZ4740 recovery package"]
+    #[ignore = "requires BBKEMU_SYSTEM_DIR with standard 9688 firmware"]
     fn boot_9688_reaches_desktop_without_input_and_opens_dictionary() {
         let root = std::path::PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());
         let mut machine = Machine::boot_9688(&root, None).unwrap();
@@ -919,7 +919,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires BBKEMU_SYSTEM_DIR and the 9688 JZ4740 recovery package"]
+    #[ignore = "requires BBKEMU_SYSTEM_DIR with standard 9688 firmware"]
     fn touch_9688_opens_the_dictionary_from_the_desktop() {
         let root = std::path::PathBuf::from(std::env::var_os("BBKEMU_SYSTEM_DIR").unwrap());
         let mut machine = Machine::boot_9688(&root, None).unwrap();
