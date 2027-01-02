@@ -156,8 +156,8 @@ Capture a blank-shell PNG at `--scale 8` (1200 pixels high) and run the
 comparison script from the repository root (Pillow and NumPy required):
 
 ```sh
-bbk-emu -m 3288 --scale 8 --shell-only --screenshot out/render8/3288.png
-python scripts/gen-shell-compare.py --render-dir out/render8 --out-dir out/compare 3288
+bbk-emu -m 3288 --scale 8 --shell-only --screenshot tmp/work/render/3288.png
+python scripts/gen-shell-compare.py --render-dir tmp/work/render --out-dir tmp/work/shell-compare 3288
 ```
 
 The score is the mean absolute RGB error over a 1200-pixel-high canvas whose

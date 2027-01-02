@@ -134,8 +134,8 @@ Pillow and NumPy. Run these commands from the repository root with the output
 directories already created.
 
 ```sh
-bbk-emu -m 3288 --scale 8 --shell-only --screenshot out/render8/3288.png
-python scripts/gen-shell-compare.py --render-dir out/render8 --out-dir out/compare 3288
+bbk-emu -m 3288 --scale 8 --shell-only --screenshot tmp/work/render/3288.png
+python scripts/gen-shell-compare.py --render-dir tmp/work/render --out-dir tmp/work/shell-compare 3288
 ```
 
 The sheet header and terminal report the same mean absolute error (MAE) over a

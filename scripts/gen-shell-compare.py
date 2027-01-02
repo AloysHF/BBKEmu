@@ -13,8 +13,8 @@ a large enough --scale; the printed score and the sheet header use the same
 unrounded value, and --height only resizes the displayed panels.
 
 Run from the repository root, e.g.:
-    python scripts/gen-shell-compare.py --render-dir out/render8 3288
-    python scripts/gen-shell-compare.py --render-dir out/render8 --height 2000
+    python scripts/gen-shell-compare.py --render-dir tmp/work/render 3288
+    python scripts/gen-shell-compare.py --render-dir tmp/work/render --height 2000
 """
 import argparse
 from pathlib import Path
