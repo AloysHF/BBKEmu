@@ -350,6 +350,7 @@ impl DeviceSkin {
                 bytes,
                 spec.source.width,
                 spec.source.height,
+                (spec.device.x, spec.device.y),
                 0x00EF_F1F4,
             )
             .with_context(|| format!("cannot decode the {} reference photo", model.id))?,
@@ -929,6 +930,60 @@ mod tests {
         assert!(widest <= MAX_DEVICE_SIZE.0);
     }
 
+    /// The device box is the crop that normalises the shell before comparing
+    /// it with its reference photo, so its aspect ratio must stay within 1%
+    /// of the reference silhouette. The normalised `res/` photos are tight to
+    /// the device box with a binary, shadow-free alpha channel.
+    #[test]
+    fn device_box_aspect_matches_each_reference_photo() {
+        let res_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../res");
+        let mut checked = 0;
+        for entry in std::fs::read_dir(&res_dir).expect("res directory") {
+            let path = entry.expect("res entry").path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("png") {
+                continue;
+            }
+            let stem = path.file_stem().and_then(|stem| stem.to_str()).unwrap();
+            let Some(model) = bbkemu_core::model::from_id(stem) else {
+                continue;
+            };
+            let image = image::open(&path).expect("reference photo");
+            let rgba = image.to_rgba8();
+            let (width, height) = rgba.dimensions();
+            let opaque = |x: u32, y: u32| rgba.get_pixel(x, y)[3] > 16;
+            // The normalised photo is cropped tight: every edge touches an
+            // opaque pixel, so the silhouette box is the whole image.
+            assert!(
+                (0..width).any(|x| opaque(x, 0)),
+                "{stem}.png has a top margin"
+            );
+            assert!(
+                (0..width).any(|x| opaque(x, height - 1)),
+                "{stem}.png has a bottom margin"
+            );
+            assert!(
+                (0..height).any(|y| opaque(0, y)),
+                "{stem}.png has a left margin"
+            );
+            assert!(
+                (0..height).any(|y| opaque(width - 1, y)),
+                "{stem}.png has a right margin"
+            );
+            let reference_ratio = width as f64 / height as f64;
+            let spec = spec(model);
+            let device_ratio = spec.device.width as f64 / spec.device.height as f64;
+            let deviation = ((device_ratio - reference_ratio) / reference_ratio).abs();
+            assert!(
+                deviation <= 0.01,
+                "{} device ratio {device_ratio:.4} vs reference {reference_ratio:.4} ({:.2}%)",
+                model.id,
+                deviation * 100.0
+            );
+            checked += 1;
+        }
+        assert_eq!(checked, 32);
+    }
+
     #[test]
     fn max_device_size_holds_every_model() {
         for model in MODELS {
@@ -1393,7 +1448,7 @@ mod tests {
             // Printed text must survive a return to native size without an intermediate downscale.
             for y in 300..360 {
                 for x in 250..450 {
-                    let [r, g, b, alpha] = photo.get_pixel((x + d.x) as u32, (y + d.y) as u32).0;
+                    let [r, g, b, alpha] = photo.get_pixel(x as u32, y as u32).0;
                     let a = u32::from(alpha);
                     let blend = |v: u8, bg: u32| ((u32::from(v) * a + bg * (255 - a)) / 255) as u8;
                     let expected = [0, blend(r, 0xef), blend(g, 0xf1), blend(b, 0xf4)];

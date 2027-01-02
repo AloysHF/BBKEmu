@@ -1,7 +1,8 @@
 //! BBK T800 point-reading machine shell.
 //!
-//! The shell is the original product photograph (`res/T800.png`, 1572x1001)
-//! embedded as the backdrop, so the open book panel, the control strip, its
+//! The shell is the original product photograph (`res/T800.png`, normalised
+//! to a tight 1538x964 silhouette) embedded as the backdrop in its original
+//! 1572x1001 source space, so the open book panel, the control strip, its
 //! speaker grille, printed keys and the LCD bezel are pixel-accurate. This
 //! module only overlays the small power key (the switch sits on the top edge
 //! of the real device and is not visible in the photo) and registers the
@@ -21,12 +22,13 @@ use super::{add_key_code, Canvas, KeyRegion, Rect};
 
 pub(super) const SOURCE: (usize, usize) = (1572, 1001);
 
-/// Alpha-trimmed silhouette of the photograph (x 28..1564, y 8..969).
+/// Normalised photograph cropped to the device silhouette, placed at (28, 7)
+/// in the original 1572x1001 source space.
 pub(super) const DEVICE: Rect = Rect {
     x: 28,
-    y: 8,
-    width: 1537,
-    height: 962,
+    y: 7,
+    width: 1538,
+    height: 964,
 };
 
 /// Active 240x320 panel inside the black LCD glass; the printed

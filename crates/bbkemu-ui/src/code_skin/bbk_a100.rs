@@ -1,8 +1,9 @@
 //! BBK 下载王 A100 shell.
 //!
-//! The shell is the original product photograph (`res/A100.png`, 1075x1313)
-//! embedded as the backdrop, so the silver clamshell, the LCD glass and
-//! bezel, the function clusters and the full QWERTY/calculator keyboard are
+//! The shell is the original product photograph (`res/A100.png`, normalised
+//! to a tight 1073x1311 silhouette) embedded as the backdrop in its original
+//! 1075x1313 source space, so the silver clamshell, the LCD glass and bezel,
+//! the function clusters and the full QWERTY/calculator keyboard are
 //! pixel-accurate. This module registers the clickable key regions on top of
 //! the photograph; each region carries a `BbkKey` code so key highlights and
 //! the A100 board's input mapping share the same layout.
@@ -16,12 +17,13 @@ use super::{add_key_code, Canvas, KeyRegion, Rect};
 
 pub(super) const SOURCE: (usize, usize) = (1075, 1313);
 
-/// Alpha-trimmed silhouette of the photograph (x 2..1073, y 2..1311).
+/// Normalised photograph cropped to the device silhouette, placed at (1, 1)
+/// in the original 1075x1313 source space.
 pub(super) const DEVICE: Rect = Rect {
-    x: 2,
-    y: 2,
-    width: 1071,
-    height: 1309,
+    x: 1,
+    y: 1,
+    width: 1073,
+    height: 1311,
 };
 
 /// Active 160x96 monochrome panel inside the greenish LCD glass

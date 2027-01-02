@@ -146,6 +146,17 @@ contained, never stretched, inside the canvas. The render must give a device
 box at least 1200 pixels high (`--scale 8`; rounded edges may trim a few
 pixels). Changing `--height` only resizes the displayed panels.
 
+The reference photos in `res/` are cropped tight to the device silhouette with
+a binary, shadow-free alpha channel and their natural orientation. The skin
+already draws every shell into the device box declared in `SkinSpec::device`
+(`code_skin::BODY_*` for the measured shells), so a `--shell-only` PNG is the
+device crop itself. The A100, T800 and T900 shells are photo-backed: they
+embed the normalised `res/` photo and place it at their device box in the
+original source space, so the measured key and glass coordinates stay aligned.
+A unit test keeps each declared device box within 1% of its reference photo's
+aspect ratio, so normalising both sides to the device box maps device to device
+without stretching.
+
 ### The 7980 study machine
 
 The 7980 has no game-card slot: it boots its own firmware and runs the
