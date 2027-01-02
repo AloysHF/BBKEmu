@@ -19,6 +19,13 @@ A shell that merely shows the photograph is not a shell — it cannot highlight
 pressed keys consistently, cannot be restyled, and defeats the point of the
 comparison workflow below.
 
+Drawing spaces differ between the sister projects: BBKEmu draws each shell in
+its own reference photo's pixel space (`SOURCE`), which keeps the two photo
+backdrops 1:1, while WQXEmu draws every shell on one shared 1086×1448 canvas
+that backs its shared keypad and glyph-size infrastructure. The choice is
+internal and invisible to acceptance: the MAE comparison normalises both
+sides to their device boxes, so it never depends on the drawing space.
+
 ## The reference photo: `res/<MODEL>.png`
 
 The photo is the ground truth every shell is measured and scored against, and
