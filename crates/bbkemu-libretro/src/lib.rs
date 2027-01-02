@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 
 use bbkemu_core::audio::PcmResampler;
 use bbkemu_core::input::BbkKey;
-use bbkemu_core::lcd::{Frame, LcdOrientation};
+use bbkemu_core::lcd::Frame;
 use bbkemu_core::{bbk7980, firmware, model, BbkModel, Emulator, Machine};
 
 #[cfg(not(target_os = "emscripten"))]
@@ -322,10 +322,6 @@ static CORE_OPTION_VARIABLES: &[RetroVariable] = &[
     RetroVariable {
         key: c"bbkemu_lcd_color".as_ptr(),
         value: c"LCD Color Theme; grey|green|blue|yellow|random".as_ptr(),
-    },
-    RetroVariable {
-        key: c"bbkemu_swap_lcd".as_ptr(),
-        value: c"Swap LCD Width/Height (Restart); portrait|landscape".as_ptr(),
     },
     RetroVariable {
         key: c"bbkemu_cpu_rate".as_ptr(),
@@ -743,8 +739,8 @@ fn blit_panel(frame: &Frame, shades: [u32; 4], out: &mut [u16]) -> (usize, usize
 
 /// Apply core options from RetroArch to the machine.
 ///
-/// Every option drives an A-series setting (LCD orientation, LCD theme, CPU and
-/// timer rate, key repeat). The 7980 board has none of those knobs, so the
+/// Every option drives an A-series setting (LCD theme, CPU and timer rate,
+/// key repeat). The 7980 board has none of those knobs, so the
 /// options are ignored there instead of pretending to take effect.
 fn apply_core_options(machine: &mut Machine) {
     unsafe {
@@ -762,15 +758,6 @@ fn apply_core_options(machine: &mut Machine) {
         let Some(cb) = ENVIRONMENT_CB else {
             return;
         };
-
-        // Check for swap_lcd option
-        if let Some(value) = get_variable_value(Some(cb), "bbkemu_swap_lcd") {
-            if value == "landscape" {
-                emu.set_lcd_orientation(LcdOrientation::Landscape);
-            } else {
-                emu.set_lcd_orientation(LcdOrientation::Portrait);
-            }
-        }
 
         // Check for lcd_color option
         if let Some(value) = get_variable_value(Some(cb), "bbkemu_lcd_color") {
@@ -1972,15 +1959,13 @@ pub extern "C" fn retro_run() {
                         // No shell to composite into: show the bare LCD the
                         // way the A-series always did.
                         #[allow(static_mut_refs)]
-                        emu.render_lcd_with_orientation(&mut FRAMEBUFFER, false);
+                        emu.render_lcd(&mut FRAMEBUFFER, false);
                     } else {
                         #[allow(static_mut_refs)]
                         blit_panel(&panel, machine.model().panel_shades, &mut FRAMEBUFFER);
                     }
                     let (w, h) = if width > 0 {
                         (width, height)
-                    } else if let Some(emu) = machine.emulator() {
-                        (emu.display_width(), emu.display_height())
                     } else {
                         (panel.width(), panel.height())
                     };
@@ -1996,18 +1981,14 @@ pub extern "C" fn retro_run() {
 
                 #[cfg(target_os = "emscripten")]
                 {
-                    let (w, h) = match machine.emulator_mut() {
-                        Some(emu) => {
-                            #[allow(static_mut_refs)]
-                            emu.render_lcd_with_orientation(&mut FRAMEBUFFER, false);
-                            (emu.display_width(), emu.display_height())
-                        }
-                        None =>
-                        {
-                            #[allow(static_mut_refs)]
-                            blit_panel(&panel, machine.model().panel_shades, &mut FRAMEBUFFER)
-                        }
-                    };
+                    if let Some(emu) = machine.emulator_mut() {
+                        #[allow(static_mut_refs)]
+                        emu.render_lcd(&mut FRAMEBUFFER, false);
+                    } else {
+                        #[allow(static_mut_refs)]
+                        blit_panel(&panel, machine.model().panel_shades, &mut FRAMEBUFFER);
+                    }
+                    let (w, h) = (panel.width(), panel.height());
                     if let Some(video_cb) = VIDEO_CB {
                         video_cb(
                             FRAMEBUFFER.as_ptr() as *const c_void,
