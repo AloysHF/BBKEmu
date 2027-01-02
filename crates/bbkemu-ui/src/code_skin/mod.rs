@@ -108,23 +108,31 @@ impl Canvas {
         }
     }
 
-    /// Decode an embedded reference photograph (PNG) into a canvas of exactly
-    /// `width` x `height` pixels. Transparent pixels are composited over the
-    /// backdrop so the silhouette blends into the window background.
+    /// Decode an embedded reference photograph (PNG) into a canvas of
+    /// `width` x `height` pixels, aligned with its top-left corner at
+    /// `offset`. The normalised `res/` photo is already cropped to the device
+    /// box, so it is placed at `DEVICE` inside the original source space;
+    /// transparent pixels are composited over the backdrop.
     pub(super) fn from_photo(
         bytes: &[u8],
         width: usize,
         height: usize,
+        offset: (usize, usize),
         backdrop: u32,
     ) -> Option<Self> {
         let image = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
             .ok()?
             .to_rgba8();
-        if image.width() as usize != width || image.height() as usize != height {
+        let (photo_width, photo_height) = (image.width() as usize, image.height() as usize);
+        if photo_width + offset.0 > width || photo_height + offset.1 > height {
             return None;
         }
         let mut canvas = Self::new(width, height, backdrop);
-        for (pixel, rgba) in canvas.pixels.iter_mut().zip(image.pixels()) {
+        for (source, rgba) in image.pixels().enumerate() {
+            let px = source % photo_width;
+            let py = source / photo_width;
+            let target = (py + offset.1) * width + px + offset.0;
+            let pixel = &mut canvas.pixels[target];
             let alpha = u32::from(rgba[3]);
             if alpha == 0 {
                 continue;
@@ -1312,15 +1320,6 @@ macro_rules! new_shells {
                     board: None,
                     draw: $module::draw,
                 }),)*
-                "A100" => Some(NewShell {
-                    source: bbk_a100::SOURCE,
-                    device: bbk_a100::DEVICE,
-                    glass: bbk_a100::GLASS,
-                    colour: bbk_a100::COLOUR,
-                    photo: bbk_a100::PHOTO,
-                    board: None,
-                    draw: bbk_a100::draw,
-                }),
                 "T800" => Some(NewShell {
                     source: bbk_t800::SOURCE,
                     device: bbk_t800::DEVICE,
@@ -1346,6 +1345,7 @@ macro_rules! new_shells {
 }
 
 new_shells! {
+    bbk_a100 => "A100",
     bbk9288s => "9288S",
     bbk9288t => "9288T",
     bbk9688 => "9688",

@@ -128,21 +128,39 @@ When no mode flag is given, preview mode is limited to the models listed above.
 A missing firmware file on an emulated model still produces a startup error
 unless `--shell-only` is passed.
 
-To compare a shell with its reference photo, capture a 600-pixel-high
-`--shell-only` preview. The comparison script needs Pillow and
-NumPy. Run these commands from the repository root with the output
+To compare a shell with its reference photo, capture a `--shell-only` PNG at
+`--scale 8` (1200 pixels high) and run the comparison script. The script needs
+Pillow and NumPy. Run these commands from the repository root with the output
 directories already created.
 
 ```sh
-bbk-emu -m 3288 --scale 4 --shell-only --screenshot out/render4/3288.png
-bbk-emu -m 3288 --scale 8 --shell-only --screenshot out/render8/3288.png
-python scripts/gen-shell-compare.py --render-dir out/render4 --display-dir out/render8 --out-dir out/compare 3288
+bbk-emu -m 3288 --scale 8 --shell-only --screenshot tmp/work/render/3288.png
+python scripts/gen-shell-compare.py --render-dir tmp/work/render --out-dir tmp/work/shell-compare 3288
 ```
 
-The sheet header and terminal report the same mean absolute error (MAE)
-from the 600 px image in `--render-dir`. The optional `--display-dir` supplies
-sharper images for visual inspection. Changing `--height` only resizes the
-displayed panels.
+The sheet header and terminal report the same mean absolute error (MAE) over a
+device-normalised canvas 1200 pixels high whose width follows the reference
+box's aspect ratio. The reference is cropped to its alpha bounding box and
+fills the canvas; the render is cropped to its non-background bounding box and
+contained, never stretched, inside the canvas. The render must give a device
+box at least 1200 pixels high (`--scale 8`; rounded edges may trim a few
+pixels). Changing `--height` only resizes the displayed panels. A shell is
+accepted at an MAE below 17 with a visual match; see
+[Device Shells](Device-Shells.md) for the full guide to adding a model,
+reference photo requirements and skin drawing conventions.
+
+The reference photos in `res/` are cropped tight to the device silhouette with
+a binary, shadow-free alpha channel and their natural orientation. The skin
+already draws every shell into the device box declared in `SkinSpec::device`
+(`code_skin::BODY_*` for the measured shells), so a `--shell-only` PNG is the
+device crop itself. The A100 shell is drawn from raster primitives — its broad
+metal sheen comes from quadratic surfaces fitted to the reference photo — while
+the T800 and T900 shells are photo-backed: they embed the normalised `res/`
+photo and place it at their device box in the original source space, so the
+measured key and glass coordinates stay aligned. A unit test keeps each
+declared device box within 1% of its reference photo's aspect ratio, so
+normalising both sides to the device box maps device to device without
+stretching.
 
 ### The 7980 study machine
 
@@ -183,10 +201,11 @@ bbk-emu --system-dir /path/to/system --model A100
 On a fresh boot the firmware asks 要清内存吗?; press Y twice to confirm and
 clear the memory (the firmware's own flash erase and self-check then run), or
 N to keep it and pass through the Windows XP boot splash. After the landscape
-splash, press a key (for example Enter) to open the main menu. The whole
-device shell is the measured photo of the A100, with every printed key
-clickable; RESET restarts the board, and changes the firmware makes to its
-flash chip are stored in the save directory as `flash.bin` when the emulator exits.
+splash, press a key (for example Enter) to open the main menu. The device
+shell is drawn from raster primitives fitted to the A100's reference photo,
+with every printed key clickable; RESET restarts the board, and changes the
+firmware makes to its flash chip are stored in the save directory as
+`flash.bin` when the emulator exits.
 
 The A100's host keyboard follows the legends printed on the device:
 

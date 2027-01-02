@@ -1,7 +1,8 @@
 //! BBK T900 point-reading machine shell.
 //!
-//! The shell is the original product photograph (`res/T900.png`, 1552x948)
-//! embedded as the backdrop: the open book panel, the mint control strip, its
+//! The shell is the original product photograph (`res/T900.png`, normalised
+//! to a tight 1552x946 silhouette) embedded as the backdrop in its original
+//! 1552x948 source space: the open book panel, the mint control strip, its
 //! speaker grille, printed keys and the LCD bezel are pixel-accurate. This
 //! module registers the clickable regions on the strip; their codes are the
 //! T900 firmware key codes (`0x00..=0x0D`) that the 74HC595/GPIO key matrix
@@ -16,12 +17,13 @@ use super::{add_key_code, Canvas, KeyRegion, Rect};
 
 pub(super) const SOURCE: (usize, usize) = (1552, 948);
 
-/// Alpha-trimmed silhouette of the photograph (x 1..1551, y 1..945).
+/// Normalised photograph cropped to the device silhouette, placed at (0, 1)
+/// in the original 1552x948 source space.
 pub(super) const DEVICE: Rect = Rect {
-    x: 1,
+    x: 0,
     y: 1,
-    width: 1551,
-    height: 945,
+    width: 1552,
+    height: 946,
 };
 
 /// Active 320x240 panel inside the black LCD glass.
