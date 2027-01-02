@@ -1320,15 +1320,6 @@ macro_rules! new_shells {
                     board: None,
                     draw: $module::draw,
                 }),)*
-                "A100" => Some(NewShell {
-                    source: bbk_a100::SOURCE,
-                    device: bbk_a100::DEVICE,
-                    glass: bbk_a100::GLASS,
-                    colour: bbk_a100::COLOUR,
-                    photo: bbk_a100::PHOTO,
-                    board: None,
-                    draw: bbk_a100::draw,
-                }),
                 "T800" => Some(NewShell {
                     source: bbk_t800::SOURCE,
                     device: bbk_t800::DEVICE,
@@ -1354,6 +1345,7 @@ macro_rules! new_shells {
 }
 
 new_shells! {
+    bbk_a100 => "A100",
     bbk9288s => "9288S",
     bbk9288t => "9288T",
     bbk9688 => "9688",

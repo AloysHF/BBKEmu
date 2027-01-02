@@ -150,12 +150,14 @@ The reference photos in `res/` are cropped tight to the device silhouette with
 a binary, shadow-free alpha channel and their natural orientation. The skin
 already draws every shell into the device box declared in `SkinSpec::device`
 (`code_skin::BODY_*` for the measured shells), so a `--shell-only` PNG is the
-device crop itself. The A100, T800 and T900 shells are photo-backed: they
-embed the normalised `res/` photo and place it at their device box in the
-original source space, so the measured key and glass coordinates stay aligned.
-A unit test keeps each declared device box within 1% of its reference photo's
-aspect ratio, so normalising both sides to the device box maps device to device
-without stretching.
+device crop itself. The A100 shell is drawn from raster primitives — its broad
+metal sheen comes from quadratic surfaces fitted to the reference photo — while
+the T800 and T900 shells are photo-backed: they embed the normalised `res/`
+photo and place it at their device box in the original source space, so the
+measured key and glass coordinates stay aligned. A unit test keeps each
+declared device box within 1% of its reference photo's aspect ratio, so
+normalising both sides to the device box maps device to device without
+stretching.
 
 ### The 7980 study machine
 
@@ -196,10 +198,11 @@ bbk-emu --system-dir /path/to/system --model A100
 On a fresh boot the firmware asks 要清内存吗?; press Y twice to confirm and
 clear the memory (the firmware's own flash erase and self-check then run), or
 N to keep it and pass through the Windows XP boot splash. After the landscape
-splash, press a key (for example Enter) to open the main menu. The whole
-device shell is the measured photo of the A100, with every printed key
-clickable; RESET restarts the board, and changes the firmware makes to its
-flash chip are stored in the save directory as `flash.bin` when the emulator exits.
+splash, press a key (for example Enter) to open the main menu. The device
+shell is drawn from raster primitives fitted to the A100's reference photo,
+with every printed key clickable; RESET restarts the board, and changes the
+firmware makes to its flash chip are stored in the save directory as
+`flash.bin` when the emulator exits.
 
 The A100's host keyboard follows the legends printed on the device:
 
