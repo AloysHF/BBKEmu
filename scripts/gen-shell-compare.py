@@ -1,22 +1,28 @@
 #!/usr/bin/env python3
-"""Build side-by-side REF / CODE RENDER comparison sheets for drawn shells.
+"""Build side-by-side REF / CODE RENDER comparison sheets for drawn device shells.
 
 The score is the device-normalised MAE: the reference photo in res/<MODEL>.png
 is cropped to its alpha bounding box (alpha > 16) and composited on the
-uniform background #F0F0F0; the render from --render-dir is cropped to its
-non-background bounding box (any channel differs from #F0F0F0 by more than 4).
-The scoring canvas is SCORE_H (1200) pixels high and as wide as the reference
-box's aspect ratio: the reference box fills it, while the render box is
-contained (never stretched) and centred. MAE is the mean absolute RGB error
-over that canvas. The render box must be at least SCORE_H pixels high, so use
-a large enough --scale; the printed score and the sheet header use the same
-unrounded value, and --height only resizes the displayed panels.
+uniform background #F0F0F0; the render is cropped to its non-background box
+(any channel differs from #F0F0F0 by more than 4). The scoring canvas is
+SCORE_H (1200) pixels high and as wide as the reference box's aspect ratio:
+the reference box fills it, while the render box is contained (never stretched)
+and centred. MAE is the mean absolute RGB error over that canvas. The render
+box must be at least SCORE_H pixels high, so use a large enough --scale; the
+printed score and the sheet header use the same unrounded value, and --height
+only resizes the displayed panels.
+
+Pass --emulator to auto-detect the smallest --scale that reaches ~SCORE_H px
+for each model, render blank-shell PNGs into --render-dir, and score them.
+Without --emulator, --render-dir must already contain the PNGs.
 
 Run from the repository root, e.g.:
-    python scripts/gen-shell-compare.py --render-dir tmp/work/render 3288
+    python scripts/gen-shell-compare.py --emulator target/release/bbk-emu.exe
+    python scripts/gen-shell-compare.py --emulator target/release/bbk-emu.exe 3288
     python scripts/gen-shell-compare.py --render-dir tmp/work/render --height 2000
 """
 import argparse
+import subprocess
 from pathlib import Path
 
 import numpy as np
@@ -32,6 +38,12 @@ ALPHA_THRESHOLD = 16
 BG_TOLERANCE = 4
 PANEL_H = 1000
 GAP = 16
+# Project-specific CLI and auto-scale settings.
+MODEL_FLAG = "-m"
+MODEL_ARG_LOWER = False
+MODEL_LABEL_PREFIX = "BA"
+BASE_SCALE = 8
+MAX_SCALE = 16
 
 
 def find_font():
@@ -101,6 +113,32 @@ def crop_render(path):
     return cropped
 
 
+def auto_render(emulator, model, render_dir):
+    """Render a blank-shell PNG at the smallest --scale reaching ~SCORE_H px."""
+    arg = model.lower() if MODEL_ARG_LOWER else model
+    out = render_dir / f"{model}.png"
+    for scale in range(BASE_SCALE, MAX_SCALE + 1, 2):
+        cmd = [
+            str(emulator), MODEL_FLAG, arg,
+            "--shell-only", "--scale", str(scale),
+            "--screenshot", str(out),
+        ]
+        result = subprocess.run(cmd, capture_output=True, text=True)
+        if result.returncode != 0:
+            raise RuntimeError(
+                f"{model}: shell capture failed at scale {scale}: "
+                f"{result.stderr.strip()[:200]}"
+            )
+        try:
+            box = crop_render(out)
+        except ValueError:
+            continue
+        return scale, box
+    raise RuntimeError(
+        f"{model}: render device box did not reach ~{SCORE_H}px by scale {MAX_SCALE}"
+    )
+
+
 def compare(reference, render):
     width = round(SCORE_H * reference.width / reference.height)
     height = SCORE_H
@@ -120,7 +158,7 @@ def compare(reference, render):
     return mae, scored_ref, scored_render
 
 
-def build(model, res_dir, render_dir, out_dir, height):
+def build(model, res_dir, render_dir, out_dir, height, render_box=None):
     res_path = find_image(res_dir, model)
     render_path = find_image(render_dir, model)
     if res_path is None:
@@ -129,7 +167,7 @@ def build(model, res_dir, render_dir, out_dir, height):
         raise FileNotFoundError(f"missing render image for {model} in {render_dir}")
 
     mae, ref_canvas, render_canvas = compare(
-        crop_reference(res_path), crop_render(render_path)
+        crop_reference(res_path), render_box or crop_render(render_path)
     )
     width = round(ref_canvas.width * height / ref_canvas.height)
     ref_disp = ref_canvas.resize((width, height), Image.LANCZOS)
@@ -148,7 +186,8 @@ def build(model, res_dir, render_dir, out_dir, height):
         else ImageFont.load_default(size=font_size)
     )
     draw = ImageDraw.Draw(page)
-    draw.text((13, 9), f"BA{model}  REF (res)", font=font, fill=INK)
+    label = f"{MODEL_LABEL_PREFIX}{model.upper()}"
+    draw.text((13, 9), f"{label}  REF (res)", font=font, fill=INK)
     draw.text(
         (width + GAP + 13, 9),
         f"CODE RENDER  |  MAE {mae:.2f}",
@@ -157,9 +196,9 @@ def build(model, res_dir, render_dir, out_dir, height):
     )
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    out_path = out_dir / f"{model}.png"
+    out_path = out_dir / f"{model.upper()}.png"
     page.save(out_path)
-    print(f"{model}: MAE {mae:.2f} -> {out_path} ({page.width}x{page.height})")
+    print(f"{model.upper()}: MAE {mae:.2f} -> {out_path} ({page.width}x{page.height})")
     return mae
 
 
@@ -168,7 +207,12 @@ def main():
     parser.add_argument(
         "models",
         nargs="*",
-        help="model ids such as 3288 (default: every render in the render dir)",
+        help="model ids such as 3288 (default: every res photo, or every render)",
+    )
+    parser.add_argument(
+        "--emulator",
+        type=Path,
+        help="emulator binary; auto-detect --scale and render blank-shell PNGs into --render-dir",
     )
     parser.add_argument(
         "--res-dir",
@@ -179,7 +223,7 @@ def main():
     parser.add_argument(
         "--render-dir",
         type=Path,
-        required=True,
+        default=ROOT / "tmp/work/render",
         help="directory with blank-shell code-rendered <MODEL>.png images",
     )
     parser.add_argument(
@@ -196,18 +240,51 @@ def main():
     )
     args = parser.parse_args()
 
-    models = args.models or sorted(
-        path.stem
-        for path in args.render_dir.glob("*.png")
-        if find_image(args.res_dir, path.stem) is not None
-    )
+    auto = args.emulator is not None
+    if auto and not args.emulator.is_file():
+        parser.error(f"missing emulator binary: {args.emulator}")
+
+    if args.models:
+        models = [m.upper() for m in args.models]
+    elif auto:
+        models = sorted(
+            path.stem.upper()
+            for path in args.res_dir.glob("*.png")
+            if not path.stem.lower().startswith("logo")
+        )
+    else:
+        models = sorted(
+            path.stem.upper()
+            for path in args.render_dir.glob("*.png")
+            if find_image(args.res_dir, path.stem) is not None
+        )
     if not models:
-        parser.error(f"no matching <MODEL>.png found in {args.render_dir} and {args.res_dir}")
+        parser.error(
+            f"no matching <MODEL>.png found in {args.res_dir}"
+            + ("" if auto else f" and {args.render_dir}")
+        )
+
+    if auto:
+        args.render_dir.mkdir(parents=True, exist_ok=True)
+
+    maes = []
     for model in models:
         try:
-            build(model, args.res_dir, args.render_dir, args.out_dir, args.height)
-        except (FileNotFoundError, ValueError) as error:
+            render_box = None
+            if auto:
+                scale, render_box = auto_render(args.emulator, model, args.render_dir)
+                print(f"{model}: auto scale {scale}", flush=True)
+            maes.append(
+                build(model, args.res_dir, args.render_dir, args.out_dir, args.height, render_box)
+            )
+        except (FileNotFoundError, ValueError, RuntimeError) as error:
             parser.error(f"{model}: {error}")
+
+    if len(maes) > 1:
+        print(
+            f"SUMMARY: count={len(maes)} mean={sum(maes) / len(maes):.2f} "
+            f"max={max(maes):.2f} over17={sum(1 for v in maes if v >= 17.0)}"
+        )
 
 
 if __name__ == "__main__":

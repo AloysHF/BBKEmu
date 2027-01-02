@@ -152,12 +152,24 @@ A shell is accepted when **both** hold:
 
 ### Measure the MAE
 
-Capture a blank-shell PNG at `--scale 8` (1200 pixels high) and run the
-comparison script from the repository root (Pillow and NumPy required):
+Pass the built emulator to the comparison script (Pillow and NumPy required);
+it auto-detects the smallest `--scale` giving a device box of about 1200
+pixels for each model, renders blank-shell PNGs into `tmp/work/render`, writes
+the sheets into `tmp/work/shell-compare`, and prints every MAE:
+
+```sh
+cargo build --workspace --release
+python scripts/gen-shell-compare.py --emulator target/release/bbk-emu.exe 3288
+```
+
+Omit the model id to score every `res/*.png` at once (with a summary line);
+`--render-dir` and `--out-dir` default to `tmp/work/render` and
+`tmp/work/shell-compare`. You can also render manually at a chosen `--scale`
+and omit `--emulator` to score existing PNGs:
 
 ```sh
 bbk-emu -m 3288 --scale 8 --shell-only --screenshot tmp/work/render/3288.png
-python scripts/gen-shell-compare.py --render-dir tmp/work/render --out-dir tmp/work/shell-compare 3288
+python scripts/gen-shell-compare.py 3288
 ```
 
 The score is the mean absolute RGB error over a 1200-pixel-high canvas whose
@@ -207,7 +219,7 @@ reachability tests.
    `DEVICE`, `GLASS`, `COLOUR` and `draw()`.
 4. Register it in `new_shells!`.
 5. Draw from measurements; register every clickable key.
-6. Capture the `--scale 8` render, build the comparison sheet, iterate until
-   MAE < 17 and the sheet reads as a visual match.
+6. Run the comparison script with `--emulator`, iterate until MAE < 17 and
+   the sheet reads as a visual match.
 7. Verify every legend and caption is readable and non-overlapping.
 8. Run the four CI commands; commit the skin and the reference photo.
